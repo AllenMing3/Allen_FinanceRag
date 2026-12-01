@@ -1,6 +1,6 @@
 // FinRAG — analyze.js | News analysis + topic research + learning history
 import { api, apiGet, showLoading, hideLoading } from './api.js';
-import { toast, escHtml, scoreColor } from './ui.js';
+import { toast, escHtml } from './ui.js';
 import { verdictBadge, confidenceBadge, directionArrow, severityBar, sentimentPill } from './render.js';
 import { renderHallucinationCard, renderKbSearchInfo, renderProvenance } from './quality.js';
 
@@ -23,25 +23,15 @@ function renderVerdictBasis(s) {
   return h;
 }
 
-// ── 研判消耗摘要（耗时/token/重试/截断/缓存 — 不再静默）──
+// ── 研判消耗摘要（耗时/重试/截断/校验警告 — 只保留影响“准”的信号）──
 
 function renderAssessmentStats(stats) {
   if (!stats) return '';
-  const pathLabel = {
-    llm_json: 'JSON 结构化', llm_freetext: '自由文本降级',
-    llm_failed: 'LLM 失败', rule: '规则分析', no_llm: '无 LLM',
-  }[stats.path] || stats.path;
   let h = '<div style="text-align:center;font-size:11px;color:var(--text3);margin-bottom:8px">';
   h += `⏱ ${((stats.elapsed_ms || 0) / 1000).toFixed(1)}s`;
-  const tk = stats.tokens || {};
-  if (tk.total_tokens > 0) {
-    h += ` · 🔤 ${tk.total_tokens} tokens（入 ${tk.input_tokens || 0} / 出 ${tk.output_tokens || 0}）`;
-  }
-  h += ` · ${escHtml(pathLabel)}`;
   if (stats.attempts > 1) h += ` · <span style="color:var(--warn, #b45309)">🔁 重试 ${stats.attempts - 1} 次</span>`;
   if (stats.truncated) h += ' · <span style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>';
   if (stats.input_truncated) h += ' · <span style="color:var(--warn, #b45309)">✂️ 输入超3000字已截断</span>';
-  if (stats.cache_hit) h += ' · ⚡ 缓存命中';
   h += '</div>';
   const warns = stats.validation_warnings || [];
   if (warns.length) {
@@ -143,15 +133,7 @@ export async function analyzeNews() {
       h += '</div>';
     }
 
-    // KB sources
-    if (d.kb_sources && d.kb_sources.length) {
-      h += `<div style="margin-top:12px;font-size:12px;color:var(--text3)">📚 KB来源 (${d.kb_sources.length})</div>`;
-      d.kb_sources.slice(0, 3).forEach((s, i) => {
-        h += `<div class="source-result" style="margin-top:6px"><div class="source-rank rank-high">${i + 1}</div><div class="source-body"><div class="text">${escHtml((s.text || '').slice(0, 150))}</div><div class="meta"><span>相关度: <strong style="color:${scoreColor(s.score)}">${(s.score || 0).toFixed(3)}</strong></span></div></div></div>`;
-      });
-    }
-
-    // KB retrieval diagnostics (always show)
+    // KB retrieval & references (collapsed: counts by default, source text inside)
     h += renderKbSearchInfo(d.kb_search_info, d.kb_sources);
 
     h += '</div>';
@@ -252,14 +234,7 @@ export async function analyzeTopic() {
       d.news.forEach(n => { h += `<div class="news-item"><h4>${escHtml(n.title)}</h4><div class="meta">${escHtml(n.source)} · ${escHtml(n.publish_time)}</div></div>`; });
     }
 
-    if (d.kb_sources && d.kb_sources.length) {
-      h += `<div style="margin-top:10px;font-size:12px;color:var(--text3)">📚 KB (${d.kb_sources.length})</div>`;
-      d.kb_sources.slice(0, 3).forEach((s, i) => {
-        h += `<div class="source-result" style="margin-top:6px"><div class="source-rank rank-high">${i + 1}</div><div class="source-body"><div class="text">${escHtml((s.text || '').slice(0, 150))}</div><div class="meta"><span>相关度: <strong style="color:${scoreColor(s.score)}">${(s.score || 0).toFixed(3)}</strong></span></div></div></div>`;
-      });
-    }
-
-    // KB retrieval diagnostics (always show)
+    // KB references (collapsed: counts by default, source text inside)
     h += renderKbSearchInfo(d.kb_search_info, d.kb_sources);
 
     h += '</div>';

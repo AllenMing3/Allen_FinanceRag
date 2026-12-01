@@ -585,10 +585,8 @@ class PipelineScheduler:
                     check.get("overall_score", 1.0),
                     details={"risk": check.get("risk", "low")},
                 )
-                # 将评分卡片追加到最终输出 — 用户可见
-                report = check.get("report", "")
-                if report:
-                    result.final_output = result.final_output + "\n" + report
+                # 评分卡不再拼进 final_output：最终输出保持干净，
+                # 校验结果经 API 结构化透出，前端只展示"可信度 + 未核实项"。
 
         except Exception as e:
             self._logger.warning(f"阶段5 进化失败: {e}")

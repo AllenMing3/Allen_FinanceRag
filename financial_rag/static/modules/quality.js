@@ -1,8 +1,9 @@
-// FinRAG — quality.js | 质量与可观测性渲染（防幻觉评分卡 / KB 检索诊断 / 上下文组装 trace / 追问证据）
+// FinRAG — quality.js | 可信度与参考资料渲染（默认只讲人话，技术明细折叠）
 //
-// 这些渲染器原先散落在 analyze.js 私有函数里，追问(chat.js)拿不到。
-// 抽到共享模块后：新闻解读 / 话题调研 / 开卷追问 三处共用同一套质量可视化，
-// 后端新增的 sources / hallucination / kb_search_info / context_trace 字段全部落地到 UI。
+// 产品目标：好用 + 信息准。默认视图只回答两件事：
+//   1) 这条结论可信度如何（高/中/低）
+//   2) 哪些数字/说法没核实上（必须显式列出，不能藏）
+// 逐层得分、计分公式、检索诊断等技术细节全部收进折叠区，仅排查时展开。
 import { escHtml, scoreColor } from './ui.js';
 
 const LAYER_NAMES = {
@@ -10,8 +11,9 @@ const LAYER_NAMES = {
   L3_citation_integrity: '引用完整', L4_structure_compliance: '结构规范',
 };
 
-const RISK_MAP = {
-  low: ['低风险', 'var(--ok)'], medium: ['中风险', 'var(--warn)'], high: ['高风险', 'var(--danger)'],
+// 风险 → 用户语言：低风险 = 可信度高
+const CRED_MAP = {
+  low: ['高', 'var(--ok)'], medium: ['中', 'var(--warn)'], high: ['低', 'var(--danger)'],
 };
 
 // 显式未校验（ReliabilityService skipped 契约）：未校验 ≠ 0 分，必须可区分
@@ -33,36 +35,78 @@ export function renderGuardLayers(hal) {
   return h;
 }
 
-// ── 完整防幻觉评分卡（新闻解读 / 话题调研）──
-// ctx 可选：{kbSearchInfo, entities, topic}，传入后展开区附"低分缺什么知识"建议。
+// ── 可信度摘要（新闻解读 / 话题调研 / 知识库查询 / 深度调研共用）──
+// 默认只展示：可信度等级 + 未核实的具体条目；技术明细折叠。
 
-export function renderHallucinationCard(hal, ctx = {}) {
+function collectIssues(hal) {
+  if (!hal) return [];
+  const layers = hal.layers || {};
+  const issues = [];
+  const l1 = layers.L1_source_grounding;
+  if (l1 && l1.unanchored && l1.unanchored.length) {
+    issues.push({ text: `${l1.unanchored.length} 句为模型推理，无直接来源支撑`, detail: l1.unanchored });
+  }
+  const l2 = layers.L2_numerical_fidelity;
+  if (l2 && l2.unmatched && l2.unmatched.length) {
+    issues.push({ text: `数字在来源中无法核实：${l2.unmatched.join('、')}` });
+  }
+  const l3 = layers.L3_citation_integrity;
+  if (l3 && l3.invalid > 0) {
+    issues.push({ text: `${l3.invalid} 处 [N] 引用指向不存在的来源` });
+  }
+  return issues;
+}
+
+function renderIssues(hal) {
+  const issues = collectIssues(hal);
+  if (!issues.length) return '';
+  let h = '<div style="margin:2px 0 8px;font-size:12px;color:var(--warn);line-height:1.6">';
+  issues.forEach(it => {
+    h += `<div>⚠️ ${escHtml(it.text)}</div>`;
+    (it.detail || []).slice(0, 3).forEach(s => {
+      h += `<div style="color:var(--text3);padding-left:18px;font-size:11px">· ${escHtml(String(s).slice(0, 80))}</div>`;
+    });
+  });
+  h += '</div>';
+  return h;
+}
+
+// 技术明细折叠：层得分条 + 计分解释 + 知识补充建议（供排查，不占默认视线）
+function renderCredibilityDetails(hal, ctx = {}) {
+  if (!hal || !hal.layers || !Object.keys(hal.layers).length) return '';
+  let h = '<div data-collapsible="true" style="margin-top:8px;border-top:1px dashed var(--border)">';
+  h += '<div class="collapsible-header" style="padding:6px 0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text2);font-weight:600"><span>🔬 校验明细（技术）</span><span class="collapse-arrow">▶</span></div>';
+  h += '<div class="collapsible-body" style="display:none;font-size:11px;color:var(--text2)">';
+  h += renderGuardLayers(hal);
+  h += renderScoreExplain(hal);
+  h += renderScoreSuggestions(hal, ctx);
+  h += '</div></div>';
+  return h;
+}
+
+export function renderCredibility(hal, ctx = {}) {
   if (!hal) return '';
   if (hal.skipped) {
     const reason = SKIP_REASONS[hal.skip_reason] || hal.skip_reason || '';
     return `<div class="quality-scorecard" style="margin-bottom:14px"><div class="qs-top" style="grid-template-columns:1fr">
-      <div class="qs-cell"><div class="qs-label">幻觉风险</div><div class="qs-value" style="font-size:14px;color:var(--text3)">⚪ 未校验${reason ? `（${escHtml(reason)}）` : ''}</div></div>
+      <div class="qs-cell"><div class="qs-label">可信度</div><div class="qs-value" style="font-size:14px;color:var(--text3)">⚪ 未校验${reason ? `（${escHtml(reason)}）` : ''}</div></div>
     </div></div>`;
   }
-  const pct = ((hal.overall_score || 0) * 100).toFixed(0);
-  const [riskLabel, riskColor] = RISK_MAP[hal.risk] || ['—', 'var(--text3)'];
+  const [label, color] = CRED_MAP[hal.risk] || ['—', 'var(--text3)'];
+  const issues = collectIssues(hal);
   let h = '<div class="quality-scorecard" style="margin-bottom:14px">';
-  h += `<div class="qs-top" style="grid-template-columns:1fr 1fr">
-    <div class="qs-cell"><div class="qs-label">可信度</div><div class="qs-value" style="color:${riskColor}">${riskLabel} <span style="font-size:13px;color:var(--text2)">${pct}%</span></div></div>
-    <div class="qs-cell"><div class="qs-label">幻觉风险</div><div class="qs-value" style="font-size:14px;color:${riskColor}">${hal.passed ? '✅ 通过' : '❌ 未通过'}</div></div>
+  h += `<div class="qs-top" style="grid-template-columns:1fr">
+    <div class="qs-cell"><div class="qs-label">可信度</div><div class="qs-value" style="color:${color}">${label}<span style="font-size:12px;color:var(--text2);font-weight:400"> · ${issues.length ? `${issues.length} 项未核实` : '未发现无法核实的内容'}</span></div></div>
   </div>`;
-  h += renderGuardLayers(hal);
-  // 计分解释 + 知识缺口建议：分数不能是黑盒，明细后端已透出，这里如实讲给用户
-  if (hal.layers && Object.keys(hal.layers).length) {
-    h += '<div data-collapsible="true" style="margin-top:8px;border-top:1px dashed var(--border)">';
-    h += '<div class="collapsible-header" style="padding:6px 0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--text2);font-weight:600"><span>🧮 这个分数怎么算的 · 低分缺什么</span><span class="collapse-arrow">▶</span></div>';
-    h += '<div class="collapsible-body" style="display:none;font-size:11px;color:var(--text2)">';
-    h += renderScoreExplain(hal);
-    h += renderScoreSuggestions(hal, ctx);
-    h += '</div></div>';
-  }
+  h += renderIssues(hal);
+  h += renderCredibilityDetails(hal, ctx);
   h += '</div>';
   return h;
+}
+
+// 兼容旧调用名（analyze.js 两处仍在用）
+export function renderHallucinationCard(hal, ctx = {}) {
+  return renderCredibility(hal, ctx);
 }
 
 // ── 计分解释（确定性规则，与 guard/reflector.py 的权重/阈值保持一致）──
@@ -152,7 +196,7 @@ export function renderScoreSuggestions(hal, ctx = {}) {
   return h;
 }
 
-// ── 结论出处（模型 / 生成路径 / KB 参考 / 时间）──
+// ── 结论出处（一句话：参考了什么 / 是否降级 / 时间）──
 
 const PATH_LABELS = {
   llm_json: 'LLM 结构化分析', llm_freetext: 'LLM 降级分析（自由文本解析）',
@@ -161,38 +205,37 @@ const PATH_LABELS = {
 
 export function renderProvenance(prov) {
   if (!prov || !Object.keys(prov).length) return '';
-  const pathLabel = PATH_LABELS[prov.path] || '未知路径';
-  let h = '<div style="margin-bottom:14px;padding:8px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:11px;color:var(--text2)">';
-  h += '<div style="font-weight:600;margin-bottom:4px">🔎 结论出处</div>';
-  h += `<div>模型：<strong>${escHtml(prov.model || '未知')}</strong>${prov.provider ? `（${escHtml(prov.provider)}）` : ''} · 生成方式：${escHtml(pathLabel)}</div>`;
-  if ((prov.kb_hits || 0) > 0) {
-    const docs = (prov.kb_documents || []).map(escHtml).join('、');
-    h += `<div>知识库参考：${prov.kb_hits} 条证据${docs ? `（${docs}）` : ''}</div>`;
+  const kbHits = prov.kb_hits || 0;
+  let h = '<div style="margin-bottom:12px;font-size:11px;color:var(--text3)">';
+  if (kbHits > 0) {
+    const docs = (prov.kb_documents || []).slice(0, 3).map(escHtml).join('、');
+    h += `📚 参考知识库 ${kbHits} 条${docs ? `（${docs}）` : ''}`;
   } else {
-    h += '<div style="color:var(--warn)">知识库参考：0 条 — 本结论未参考知识库背景，仅基于输入内容</div>';
+    h += '<span style="color:var(--warn)">⚠️ 未参考知识库背景，仅基于输入内容</span>';
   }
-  if (prov.generated_at) h += `<div style="color:var(--text3)">生成时间：${escHtml(prov.generated_at)}</div>`;
+  if (prov.path && prov.path !== 'llm_json') {
+    h += ` · ⚠️ ${escHtml(PATH_LABELS[prov.path] || '降级生成')}`;
+  }
+  if (prov.generated_at) h += ` · ${escHtml(prov.generated_at)}`;
   h += '</div>';
   return h;
 }
 
-// ── 紧凑 Guard 徽章（追问质量条 / 历史消息）──
+// ── 可信度徽章（追问质量条 / 历史消息）──
 
 export function guardBadge(hal) {
   if (!hal) return '';
   if (hal.skipped) return SKIPPED_BADGE;
-  const [label, color] = RISK_MAP[hal.risk] || ['—', 'var(--text3)'];
-  const pct = ((hal.overall_score || 0) * 100).toFixed(0);
-  return `<span class="fuq-badge" style="color:${color};border-color:${color}44;background:${color}14">🛡️ ${label} ${pct}%</span>`;
+  const [label, color] = CRED_MAP[hal.risk] || ['—', 'var(--text3)'];
+  return `<span class="fuq-badge" style="color:${color};border-color:${color}44;background:${color}14">🛡️ 可信度 ${label}</span>`;
 }
 
 // 历史消息只存了 risk + score 摘要（无完整 layers），用轻量徽章还原
 export function guardBadgeLite(risk, score) {
   if (!risk) return '';
   if (risk === 'skipped') return SKIPPED_BADGE;
-  const [label, color] = RISK_MAP[risk] || ['—', 'var(--text3)'];
-  const pct = ((score || 0) * 100).toFixed(0);
-  return `<span class="fuq-badge fuq-badge-sm" style="color:${color};border-color:${color}44;background:${color}14">🛡️ ${label} ${pct}%</span>`;
+  const [label, color] = CRED_MAP[risk] || ['—', 'var(--text3)'];
+  return `<span class="fuq-badge fuq-badge-sm" style="color:${color};border-color:${color}44;background:${color}14">🛡️ 可信度 ${label}</span>`;
 }
 
 // ── 回答引用的证据（1-based 编号，与回答中的 [N] 引用对齐）──
@@ -208,7 +251,7 @@ export function renderSources(sources) {
       <span class="fuq-src-idx">[${i + 1}]</span>
       <div class="fuq-src-body">
         <div class="fuq-src-text">${escHtml(text.slice(0, 220))}${text.length > 220 ? '…' : ''}</div>
-        <div class="fuq-src-meta"><span>📄 ${escHtml(s.source || '知识库')}</span><span style="color:${scoreColor(s.score || 0)}">相关度 ${(s.score || 0).toFixed(3)}</span></div>
+        <div class="fuq-src-meta"><span>📄 ${escHtml(s.source || '知识库')}</span></div>
       </div>
     </div>`;
   });
@@ -216,136 +259,51 @@ export function renderSources(sources) {
   return h;
 }
 
-// ── 上下文组装 trace（context-builder 可观测性面板）──
-// 把后端 ContextAssemblyTrace 画出来：保真率头号指标 + 新旧对比 + 逐项取舍 + 警告。
-// 目的：让用户从 UI 直接"看懂" grounding 有没有被腰斩，而非黑盒。
-export function renderContextTrace(trace) {
-  if (!trace) return '';
-  const items = trace.items || [];
-  const avail = trace.available_chars || 0;
-  const fid = trace.fidelity || 0;
-  const fidPct = (fid * 100).toFixed(0);
-  const fidColor = fid >= 0.8 ? 'var(--ok)' : fid >= 0.5 ? 'var(--warn)' : 'var(--danger)';
-  // 数据驱动对比：同样召回下，旧 [:150]×3 规则会保留多少（非硬编码，随真实数据变化）
-  const oldKept = items.slice(0, 3).reduce((a, it) => a + Math.min(it.available_chars || 0, 150), 0);
-  const oldFid = avail > 0 ? oldKept / avail : 0;
+// ── 知识库参考资料（折叠：默认只显示参考了几条，展开看原文）──
+// opts.showSourceList=false 用于追问场景（证据已在回答下方单独列出，避免重复）。
 
-  let h = '<div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border)">';
-  h += '<div style="font-weight:600;color:var(--text2);margin-bottom:6px">📐 喂给 AI 的上下文组装（context-builder）</div>';
-
-  // 保真率主条
-  h += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">';
-  h += '<span style="font-size:11px;color:var(--text3);min-width:44px">保真率</span>';
-  h += `<div style="flex:1;height:8px;background:var(--surface2);border-radius:4px;overflow:hidden"><div style="width:${fidPct}%;height:100%;background:${fidColor}"></div></div>`;
-  h += `<strong style="color:${fidColor};font-size:12px;min-width:38px;text-align:right">${fidPct}%</strong>`;
-  h += '</div>';
-
-  // 新旧对比一句话——"用户看懂做了什么"的关键
-  h += `<div style="font-size:11px;color:var(--text3);margin-bottom:6px">现组装 <strong style="color:${fidColor}">${trace.kept_chars}</strong>/${avail} 字完整喂入`;
-  if (fid - oldFid > 0.01) {
-    h += ` · 旧 [:150]×3 仅 <strong style="color:var(--danger)">${oldKept}</strong> 字 (${(oldFid * 100).toFixed(0)}%)`;
-  }
-  h += '</div>';
-
-  // 预算 / 规模
-  h += `<div style="font-size:11px;color:var(--text3);margin-bottom:8px">预算 ${trace.budget_chars} 字 · 利用率 ${((trace.budget_utilization || 0) * 100).toFixed(0)}% · ~${trace.estimated_tokens} tokens · 纳入 ${trace.included_items}/${trace.input_items} 项${trace.dropped_items ? ` · 丢弃 ${trace.dropped_items}` : ''}</div>`;
-
-  // 逐项取舍（full/partial/dropped + 原因）
-  const statusMeta = { full: ['完整', 'var(--ok)'], partial: ['部分', 'var(--warn)'], dropped: ['丢弃', 'var(--text3)'] };
-  items.forEach(it => {
-    const [label, color] = statusMeta[it.status] || [it.status || '?', 'var(--text3)'];
-    h += '<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin-bottom:2px">';
-    h += `<span style="color:var(--text3);min-width:14px;text-align:right">${it.index}</span>`;
-    h += `<span style="min-width:30px;color:${color};font-weight:600">${label}</span>`;
-    h += `<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text2)">${escHtml(it.source || '—')}</span>`;
-    h += `<span style="color:var(--text3);min-width:62px;text-align:right">${it.kept_chars}/${it.available_chars}字</span>`;
-    h += `<span style="color:${scoreColor(it.score)};min-width:34px;text-align:right">${(it.score || 0).toFixed(2)}</span>`;
-    h += '</div>';
-    if (it.reason) h += `<div style="font-size:10px;color:var(--text3);margin:-1px 0 3px 52px">← ${escHtml(it.reason)}</div>`;
-  });
-
-  // 警告（静默腰斩 → 显式可见）
-  (trace.warnings || []).forEach(w => {
-    h += `<div style="font-size:11px;color:var(--warn);margin-top:5px">⚠️ ${escHtml(w)}</div>`;
-  });
-
-  h += '</div>';
-  return h;
-}
-
-// ── KB 检索诊断（折叠面板，恒返回，即便 0 命中也展示过程）──
-
-export function renderKbSearchInfo(info, sources) {
+export function renderKbSearchInfo(info, sources, opts = {}) {
   if (!info) return '';
-  let h = '<div data-collapsible="true" style="margin-top:12px;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden">';
-  h += '<div class="collapsible-header" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;background:var(--surface2);font-size:12px;font-weight:600">';
+  const showSourceList = opts.showSourceList !== false;
   const srcCount = (sources || []).length;
   const rawCount = info.total_results || 0;
   const statusIcon = srcCount > 0 ? '✅' : (info.kb_built ? '⚠️' : '❌');
-  // 保真率进标题：即便折叠，用户也能一眼看到"喂给 AI 的内容完整度"
-  const ct0 = info.context_trace;
-  const fidBadge = ct0 ? ` · <span style="color:${ct0.fidelity >= 0.8 ? 'var(--ok)' : ct0.fidelity >= 0.5 ? 'var(--warn)' : 'var(--danger)'};font-weight:700">保真率 ${(ct0.fidelity * 100).toFixed(0)}%</span>` : '';
-  // 自主检索徽标：折叠态也能看到“LLM 自主决策了几轮”
-  const at0 = info.agentic_trace;
-  const atBadge = (at0 && at0.enabled) ? ` · <span style="font-weight:700">🤖 自主 ${(at0.rounds || []).length} 轮</span>` : '';
-  h += `<span>${statusIcon} KB 检索: ${srcCount} 命中 / ${rawCount} 原始${fidBadge}${atBadge}</span>`;
+  let h = '<div data-collapsible="true" style="margin-top:12px;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden">';
+  h += '<div class="collapsible-header" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;background:var(--surface2);font-size:12px;font-weight:600">';
+  h += `<span>${statusIcon} 知识库参考：${srcCount} 条${srcCount === 0 && rawCount > 0 ? `（${rawCount} 条检索结果相关度不足，未采纳）` : ''}</span>`;
   h += '<span class="collapse-arrow">▶</span>';
   h += '</div>';
   h += '<div class="collapsible-body" style="padding:8px 12px;font-size:11px;color:var(--text2);display:none">';
 
-  // Query used
-  h += `<div style="margin-bottom:6px"><strong>检索词:</strong> ${escHtml((info.query || '').slice(0, 100))}${(info.query || '').length > 100 ? '...' : ''}</div>`;
+  // 参考资料原文（证据在折叠里，不占默认视线）
+  if (showSourceList && srcCount) {
+    sources.forEach((s, i) => {
+      const text = s.text || '';
+      h += `<div style="margin-bottom:6px"><strong>[${i + 1}]</strong> ${escHtml(text.slice(0, 180))}${text.length > 180 ? '…' : ''}<span style="color:var(--text3)"> · ${escHtml(s.source || '知识库')}</span></div>`;
+    });
+  }
+  h += `<div style="margin-bottom:4px"><strong>检索词:</strong> ${escHtml((info.query || '').slice(0, 100))}</div>`;
 
   // KB status
   if (!info.kb_built) {
     h += `<div style="color:var(--danger)">❌ ${escHtml(info.reason || 'KB 未构建，请先导入数据并构建索引')}</div>`;
   } else if (info.reason) {
     h += `<div style="color:var(--danger)">❌ ${escHtml(info.reason)}</div>`;
-  } else {
-    // Scores
-    h += `<div style="margin-bottom:4px"><strong>阈值:</strong> ${info.threshold || 0.4}</div>`;
-    h += `<div style="margin-bottom:4px"><strong>原始结果数:</strong> ${rawCount} | <strong>通过阈值:</strong> ${info.above_threshold || 0}</div>`;
-    if (info.top_scores && info.top_scores.length) {
-      h += '<div style="margin-bottom:4px"><strong>Top 5 分数:</strong> ';
-      h += info.top_scores.map(s => {
-        const c = s >= (info.threshold || 0.4) ? 'var(--ok)' : 'var(--danger)';
-        return `<span style="color:${c};font-weight:600">${s.toFixed(4)}</span>`;
-      }).join(', ');
-      h += '</div>';
-    }
-    if (rawCount === 0) {
-      h += '<div style="color:var(--text3);margin-top:4px">💡 检索无结果。可能原因：KB 中没有相关内容，或检索词与 KB 文档重叠度低</div>';
-    } else if ((info.above_threshold || 0) === 0) {
-      h += `<div style="color:var(--danger);margin-top:4px">💡 ${rawCount} 条结果全部低于阈值 ${info.threshold}，被过滤。尝试降低阈值或丰富 KB 内容</div>`;
-    }
+  } else if (rawCount === 0) {
+    h += '<div style="color:var(--text3)">💡 检索无结果。可能原因：KB 中没有相关内容，或检索词与 KB 文档重叠度低</div>';
+  } else if ((info.above_threshold || 0) === 0) {
+    h += `<div style="color:var(--warn)">💡 ${rawCount} 条结果相关度均低于阈值，未被采纳。可补充与该话题更直接的文档</div>`;
   }
-  // 自主检索决策轨迹：逐轮检索词/命中/分数/收工原因（0 命中也完整展示过程）
-  const at = info.agentic_trace;
-  if (at && at.enabled) {
-    const stopLabel = { llm_stop: 'LLM 自主收工', budget: '轮数预算耗尽', fallback: '异常降级单发' }[at.stop_reason] || at.stop_reason;
-    h += `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border)"><strong>🤖 自主检索:</strong> ${(at.rounds || []).length} 轮 / ${at.tool_calls || 0} 次搜索 · ${stopLabel} · ${Math.round(at.elapsed_ms || 0)}ms</div>`;
-    (at.rounds || []).forEach(rd => {
-      const qs = (rd.queries || []).map(q => escHtml(String(q).slice(0, 40))).join(' / ') || '—';
-      h += `<div style="margin-top:3px">第${rd.round}轮: ${qs} → ${rd.total_found} 条原始${rd.gate_blocked ? ' · ⛔ 门控拦截' : ''}`;
-      if (rd.top_scores && rd.top_scores.length) h += ` · top分 ${rd.top_scores.map(s => s.toFixed(3)).join(', ')}`;
-      h += '</div>';
-    });
-    if (at.error) h += `<div style="color:var(--warn);margin-top:3px">⚠️ ${escHtml(at.error)}</div>`;
-  }
-  h += renderContextTrace(info.context_trace);
   h += '</div></div>';
   return h;
 }
 
 // ── 追问质量条（开卷追问专属）──
-// 折叠态一眼看到：Guard 风险 / 引用来源数 / 保真率 / 耗时；展开看证据 + 层得分 + 检索诊断 + 组装 trace。
+// 折叠态一眼看到：可信度 / 引用来源数 / 耗时；展开看证据 + 未核实项 + 校验明细。
 export function renderFollowupQuality(d) {
   if (!d || (!d.hallucination && !d.sources && !d.context_trace)) return '';
   const hal = d.hallucination;
   const srcCount = (d.sources || []).length;
-  const trace = d.context_trace;
-  const fid = trace ? (trace.fidelity || 0) : null;
-  const fidColor = fid == null ? '' : fid >= 0.8 ? 'var(--ok)' : fid >= 0.5 ? 'var(--warn)' : 'var(--danger)';
   const secs = d.elapsed_ms ? (d.elapsed_ms / 1000).toFixed(1) : null;
 
   let h = '<div class="fu-quality" data-collapsible="true">';
@@ -353,21 +311,17 @@ export function renderFollowupQuality(d) {
   h += '<span class="fuq-badges">';
   h += guardBadge(hal);
   h += `<span class="fuq-badge fuq-badge-neutral">📚 ${srcCount} 来源</span>`;
-  if (fid != null) h += `<span class="fuq-badge" style="color:${fidColor};border-color:${fidColor}44;background:${fidColor}14">📐 保真 ${(fid * 100).toFixed(0)}%</span>`;
   if (secs) h += `<span class="fuq-badge fuq-badge-neutral">⏱ ${secs}s</span>`;
   h += '</span>';
-  h += '<span class="fuq-expand">证据与校验详情 <span class="collapse-arrow">▶</span></span>';
+  h += '<span class="fuq-expand">参考资料与校验 <span class="collapse-arrow">▶</span></span>';
   h += '</div>';
 
   h += '<div class="collapsible-body fu-quality-body">';
+  h += renderIssues(hal);
   h += `<div class="fuq-section-title">📚 回答引用的证据 (${srcCount})</div>`;
   h += renderSources(d.sources);
-  if (hal && hal.layers && Object.keys(hal.layers).length) {
-    h += '<div class="fuq-section-title">🛡️ 防幻觉层得分 (L1-L4)</div>';
-    h += renderGuardLayers(hal);
-  }
-  h += renderKbSearchInfo(d.kb_search_info, d.sources);
-  h += renderContextTrace(trace);
+  h += renderCredibilityDetails(hal, { kbSearchInfo: d.kb_search_info });
+  h += renderKbSearchInfo(d.kb_search_info, d.sources, { showSourceList: false });
   h += '</div></div>';
   return h;
 }

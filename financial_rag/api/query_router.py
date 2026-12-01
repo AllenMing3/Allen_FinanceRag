@@ -23,6 +23,22 @@ router = APIRouter()
 # ===================== Endpoints =====================
 
 
+def _serialize_pipeline_hallucination(result):
+    """把 pipeline 的防幻觉结果序列化为前端契约（skipped 也显式透出）。
+
+    最终输出不再拼接评分卡，可信度改由此字段透出，前端只讲人话。
+    """
+    raw = getattr(result, "hallucination_check", None)
+    if not raw:
+        return None
+    try:
+        from financial_rag.guard.serializer import serialize_guard_result
+        return serialize_guard_result(raw)
+    except Exception:
+        logger.warning("serialize pipeline hallucination failed", exc_info=True)
+        return None
+
+
 # 重端点用同步 def：FastAPI 自动将其扔进线程池，避免阻塞事件循环。
 @router.post("/api/pipeline")
 def api_pipeline(req: QueryRequest):
@@ -83,6 +99,7 @@ def api_pipeline(req: QueryRequest):
         "output_ms": round(result.output_elapsed_ms),
         "total_ms": round(result.total_elapsed_ms),
         "errors": result.errors,
+        "hallucination": _serialize_pipeline_hallucination(result),
         "scorecard": scorecard,
     }
 
