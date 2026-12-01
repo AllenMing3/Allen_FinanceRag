@@ -26,7 +26,6 @@
 | `dictionaries.py` | 词典数据（股票/金融术语/行业/停用词） |
 | `dictionary_registry.py` | 词典注册中心，统一管理多词典加载 |
 | `persistence.py` | 索引持久化（save/load 到磁盘） |
-| `lightrag_adapter.py` | LightRAG 图检索适配器（实验性） |
 
 ---
 

@@ -31,7 +31,7 @@
 
 **方向**
 - 核心先行：kb_docs / news_meta / stats / version 入 PG 做**唯一真相**；
-  Chroma / LightRAG / bm25 降为**可重建派生索引**（坏了可从 PG 重建）。
+  Chroma / bm25 降为**可重建派生索引**（坏了可从 PG 重建）。
 - `persistence.py` 换实现、留签名 —— ~18 处调用点零改动。
 
 **前置依赖**：PG 实例（本地/Docker/云）+ 驱动（psycopg 或 SQLAlchemy）+ Alembic 迁移 + `config.py`/`.env` 连接串。

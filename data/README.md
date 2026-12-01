@@ -35,7 +35,6 @@
 | `bm25_index.db` | BM25 全文检索（SQLite FTS5） | `BM25Engine.build()` |
 | `chroma/` | 向量库（ChromaDB PersistentClient） | `VectorEngine.index()` |
 | `embedding_cache.json` | 文本 hash → embedding 向量缓存（省重复 API 调用） | 增量累积 |
-| `lightrag/` | LightRAG 知识图谱（默认关闭，仅 PDF/图片走图谱） | 图谱构建 |
 
 ### `state/` — 运行状态层（**可删** · 不进 git）
 

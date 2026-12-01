@@ -40,10 +40,6 @@ This system is purpose-built for the **AI/technology sector**. All prompts, metr
 │  FunctionRegistry → ToolExecutor → ToolCallSession               │
 │  Categories: retrieval | analysis | compute | data               │
 ├─────────────────────────────────────────────────────────────────┤
-│              LightRAG Knowledge Graph (PDF/Image only)           │
-│  Entity-Relation Extraction → GraphML + Vector Store             │
-│  Query modes: local / global / hybrid / mix                      │
-├─────────────────────────────────────────────────────────────────┤
 │                      Data Sources                                │
 │  Tushare (K-line) │ 10jqka/Sina/EastMoney (news) │ Files (KB)   │
 ├─────────────────────────────────────────────────────────────────┤
@@ -61,7 +57,7 @@ This system is purpose-built for the **AI/technology sector**. All prompts, metr
 | Data Source | Role | Indexed into KB? | Purpose |
 |-------------|------|-----------------|---------|
 | **Imported Files** (AI reports, filings) | Knowledge | YES — after agent analysis via tools | The actual knowledge base content |
-| **Imported PDF/Image** | Knowledge + Graph | YES — also indexed into LightRAG graph | Structured entity-relation graph |
+| **Imported PDF/Image** | Knowledge | YES — parsed (PyMuPDF/qwen-vl) then indexed like text | Same KB content via multimodal parsing |
 | **News** (domestic APIs: 10jqka/Sina/EastMoney) | Metadata | NO | Parsing prior + query context |
 | **K-line** (Tushare) | On-demand | NO | Real-time technical analysis |
 | **Events** (date-keyed news) | Mapping | NO | Event→impact analysis (V1) |
@@ -289,7 +285,6 @@ FunctionRegistry (central hub)
 │                fetch_etf_kline_report, fetch_news_report
 │                fetch_date_events, fetch_kline_context
 │                describe_image_file, parse_pdf_file
-│                query_knowledge_graph, get_graph_stats
 └── [analysis]   assess_event_impact (LLM or keyword fallback)
 ```
 
@@ -453,11 +448,10 @@ ReAct cycle: Think → Retrieve → Act → Observe → Judge
 | **Agents** | `agents/ingestion_agent.py`, `agents/analysis_agent.py` (unified), `agents/scoring_agent.py`, `agents/utils.py` |
 | **Core** | `core/base.py` (BaseAgent+AgentContext+AgentResult), `core/orchestrator.py`, `core/pipeline.py`, `core/factory.py`, `core/agent_router.py`, `core/router.py`, `core/scorer.py`, `core/ingestion_scorer.py` (`core/protocol.py`/`data_orchestrator.py` 存在但未接入生产) |
 | **Retrieval** | `retrievers/hybrid_engine.py` (HybridRetriever), `retrievers/bm25_engine.py`, `retrievers/vector_engine.py`, `retrievers/fusion.py`, `retrievers/filters.py`, `retrievers/chunker.py`, `retrievers/persistence.py`, `retrievers/preprocessor.py`, `retrievers/query_parser.py`, `retrievers/metadata.py`, `retrievers/dictionaries.py` |
-| **Tools** | `tools/core.py` (FunctionRegistry+ToolExecutor+ToolCallSession), `tools/extraction_tools.py`, `tools/document_parse_tools.py`, `tools/graph_tools.py`, `tools/news_tools.py`, `tools/kline_tools.py`, `tools/event_impact_tools.py`, `tools/kb_tools.py`, `tools/chunk_tools.py`, `tools/scoring_tools.py`, `tools/report_tools.py`, `tools/analysis_tools.py` |
+| **Tools** | `tools/core.py` (FunctionRegistry+ToolExecutor+ToolCallSession), `tools/extraction_tools.py`, `tools/document_parse_tools.py`, `tools/news_tools.py`, `tools/kline_tools.py`, `tools/event_impact_tools.py`, `tools/kb_tools.py`, `tools/chunk_tools.py`, `tools/scoring_tools.py`, `tools/report_tools.py`, `tools/analysis_tools.py` |
 | **Guard** | `guard/reflector.py` (HallucinationGuard + ReflectionLoop) |
 | **Services** | `services/analysis.py` (pure business logic), `services/persistence.py` (KB/metadata/index I/O + dedup + backup) |
 | **LLM** | `llm/caller.py` (LLMCaller smart layer), `llm/dashscope_client.py`, `llm/model_router.py` |
-| **Graph** | `retrievers/lightrag_adapter.py` (LightRAG sync wrapper), `tools/graph_tools.py` (FC graph query) |
 | **Data** | `rss_fetcher.py` (news: 10jqka/Sina/EastMoney), `tushare_client.py` (K-line + financials) |
 | **Quality** | `core/scorer.py` (PipelineScoreCard), `guard/reflector.py` (HallucinationGuard) |
 | **Web** | `web.py` (FastAPI endpoints), `static/` (HTML/CSS/JS frontend) |

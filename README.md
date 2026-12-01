@@ -5,7 +5,7 @@
 输入一个自然语言问题，系统自动完成：意图路由 → 混合检索 → LLM 分析 → 防幻觉校验 → 打分，返回带来源引用的判断。
 
 ![Python](https://img.shields.io/badge/python-3.11-blue)
-![Tests](https://img.shields.io/badge/tests-436%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-533%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-gray)
 
 ---
@@ -14,13 +14,14 @@
 
 | 场景 | 你输入 | 系统产出 |
 |------|--------|----------|
-| **新闻解读**（最高优先级） | 一条 AI 板块新闻 | 结论(利好/利空) + 关键信号 + 影响 + 风险 + 后续观察，逐条附来源引用 |
+| **新闻解读**（最高优先级） | 一条 AI 板块新闻 | 结论(利好/利空) + 判定依据 + 关键信号(附原文证据) + 影响 + 风险 + 后续观察，结论附模型/知识库出处 |
 | **智能问答** | 自然语言问题 | 基于知识库、带 `[N]` 引用的有据回答 |
 | **话题调研** | 一个赛道话题（如"AI 芯片"） | 多源综合的结构化调研报告 |
 | **K线技术分析** | 一个股票代码（如 600519） | MACD/RSI/KDJ/BOLL 指标 + LLM 走势解读 |
 | **文档入库** | 拖拽 PDF / 图片 / 文本 | 解析 → 切分 → 建索引，进入可检索知识库 |
+| **质量评估** | 离线体检 + AI 预分析 | 检索/输出质量指标 + AI 先给出结论、证据与修复线索（Web 页签当前为示例数据） |
 
-所有结论都经 **L1-L4 确定性防幻觉护栏**校验（来源有据 / 数值保真 / 引用完整 / 结构合规，零 LLM、毫秒级），并附质量评分。
+所有结论都经 **L1-L4 确定性防幻觉护栏**校验（来源有据 / 数值保真 / 引用完整 / 结构合规，零 LLM、毫秒级），并附质量评分——计分公式、扣分明细与知识补充建议可展开查看，不是黑盒分数。
 
 <p align="center">
   <img src="docs/screenshots/tab4_analyze.png" alt="深度分析面板" width="100%">
@@ -48,7 +49,7 @@ uv sync --extra dev
 cp .env.example .env                # 编辑 .env 填入 DASHSCOPE_API_KEY
 
 # 4. 启动 Web UI
-python -m financial_rag.main web    # 打开 http://127.0.0.1:8000（暗色主题，4 Tab 侧边栏导航）
+python -m financial_rag.main web    # 打开 http://127.0.0.1:8000（暗色主题，6 页签侧边栏导航）
 ```
 
 命令行方式：
@@ -88,18 +89,18 @@ python -m financial_rag.main toolcall -l    # 列出全部已注册工具
 ## 架构概览
 
 ```
-用户层     FastAPI Web UI（4 Tab：系统概览 / 数据管理 / 智能查询 / 深度分析）+ CLI
+用户层     FastAPI Web UI（6 页签：系统概览 / 数据管理 / 智能查询 / 深度分析 / 数据层 / 质量评估）+ CLI
    │
 调度层     AgentRouter（意图 → Agent 链） · PipelineScheduler（5 阶段执行）
    │
 Agent 层   Ingestion（摄取） → Analysis（分析） → Scoring（评分 + 防幻觉）
    │
-能力层     38 个已注册工具（分析 / 数据 / KB / 抽取 / 检索）
+能力层     36 个已注册工具（分析 / 数据 / KB / 抽取 / 检索）
    │
 基础设施   混合检索(BM25 + Chroma + RRF + Rerank) · DashScope Qwen · L1-L4 防幻觉 · KB
 ```
 
-Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由架构守卫规则强制。
+Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由架构守卫规则强制。深度分析的 KB 检索段是自主决策节点：LLM 在受限工具集上自主定词、观察结果、换词重查（限 3 轮），离线/异常确定性降级单发。
 
 <p align="center">
   <img src="docs/screenshots/agent_architecture.png" alt="Agent 架构" width="100%">
@@ -118,7 +119,6 @@ Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由�
 | 检索 | BM25(SQLite FTS5) + ChromaDB 向量 + RRF 融合 + Rerank + 查询扩展 |
 | 后端 / 前端 | FastAPI + async 路由 · 原生 JS ES Modules + 暗色主题 UI |
 | 数据源 | Tushare · 同花顺 · 新浪 · 东方财富 |
-| 图谱 RAG（可选，默认关闭） | LightRAG 知识图谱，需源码安装并设 `LIGHTRAG_ENABLE=true` |
 | 可观测性（可选，默认关闭） | Arize Phoenix（OpenInference/OTel，独立 `.venv-obs` + OTLP 外推） |
 | 依赖管理 | uv + `pyproject.toml`（单一真相源）+ `uv.lock`（可复现） |
 
@@ -126,18 +126,20 @@ Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由�
 
 ## 项目状态
 
-**V1.0 —— 能用但粗糙，正在做 TDD 护栏加固。**
+**V1.0 —— 转向成熟产品开发：新功能与体验优先，测试作为质量保障安全网。**
 
-功能面已铺开（多 Agent 路由、混合检索、图谱 RAG、Web UI），但质量正一步步用测试度量、而非用文字断言：RAG 流水线 Step 0-7 已逐步验证，**436 个离线测试**（无需 API key）钉住已修复的回归。加固期内 CI 门禁临时改为手动触发。
+功能面已铺开（多 Agent 路由、混合检索、Web UI），质量用测试度量、而非用文字断言：RAG 流水线 Step 0-7 已逐步验证，**533 个离线测试**（无需 API key）钉住已修复的回归。加固期内 CI 门禁临时改为手动触发。
 
 ---
 
 ## 开发与测试
 
 ```bash
-python -m pytest tests/ -q          # 436 passed，离线，无需 API key
+python -m pytest tests/ -q          # 533 passed，离线，无需 API key
 python -m pytest -m critical -q     # P0 命脉快跑：静默正确性/防幻觉/主链/评估尺子/回归锁
 python -m financial_rag.eval.runner # L1 检索评估：分通道 IR 指标 + 基线回归锁
+python -m financial_rag.eval.output_runner          # L2 输出评估：质量指标 + 区分度 + 基线锁
+# 两个评估 CLI 均可加 --ai-analysis：LLM 预分析报告（结论/证据/根因/下一步，需 API key，不改退出码）
 ```
 
 用例双维分级：**重要性**（critical 命脉 / 普通）× **执行形态**（unit/integration/regression/eval），收集期门禁强制每个用例带执行形态标记（判定标准见 pytest.ini）。
