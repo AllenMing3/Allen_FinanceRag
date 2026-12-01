@@ -23,6 +23,7 @@
 | `kb_docs.json` | 知识库全部文档 `[{text, meta}]` | `save_kb()` 整表覆写 + 版本号 +1 |
 | `news_metadata.json` | 新闻元数据（关键词/标题/来源/时间），仅作上下文标签、非 KB 知识 | `save_meta()` |
 | `news_archive.jsonl` | 原始新闻归档（append-only，超 5000 行滚动截断保留最新） | `append_news_archive()` |
+| `verdict_ledger.json` | 研判台账 `{entries:{id:条目}}`：验证窗口/到期日/行情快照/人工裁决（裁决与快照是不可再生观测事实，故归 source） | `services/verdict.py` record/save_review/update_window/save_price_ref |
 
 ### `index/` — 派生索引层（**可整个删除，重启自动重建** · 不进 git）
 

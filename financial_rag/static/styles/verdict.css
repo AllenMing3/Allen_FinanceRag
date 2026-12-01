@@ -1,0 +1,70 @@
+/* FinRAG — verdict.css | 研判复盘台账（复用 base/components 变量与 tag/card/btn 类） */
+
+.vd-note { font-size: 11px; color: var(--text2); line-height: 1.7; background: var(--surface2); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 12px; }
+
+.vd-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.vd-chip { font-size: 11px; color: var(--text2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 12px; }
+.vd-chip strong { display: block; font-size: 17px; color: var(--text1); margin-top: 2px; }
+.vd-chip-due { border-color: rgba(255,217,61,.45); }
+.vd-chip-due strong { color: var(--warn); }
+.vd-chip-ok strong { color: var(--ok); }
+.vd-chip-bad strong { color: var(--danger); }
+.vd-chip-rate { border-color: var(--accent); }
+.vd-chip-rate strong { color: var(--accent2); }
+.vd-chip-sub { font-size: 10px; color: var(--text3); }
+
+.vd-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.vd-filter { font-size: 11px; color: var(--text2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 12px; cursor: pointer; transition: all var(--transition); }
+.vd-filter:hover { border-color: var(--border-hover); color: var(--text1); }
+.vd-filter.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+
+.vd-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 10px; transition: border-color var(--transition); }
+.vd-card:hover { border-color: var(--border-hover); }
+.vd-card-due { border-left: 3px solid var(--warn); }
+.vd-card-reviewed { opacity: .92; }
+.vd-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.vd-title { font-size: 13px; font-weight: 600; color: var(--text1); flex: 1; min-width: 160px; }
+.vd-status { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
+.vd-status-pending { background: var(--surface2); color: var(--text2); }
+.vd-status-due { background: rgba(255,217,61,.15); color: var(--warn); }
+.vd-status-reviewed { background: rgba(107,203,119,.12); color: var(--ok); }
+.vd-meta { font-size: 10px; color: var(--text3); line-height: 1.7; margin-bottom: 8px; }
+.vd-meta code { color: var(--text2); font-size: 10px; }
+.vd-due-left { color: var(--warn); font-weight: 600; }
+
+.vd-criteria { font-size: 12px; color: var(--text1); line-height: 1.7; background: var(--surface2); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 8px; }
+.vd-criteria-label { font-size: 10px; color: var(--text3); font-weight: 700; margin-bottom: 3px; }
+.vd-criteria-empty { color: var(--text3); font-style: italic; }
+.vd-reason { font-size: 11px; color: var(--text2); line-height: 1.7; margin-bottom: 8px; }
+
+.vd-price { border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 8px; }
+.vd-price-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text2); margin-bottom: 4px; }
+.vd-price-num { font-size: 16px; font-weight: 700; }
+.vd-price-up { color: var(--ok); }
+.vd-price-down { color: var(--danger); }
+.vd-price-detail { font-size: 10px; color: var(--text3); line-height: 1.7; }
+.vd-price-na { font-size: 11px; color: var(--text3); line-height: 1.7; }
+.vd-match { font-size: 10px; padding: 1px 7px; border-radius: 8px; background: var(--surface2); color: var(--text2); }
+
+.vd-review { border-top: 1px dashed var(--border); padding-top: 8px; margin-top: 4px; }
+.vd-review-done { font-size: 12px; color: var(--text1); line-height: 1.7; }
+.vd-review-verdict { font-weight: 700; }
+.vd-review-note { font-size: 11px; color: var(--text2); margin-top: 2px; }
+.vd-review-time { font-size: 10px; color: var(--text3); margin-top: 2px; }
+.vd-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.vd-note-input { flex: 1; min-width: 180px; }
+
+.vd-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.vd-form-label { font-size: 10px; color: var(--text3); }
+.vd-form .input { font-size: 11px; padding: 4px 8px; }
+.vd-days { width: 64px; flex: none; }
+.vd-type { width: 96px; flex: none; }
+.vd-criteria-input { flex: 1; min-width: 200px; }
+.vd-original { font-size: 10px; color: var(--text3); line-height: 1.7; margin-top: 6px; }
+
+.vd-detail { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.vd-excerpt { font-size: 11px; color: var(--text2); line-height: 1.8; background: var(--surface2); border-radius: var(--radius-sm); padding: 8px 12px; white-space: pre-wrap; }
+.vd-link { font-size: 11px; color: var(--accent); cursor: pointer; background: none; border: none; padding: 0; text-decoration: underline; }
+.vd-toggle { font-size: 10px; color: var(--text3); cursor: pointer; background: none; border: none; padding: 0; }
+.vd-toggle:hover { color: var(--accent); }
+.vd-busy { font-size: 11px; color: var(--text3); }

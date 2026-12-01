@@ -1,187 +1,104 @@
 ---
 name: dev-workflow
-description: 开发工作流规则 — Plan 用中文、用户确认后再写代码、新功能前先测老功能、最后验证、接受不完美、API 限速、最小改动。规划任务、实现功能、调试、决定验证时机时使用。
+description: 开发工作流规则 — feat 全速开发阶段：功能与体验优先，测试不挡路（不跑改前基线回归、不为改动补用例），轻量验证即可。规划任务、实现功能、调试、决定验证时机时使用。
 ---
 
 # 开发工作流规则
 
-## 血泪教训（必须遵守）
+> **当前阶段（2026-12 起）**：all-in feat 开发。把想要的功能与体验快速做出来是第一位；
+> 测试是安全网，不是迭代主目标，更不是开工前的仪式。
+
+## 阶段方针：测试不挡路
+
+**不做的事**：
+- ❌ 改代码前先跑一遍全量 pytest 确认基线绿 —— 取消，直接开发
+- ❌ 新功能强制配套测试用例 —— 取消，不写也不补
+- ❌ 为覆盖率/回归锁系统性补用例 —— 取消，记进 Backlog 等阶段收尾
+- ❌ 把"补测试"排进任务清单挡在开发前面 —— 取消
+
+**替代的验证方式（轻量、够用即可）**：
+- 导入烟测 + 关键通路一次性探针脚本（用完即删，不入库）
+- 前端 JS 语法校验（`node --experimental-vm-modules` + `vm.SourceTextModule`）
+- 服务启动跑通 + 新端点/静态资源 HTTP 200
+- UI 效果由用户自己实测，不派浏览器验收、不造 mock 演示
+
+**仍然要做的**：
+- 既有测试因契约变化而红 → 只修 fixture/断言让它反映新契约，不顺势扩写
+- 用户明确要求写测试时才写
+- 同一处反复出错、需要钉死防回退时才补针对性用例
+
+**代码级硬门禁（绕不过，不是阶段选择）**：
+- `tests/conftest.py` 收集期强制：每个用例必须带执行形态 marker（unit/integration/regression/eval）
+- `tests/test_prompts_contract.py`：改 prompt 后必须绿（占位符/schema 字段/降级段落标记是调用方契约）
+
+## 保留的血泪教训
 
 ### 1. Plan 必须用中文
-
-所有计划、方案、任务描述一律用中文编写。代码注释和变量名可以用英文，但**给人看的方案必须中文**。
+给人看的方案、计划、任务描述一律中文；代码与变量名可英文。
 
 ### 2. 用户确认后再写代码
+Plan → 用户 Review → 确认 → 才动手。
+**例外**：用户说"赶紧做"、"直接加"、"先干开发"，或明显的小改动。
 
-**Plan → 用户 Review → 确认 → 才开始写代码**。绝不跳过确认直接开干。
+### 3. 先探针后实现（防走错路，不是测试）
+外部 API / 返回结构 / 数据形态不确定时，先用一行命令验通，再写生产代码。
+基于假设写 100 行 → 报错 → 重写，是最贵的浪费。
 
-```
-❌ 错误流程：收到需求 → 直接写 200 行代码 → 发现方向错了 → 全部推翻
-✅ 正确流程：收到需求 → 写中文 Plan（含文件清单和方案） → 用户确认/修改 → 按 Plan 写代码
-```
+### 4. 三次错误法则
+同一个改动连续踩 3 个错 → 停手，重读需求，换方案，必要时问用户。
 
-**例外**：用户明确说"赶紧做"、"直接加"、不需要确认的简单改动。
+### 5. 最小改动
+只改当前任务需要的文件；不顺手重构、不顺手"优化"、不级联改名。
+发现的无关问题记下来，单独任务做。
 
-### 3. 新功能开发前先测老功能
+## feat 开发规范
 
-大幅开发新功能之前，**先跑一遍现有测试**，确认老功能没坏。
+### 6. 后端能力必须前端可见
+新端点/新字段 → 同步做 UI 入口（页签、区块、提示行、跳转）。
+- 检索/分析过程始终展示（即使结果为 0）
+- 错误信息告诉用户**怎么办**，不是只说"失败了"
+- 加载态有明确提示；关键数字（工具数/测试数/页签数）同步概览
 
-```
-❌ 错误流程：加新功能 → 跑测试 → 发现老功能也挂了 → 分不清是新代码还是老代码的问题
-✅ 正确流程：跑现有测试（全绿）→ 加新功能 → 再跑测试 → 如果有红，一定是新代码的问题
-```
+### 7. 诚实性优先于好看
+- 拿不到数据就说拿不到（给 reason），不填 0、不猜代码、不伪造结构化字段
+- 降级路径标 `degraded`，系统默认值标 `source:"default"`，不假装是模型判断
+- 指标分母只含明确样本，不美化数字（如"无法判定"不进命中率）
 
-**什么时候必须做**：
-- 改动涉及核心模块（Agent、Pipeline、Guard、Retriever）
-- 改动涉及共享基础设施（config、tools/core、services）
-- 新增 >3 个文件的大功能
+### 8. 分层不破坏
+- Agent 只编排，重活全部进注册工具（`call_tool`）
+- router 写操作经 `registry.get(tool).callback` 委托，读操作可直调 service
+- 重端点用同步 def（FastAPI 自动进线程池），轻端点 async + `asyncio.to_thread`
+- 新存储先定层：不可再生 → `source/`；可重建 → `index/`；可删 → `state/`
 
-## 核心原则
-
-### 4. 最后验证，不在开发中途验证
-
-全部实现完成后，**一次性**跑验证。不要在开发中间反复验证。
-
-- 不要每改一个文件就跑测试
-- 不要后端开发到一半就开浏览器检查 UI
-- 不要反复执行同一个命令"确认"结果
-- 信任第一次输出，只有明显有问题才重新验证
-
-### 5. 前端验证最后做
-
-顺序是：**后端逻辑 → API 端点 → 前端 UI → 浏览器验证**
-
-- 先完成所有后端工作（Agent、Tool、Pipeline、API）
-- 最后才验证前端
-- 后端没完成时不要切到浏览器测试
-
-### 6. 接受不完美
-
-不是每个差异都需要立即修复：
-
-- 非关键差异可以先记下，后续处理
-- 初始实现时不要打磨边缘情况
-- 记在注释或任务笔记里，下次再修
-
-### 7. API/网络依赖处理
-
-依赖外部 API 或不稳定网络时：
-
-- 加限速（尊重 API 配额）
-- 优雅失败 — 记日志继续走，不要崩溃或死循环重试
-- 标记完成状态 — 哪些成功哪些失败，继续走
-
-### 8. 最小改动优先
-
-修改现有代码时：
-
-- 只改当前任务需要的部分
-- 不要顺手重构无关代码
-- 不要加"顺便优化"的改动
+### 9. 文档同步
+功能落地后按 `doc-sync-habit` 做最小事实性更新：README.md + docs/ARCHITECTURE.md
+（通路/工具清单/关键数字），不写未实现的功能，不重建已删除的旧文档。
 
 ## 任务执行模式
 
 ```
-1. Plan（中文）— 列出要改的文件，确认方案
-2. 用户确认 — 等用户 review 并确认/修改
-3. 跑现有测试（如果是大改动）— 确认基线是绿的
-4. 实现 — 按计划改代码，不做中间验证
-5. 验证一次 — 最后跑测试/检查，一遍过
-6. 汇报 — 总结做了什么，记下已知问题
+1. 中文 Plan（文件清单 + 方案）→ 用户确认（用户催进度时可跳过）
+2. 直接开发：后端 → 前端 → 接线，一路做完
+3. 轻量验证：烟测 / 探针 / JS 语法 / 启动跑通
+4. 文档同步 + 汇报：做了什么、怎么验的、已知限制、要不要提交
 ```
 
 ## 反模式（禁止）
 
 | 禁止 | 替代做法 |
 |------|----------|
-| 每改一个文件就跑测试 | 全部改完，最后跑一次 |
-| 每改一个 API 就开浏览器 | 后端全部完成后再检查前端 |
-| API 调用失败重试 5 次 | 记日志、加限速、继续走 |
+| 改前先跑全量基线回归 | 直接开发；必要时只跑受影响的那一个测试文件 |
+| 新功能强制配套测试 | 轻量烟测 + 用户实测 |
+| 为覆盖率补用例 | 记进 Backlog，阶段收尾再说 |
+| 把测试排在开发前面 | 开发优先，测试按需后置 |
+| 收到需求直接写 200 行 | 中文 Plan 等确认（除非用户催） |
+| Mock LLM / Embedding / Rerank | 只 mock 数据源（Tushare/API） |
 | 顺手重构"乱"代码 | 记下来，单独任务做 |
-| 重复执行同一命令"再确认" | 信任第一次结果 |
-| 收到需求直接写 200 行代码 | 先写中文 Plan，等确认 |
-| 加新功能不跑老测试 | 先跑老测试确认基线 |
+| 后端能力前端无反馈 | 同步做 UI 入口与提示 |
+| 用假数据/占位分数撑场面 | 诚实标注不可用与降级 |
 
 ## 范围控制
 
-实现功能时：
-1. 列出需要改的文件
-2. 改那些文件
-3. 停下来 — 不扩大范围，除非用户确认
----
-name: dev-workflow
-description: Development workflow rules — verify last (not during development), accept imperfection, frontend verification last, API rate limiting, prefer minimal changes. Use when planning tasks, implementing features, debugging, or deciding verification timing.
----
-
-# Development Workflow Rules
-
-These rules govern how development tasks should be approached and executed in this project.
-
-## Core Principles
-
-### 1. Verify Last, Not During Development
-
-**After** all implementation is complete, run verification **once**. Never verify mid-implementation.
-
-- Do NOT run tests after every small change
-- Do NOT open the browser to check UI during backend development
-- Do NOT repeatedly execute the same command to "confirm" results
-- Trust the first output; only re-verify if something is clearly broken
-
-### 2. Frontend Verification Comes Last
-
-The order is: **Backend logic → API endpoints → Frontend UI → Browser verification**
-
-- Complete all backend work (agents, tools, pipeline, API) first
-- Only then verify the frontend
-- Never switch to browser testing while backend work is in progress
-
-### 3. Accept Imperfection
-
-Not every discrepancy needs immediate resolution during development:
-
-- Non-critical differences can be noted and addressed later
-- Don't stop to polish edge cases during initial implementation
-- Record issues in comments or task notes, fix in a follow-up pass
-
-### 4. API/Network Dependency Handling
-
-When code depends on external APIs or unstable networks:
-
-- **Add rate limiting** before making calls (respect API quotas)
-- **Accept failures gracefully** — log and continue, don't crash or retry-loop
-- **Mark completion status** — indicate what worked and what didn't, move on
-
-### 5. Prefer Minimal Changes
-
-When modifying existing code:
-
-- Change only what's necessary for the current task
-- Don't refactor unrelated code unless explicitly requested
-- Don't add "while I'm here" improvements
-
-## Task Execution Pattern
-
-```
-1. Plan — identify files to change, confirm approach with user
-2. Implement — make all changes without intermediate verification
-3. Verify once — run tests/checks at the end, one pass
-4. Report — summarize what was done, note any known issues
-```
-
-## Anti-Patterns to Avoid
-
-| Don't | Do Instead |
-|-------|-----------|
-| Run tests after every file edit | Implement all changes, then run tests once |
-| Open browser after each API change | Finish all backend work, then check frontend |
-| Retry failed API calls 5 times | Log failure, add rate limit, continue |
-| Refactor "messy" code nearby | Note it, fix in a separate task |
-| Re-run same command to "double check" | Trust the first result |
-
-## Scope Control
-
-When implementing a feature:
-1. List exactly which files need changes
-2. Make those changes
-3. Stop — don't expand scope without user confirmation
+1. 列出需要改的文件（>3 个先停下来重新评估范围）
+2. 按优先级执行，做完即止
+3. 不扩大范围，除非用户确认

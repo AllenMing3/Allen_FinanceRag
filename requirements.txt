@@ -348,6 +348,8 @@ shellingham==1.5.4
     # via typer
 simplejson==4.2.0
     # via tushare
+six==1.17.0
+    # via financial-rag
 soupsieve==2.10 ; python_full_version < '3.11.5'
     # via beautifulsoup4
 soupsieve==4.0.1 ; python_full_version >= '3.11.5'

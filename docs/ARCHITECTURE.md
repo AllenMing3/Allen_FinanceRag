@@ -7,9 +7,12 @@
 
 ## 1. 项目定位
 
-面向 AI/科技行业的金融智能分析系统（意图感知多智能体 RAG）。
+**重大新闻 → 科创50 影响研判**（2026-12 用户拍板转向）。不再是 RAG 产品：
+知识库只是**半个证据源**（佐证权重 50%），另一半由自研评判机制 + LLM 承担（50%）。
+利好利空只映射到**科创50（000688.SH）**，且只对**通过重大性硬门槛**的新闻给
+「温度」= 指数预期幅度区间；小新闻只给方向与简析，不出幅度、不建档复盘。
 核心业务：**新闻解读**（最高优先级）、话题调研、K线技术分析、知识库问答。
-技术栈：FastAPI + DashScope(Qwen) + ChromaDB + 自研 HybridRetriever。
+技术栈：FastAPI + DashScope(Qwen) + ChromaDB + 自研 HybridRetriever + 自研 judgment 评判机制。
 
 ## 2. 总体架构
 
@@ -35,7 +38,7 @@
 │  Agent 只做编排，重活全部 call_tool() 委托                    │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 工具层 (tools/) ────────▼───────────────────────────────────┐
-│  FunctionRegistry: 36 tools / 11 模块 / 5 分类               │
+│  FunctionRegistry: 40 tools / 13 模块 / 5 分类               │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 基础设施 ───────────────▼───────────────────────────────────┐
 │  retrievers/ 混合检索(BM25 FTS5+Chroma+RRF+Rerank+扩词)      │
@@ -59,6 +62,7 @@ graph TD
         C["C 话题调研<br/>POST /api/analyze/topic"]
         D["D 数据摄取<br/>POST /api/ingest/*"]
         E["E K线分析<br/>POST /api/kline"]
+        F["F 研判复盘闭环<br/>GET/POST /api/verdicts/*"]
     end
 
     subgraph CORE["② 调度层 (core/)"]
@@ -69,7 +73,7 @@ graph TD
 
     subgraph CAP["③ 能力层"]
         AGENTS["3 Agent 链<br/>Ingestion → Analysis → Scoring"]
-        TOOLS["36 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
+        TOOLS["40 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
     end
 
     subgraph INFRA["④ 基础设施"]
@@ -87,6 +91,7 @@ graph TD
     U --> C
     U --> D
     U --> E
+    U --> F
 
     A --> ORCH
     C --> ORCH
@@ -96,6 +101,8 @@ graph TD
     D --> AGENTS
     E -. 直连Analysis·不经Orch .-> AGENTS
     Bq -. 直连检索·不走Agent链 .-> RETR
+    F -. 直调台账工具·不走Agent链 .-> TOOLS
+    A -. 研判结论自动建档 .-> F
 
     ORCH --> AGENTS
     AGENTS --> TOOLS
@@ -109,8 +116,8 @@ graph TD
     class A p0;
 ```
 
-> **看图说话**：5 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 36 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
-> ⭐ **A 新闻解读是 P0**（红框）；实线=走 Orchestrator 编排，虚线=旁路（KB问答直连检索、K线直连 AnalysisAgent）；深度研究(Bp) 独有 5 阶段 Pipeline。
+> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 40 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
+> ⭐ **A 新闻解读是 P0**（红框）；实线=走 Orchestrator 编排，虚线=旁路（KB问答直连检索、K线直连 AnalysisAgent、复盘直调台账工具）；深度研究(Bp) 独有 5 阶段 Pipeline；F 是 A 的验证回路（建档→到期→人工裁决）。
 
 ### 通路 A：新闻解读 ⭐ 最高优先级
 ```
@@ -118,12 +125,29 @@ POST /api/analyze/news (analysis_router.py)
   → _run_analysis_via_agent_chain(intent="news", parsed_data=[{text}])
     → orchestrator.set_pipeline(["AnalysisAgent","ScoringAgent"]).execute()
       → AnalysisAgent._run_deep_news_chain → call_tool("analyze_news_deep")
-        (内部: KB检索 grounding + LLM 结构化分析 → verdict/key_signals/impact/risks/watch_next
-         + verdict_reasoning/confidence_reasoning/每条 signal 的原文 evidence)
+        (services/analysis.analyze_news_text:
+         1  抽取 metrics/entities
+         1b 自研评判前置 judgment.map_exposure + classify_event + score_materiality
+            → _build_star50_context（命中成分股/板块/重大性得分/要不要给幅度）
+         2  KB 自主检索 grounding（kb_sources + kb_search_info 供佐证打分）
+         3  LLM 结构化分析（star50_context 注入 USER）→ verdict/key_signals/impact/
+            risks/watch_next + verdict_reasoning/confidence_reasoning/原文 evidence
+            + event_type + star50_impact{magnitude_pct,basis,exposed_members,transmission}
+            + verification{horizon_days,horizon_type,criteria,target}
+         4  judgment.synthesize 融合：KB 佐证 50% + (规则质量 50% + LLM 置信 50%) 50%
+            → 置信度标签；幅度 = 规则基线×强度×暴露度 → KB 校准 → 与 LLM 预期各半融合
+            → 覆盖 structured.star50_impact；未达门槛则删除该字段（不伪造幅度）
+         5  软校验 _validate_assessment（含 _check_star50_impact：非法幅度丢弃并告警）)
       → ScoringAgent → evaluate_pipeline_quality ‖ check_hallucination → generate_score_report
   → 链失败 fallback: services/analysis.analyze_news_text + 独立 guard 校验
-  → 后处理: 创建会话(conversation_manager) + 分析结论存入 KB + _attach_provenance
-    (返回附 analysis_path 生成路径 + provenance{model/provider/kb_hits/kb_documents/generated_at})
+  → 后处理: 创建会话(conversation_manager) + 分析结论存入 KB
+    + 委托 record_news_verdict 建档（**重大性达标才建**，非重大返回 skipped → verdict_skipped；
+      失败只警告不阻断）+ _attach_provenance
+    (返回附 analysis_path + provenance{model/provider/kb_hits/kb_documents/generated_at}
+     + materiality/star50_impact/judgment_trace + verdict_id/verification/verdict_due_at)
+
+GET /api/star50/members → judgment.load_star50()：成分股清单 + 等权口径 + 门槛/融合权重
+  （前端「深度分析 → 科创50 映射清单」卡片；工具侧同名 get_star50_members）
 ```
 
 ### 通路 B：智能查询（双模式）
@@ -161,6 +185,22 @@ POST /api/analyze/topic → _run_analysis_via_agent_chain(intent="deep_topic")
 POST /api/kline → 直接实例化 AnalysisAgent (intent=kline)
   → analyze_kline(Tushare/模拟数据 + MACD/RSI/KDJ/BOLL) → generate_kline_analysis(LLM)
   ⚠️ 第三条编排入口（不经 orchestrator/不评分）
+```
+
+### 通路 F：研判复盘闭环（A 的验证回路）
+```
+GET  /api/verdicts?status=&limit=   → services/verdict.list_entries + summarize
+GET  /api/verdicts/{id}             → get_entry（status/days_left 读取时派生，不落盘）
+POST /api/verdicts/{id}/price-ref   → 委托 fetch_verdict_price_ref（同步 def 进线程池）
+                                       → tushare fetch_stock_kline → 基准价/现价/涨跌幅/真实覆盖交易日数
+POST /api/verdicts/{id}/review      → 委托 review_news_verdict（correct/wrong/inconclusive）
+POST /api/verdicts/{id}/window      → update_window（重算 due_at，已裁决拒改，原窗口留证）
+
+台账: source/verdict_ledger.json（不可再生：人工裁决与行情快照是观测事实）
+标的: resolve_target 反查 stocks_extended.json + STOCK_MAP → A/HK/UNLISTED/UNKNOWN（不猜代码）
+到期: calendar 精确加天数；trading 无交易日历 API → ceil(days*7/5)+1 近似 + due_is_estimate 标记
+诚实约束: 涨跌≠判断对错（direction_match 仅参考）；拿不到行情只给 reason 不填 0；
+          命中率 = correct/(correct+wrong)，inconclusive 不进分母，无裁决时为 null
 ```
 
 ### 意图 → Agent 链映射（AgentRouter，core/agent_router.py）
@@ -210,11 +250,11 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 
 （‖ = ThreadPoolExecutor 并行调用）
 
-## 6. 工具清单（36 个 / 11 模块 / 5 分类，tools/）
+## 6. 工具清单（40 个 / 13 模块 / 5 分类，tools/）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
-| analysis | 14 | analyze_news_deep, analyze_topic_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, answer_followup |
+| analysis | 18 | analyze_news_deep, analyze_topic_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict, get_star50_members |
 | data | 9 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file |
 | kb | 7 | kb_load, kb_save, kb_add, kb_remove, kb_stats, chunk_document, chunk_documents_batch |
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
@@ -222,7 +262,8 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 
 模块文件：core / analysis_tools / news_tools / kline_tools / event_impact_tools /
 kb_tools / chunk_tools / extraction_tools / document_parse_tools / report_tools /
-scoring_tools / conversation_tools（LLM 依赖经 inject_* 函数注入）。
+scoring_tools / conversation_tools / verdict_tools（LLM 依赖经 inject_* 函数注入；
+verdict_tools 无 LLM 依赖，不需注入）。
 
 ## 7. 基础设施
 
@@ -231,7 +272,11 @@ scoring_tools / conversation_tools（LLM 依赖经 inject_* 函数注入）。
   QueryPlanner(LLM 拆解复杂查询)；TextChunker 按 doc_type 选策略
   (news 不切/长文按段落)；metadata.py 定义 DocMetadata schema + Chroma 白名单。
 - **llm/**：DashScopeLLM + LLMCaller(重试/缓存/JSON 平衡括号解析) + ModelRouter(4 档模型)。
-- **services/**：analysis(新闻/话题分析 fallback 实现)、conversation(会话管理)、persistence(KB 持久化)。
+- **services/**：analysis(新闻/话题分析 fallback 实现)、conversation(会话管理)、persistence(KB 持久化)、
+  verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
+  **judgment(自研评判机制，2026-12 新增)**：科创50 暴露映射 / 12 类事件白名单 / 重大性硬门槛
+  (MATERIALITY_THRESHOLD=55) / KB 佐证分 / 规则质量分 / 50-50 置信度与幅度融合
+  (MAGNITUDE_CAP=20%，非法幅度丢弃不截断)；零 LLM、零网络，只读本地清单资产。
 - **eval/**（离线质量尺子，不进运行时路径）：L1 检索 IR 评估(runner.py，分通道+基线回归锁) +
   L2 输出规则指标(output_runner.py，多模板 golden+区分度+关键用例锁) + L3 RAGAS judge(ragas_judge.py，辅助观测) +
   **AI 预分析(ai_analysis.py，2026-11 新增)**：两个评估 CLI 加 `--ai-analysis` 后，digest 纯函数压缩报告
@@ -239,9 +284,14 @@ scoring_tools / conversation_tools（LLM 依赖经 inject_* 函数注入）。
   ai_analysis_results.json；辅助观测层，失败仅告警跳过、不改评估退出码，不进 baseline/CI。
   Web 质量评估页签当前为示例数据(mock)，接真实后端为后续项。
 - **数据**（data/knowledge_base/ 按“能否再生”分三层，路径统一由 config.kb_dir 派生，详见 data/README.md）：
-  source/(真相源·不可再生·入库) kb_docs.json、news_metadata.json、news_archive.jsonl；
+  source/(真相源·不可再生·入库) kb_docs.json、news_metadata.json、news_archive.jsonl、verdict_ledger.json；
   index/(派生索引·可删重建·不入库) kb_index.json、bm25_index.db、chroma/、embedding_cache.json；
   state/(运行状态·可删·不入库) stats.json、.kb_version、conversations/、learning/。
+  **词典资产**（data/dictionaries/）：ai_domain / company_knowledge / stocks_extended +
+  **star50_members.json**（科创50 映射清单：50 只成分股 + 16 组行业关键词 + meta 诚实口径
+  authoritative=false / membership_basis=manual_approx / weight_basis=equal_weight）。
+  该文件不是词典格式，`dictionary_registry.load_external` 只认已知键故忽略它；
+  成分股名由 `judgment.load_star50()` 运行时 `add_words("stocks", ...)` 注入 stock_map/jieba。
 
 ## 8. 已知问题 & Backlog（业务通路优先，其余降级）
 
@@ -249,6 +299,12 @@ scoring_tools / conversation_tools（LLM 依赖经 inject_* 函数注入）。
 1. **防幻觉静默跳过**（可靠性层会被无痕绕过）：① `ScoringAgent.can_handle=bool(final_answer or intermediate_findings)`（scoring_agent.py L51-53），上游忘写回 final_answer → orchestrator 无痕 continue，整层评分+防幻觉消失且无"未校验"提示；② `check_hallucination` 中 `if not check_text: return {}`（L101-102）→ 空文本静默跳过。方向：can_handle 兜底 + 空文本走显式 skipped 标记。**用户 2026-10 拍板：先记录，暂不动代码。**
 2. **检索 grounding 被腰斩，RAG 名不副实**（探针实测）：深度分析路径把 KB 背景砍到 `kb_sources[:3]` 且每条 `s['text'][:150]`（analysis.py L388/L512）—— 实测 3286 字 chunk 只喂 450 字（**保真率 13.7%**）且断在半句。后果：AI 拿不到真实上下文 → 幻觉温床；Guard 又用同一批残片当 grounding 打分 → **防幻觉分数系统性虚高、自我欺骗**。方向：grounding 统一走 ReliabilityService（见 P1-5），按 token 预算而非固定 150 字截断。
 3. **embedding 缓存 `text[:500]` 撞键 → 向量污染**（探针实测，静默数据损坏）：缓存键 `MD5(text[:500])`（embedding_cache.py L200），两 chunk 前 500 字相同（模板抬头/免责声明）即同 hash → 后者复用前者 embedding → 存进错误向量、检索召回错内容。方向：hash 用全文或 (source_id+chunk_id)。
+4. **科创50 温度是经验推算，非实测**（2026-12 探针实测）：Tushare 指数类接口
+   `index_daily / index_weight / index_member / index_basic` **全部无访问权限**，故成分股清单
+   本地手工维护（非官方最新、每半年需人工核对）、权重等权近似（每只 2%，**系统性低估龙头**），
+   幅度 = 事件经验基线 × 强度 × 暴露传导，无历史实证校准；复盘时指数行情也拉不到（只能核对个股）。
+   当前已把局限写进 `meta` / `magnitude_basis` / 前端卡片，不伪装成实测。方向：拿到指数接口权限后
+   换真实权重与成分股，并用历史事件实证幅度校准基线（用户 2026-12 拍板：先搁置 Tushare，做其他）。
 
 ### P1 — 通路跑通后第一批清理
 5. **可靠性入口收敛 → 抽 ReliabilityService**（用户 2026-10 拍板·待开工）：`HallucinationGuard.check()` 现有 **4 个各自为政的调用点**（① scoring_tools.check_hallucination ② analysis_router._run_hallucination_check 硬编码 mode=analysis ③ kb_router /kb-query 默认 mode=rag ④ pipeline._phase_evolve），每处自拼 sources+自定 mode+自决触发 → 同一输出分数不可复现、通路 B 上双重评分、改策略需同步 4 处易漂移。方向：抽 `ReliabilityService` 封装 check()+mode 决策+source 组装+序列化，其余 3 处及 ScoringAgent 均复用。
@@ -278,7 +334,7 @@ scoring_tools / conversation_tools（LLM 依赖经 inject_* 函数注入）。
 uv sync --extra dev                       # 建 .venv，按 uv.lock 精确复现
 .venv\Scripts\activate.bat
 python -m financial_rag.main web        # Web UI: http://127.0.0.1:8000
-pytest tests -q                          # 533 用例, 护栏驱动按流水线步骤, 离线
+pytest tests -q                          # 615 用例, 护栏驱动按流水线步骤, 离线
 pytest -m critical -q                    # P0 命脉快跑（重要性维度，与执行形态正交）
 python -m financial_rag.eval.runner [--ai-analysis]          # L1 检索评估 + 基线锁
 python -m financial_rag.eval.output_runner [--ai-analysis]   # L2 输出评估 + 基线锁

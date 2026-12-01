@@ -716,10 +716,33 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
   ],
   "analysis": "150-300字综合分析（因果链+具体数据+涉及公司/行业）",
   "risks": ["风险因素1（具体描述）", "风险因素2"],
-  "watch_next": ["后续关注点1（具体指标/事件）", "后续关注点2"]
+  "watch_next": ["后续关注点1（具体指标/事件）", "后续关注点2"],
+  "verification": {
+    "horizon_days": 1到60的整数,
+    "horizon_type": "trading 或 calendar",
+    "criteria": "1-2句：到期看什么才算兑现（具体指标/事件/价格反应）",
+    "target": "主要验证标的公司名；无明确标的填空字符串"
+  },
+  "event_type": "policy_regulation/sanction_restrict/earnings/order_contract/capacity_production/tech_breakthrough/product_launch/ma_restructure/accident_litigation/shareholding/price_change/other 十二选一",
+  "star50_impact": {
+    "magnitude_pct": [下限, 上限],
+    "basis": "1-2句：为什么是这个幅度（事件量级/受影响权重/传导链条）",
+    "exposed_members": ["受影响的科创50成分股公司名"],
+    "transmission": "传导路径：事件→哪些成分股或板块→科创50指数"
+  }
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
 - risks 和 watch_next 各 1-2 条
+- verification 是本次研判的验证窗口：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)
+- 窗口选择：订单/财报/发布会等短期落地事件用 trading 3-10；政策/技术路线/行业格局等长期发酵用 calendar 30-60
+- criteria 必须具体可核对（如"看Q3财报营收是否兑现30%增长""看5个交易日内股价是否上行"），禁止写"观察市场反应""持续关注"这类空话
+- target 必须是新闻原文中出现的公司名；行业/政策类无明确标的时填空字符串
+- event_type 选最贴切的一类，无法归类填 other
+- star50_impact 是本条新闻对科创50指数（000688.SH）的预期影响幅度，单位 %，区间形式 [下限, 上限]
+- 只有当下方「科创50 映射与重大性判定」告知本条已达重大门槛时才给幅度；未达门槛时 star50_impact 输出 null，禁止硬凑数字
+- magnitude_pct 必须与 verdict 方向一致（bullish 为正、bearish 为负），绝对值不超过 20；没把握就给宽区间，不要编造精确值
+- exposed_members 只能填下方清单中出现的公司名，禁止填清单外的公司
+- basis 必须说明幅度依据（事件量级/受影响权重/传导链条），禁止写"影响较大""值得关注"这类空话
 - 如果知识库背景与新闻无关（相关度低于0.5），请忽略它
 </output_schema>"""
 
@@ -731,6 +754,9 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 抽取实体：{entities}
 知识库背景：
 {kb_grounding}
+
+科创50 映射与重大性判定（自研规则结果，供你参考，不要复述）：
+{star50_context}
 
 {instruction}"""
 

@@ -786,6 +786,11 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     for tool_def in CHUNK_TOOLS:
         registry.add(tool_def)
 
+    # ---- 研判闭环工具（建档 / 行情参考 / 人工裁决）----
+    from financial_rag.tools.verdict_tools import VERDICT_TOOLS
+    for tool_def in VERDICT_TOOLS:
+        registry.add(tool_def)
+
     return registry
 
 

@@ -337,6 +337,7 @@ web.py is a **thin HTTP layer**. Business logic lives in `services/`:
 |---------|------|----------|
 | `analysis` | `services/analysis.py` | `analyze_news_text()`, `analyze_topic_research()` — pure functions |
 | `persistence` | `services/persistence.py` | `load_kb()`, `save_kb()`, `load_meta()`, `save_meta()`, `assign_doc_ids()`, `dedup_docs()`, `make_doc_id()` — disk I/O + KB resilience |
+| `verdict` | `services/verdict.py` | `record()`, `list_entries()`, `save_review()`, `update_window()`, `save_price_ref()`, `resolve_target()`, `compute_due()`, `summarize()` — news verdict ledger (verification window → due date → human review); stored in `source/verdict_ledger.json`, status derived on read |
 
 **Pattern**: Services take dependencies as parameters (llm, retriever), never import FastAPI. This enables unit testing without HTTP.
 
@@ -448,9 +449,9 @@ ReAct cycle: Think → Retrieve → Act → Observe → Judge
 | **Agents** | `agents/ingestion_agent.py`, `agents/analysis_agent.py` (unified), `agents/scoring_agent.py`, `agents/utils.py` |
 | **Core** | `core/base.py` (BaseAgent+AgentContext+AgentResult), `core/orchestrator.py`, `core/pipeline.py`, `core/factory.py`, `core/agent_router.py`, `core/router.py`, `core/scorer.py`, `core/ingestion_scorer.py` (`core/protocol.py`/`data_orchestrator.py` 存在但未接入生产) |
 | **Retrieval** | `retrievers/hybrid_engine.py` (HybridRetriever), `retrievers/bm25_engine.py`, `retrievers/vector_engine.py`, `retrievers/fusion.py`, `retrievers/filters.py`, `retrievers/chunker.py`, `retrievers/persistence.py`, `retrievers/preprocessor.py`, `retrievers/query_parser.py`, `retrievers/metadata.py`, `retrievers/dictionaries.py` |
-| **Tools** | `tools/core.py` (FunctionRegistry+ToolExecutor+ToolCallSession), `tools/extraction_tools.py`, `tools/document_parse_tools.py`, `tools/news_tools.py`, `tools/kline_tools.py`, `tools/event_impact_tools.py`, `tools/kb_tools.py`, `tools/chunk_tools.py`, `tools/scoring_tools.py`, `tools/report_tools.py`, `tools/analysis_tools.py` |
+| **Tools** | `tools/core.py` (FunctionRegistry+ToolExecutor+ToolCallSession), `tools/extraction_tools.py`, `tools/document_parse_tools.py`, `tools/news_tools.py`, `tools/kline_tools.py`, `tools/event_impact_tools.py`, `tools/kb_tools.py`, `tools/chunk_tools.py`, `tools/scoring_tools.py`, `tools/report_tools.py`, `tools/analysis_tools.py`, `tools/verdict_tools.py` |
 | **Guard** | `guard/reflector.py` (HallucinationGuard + ReflectionLoop) |
-| **Services** | `services/analysis.py` (pure business logic), `services/persistence.py` (KB/metadata/index I/O + dedup + backup) |
+| **Services** | `services/analysis.py` (pure business logic), `services/persistence.py` (KB/metadata/index I/O + dedup + backup), `services/verdict.py` (verdict ledger + target resolution + hit rate) |
 | **LLM** | `llm/caller.py` (LLMCaller smart layer), `llm/dashscope_client.py`, `llm/model_router.py` |
 | **Data** | `rss_fetcher.py` (news: 10jqka/Sina/EastMoney), `tushare_client.py` (K-line + financials) |
 | **Quality** | `core/scorer.py` (PipelineScoreCard), `guard/reflector.py` (HallucinationGuard) |

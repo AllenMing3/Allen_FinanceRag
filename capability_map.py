@@ -64,6 +64,20 @@ CAPABILITY_MAP = {
         "实现": "financial_rag/services/analysis.py",
         "说明": "新闻解读 + 话题调研。Agent链: AnalysisAgent → ScoringAgent",
     },
+    "研判复盘闭环": {
+        "tools": ["record_news_verdict", "fetch_verdict_price_ref", "review_news_verdict"],
+        "入口": "financial_rag/tools/verdict_tools.py",
+        "实现": "financial_rag/services/verdict.py  ← 台账状态机/到期计算/命中率",
+        "子模块": {
+            "验证窗口 schema": "prompts.py NEWS_ASSESSMENT_SYSTEM → verification 字段",
+            "窗口软校验": "services/analysis.py → _normalize_verification（越界 clamp，不重试）",
+            "标的解析": "services/verdict.py resolve_target ← stocks_extended.json + STOCK_MAP",
+            "行情参考": "tushare_client.fetch_stock_kline（港股/未上市诚实标不可用）",
+            "台账存储": "data/knowledge_base/source/verdict_ledger.json（不可再生）",
+            "复盘页": "static/modules/verdict.js + styles/verdict.css",
+        },
+        "说明": "新闻研判自动建档 → X 天后拉行情作参考 → 人工裁决判对/判错。涨跌≠对错，无法判定不进命中率分母",
+    },
     "信息抽取": {
         "tools": ["extract_financial_metrics", "extract_entities",
                   "extract_document_metadata", "detect_document_type", "generate_search_queries"],
@@ -147,6 +161,7 @@ CAPABILITY_MAP = {
             "KB管理": "api/kb_router.py",
             "数据导入": "api/ingest_router.py  ← 入库门控也在这",
             "深度分析": "api/analysis_router.py",
+            "研判复盘": "api/verdict_router.py",
             "智能查询": "api/query_router.py",
             "共享状态": "api/app_state.py  ← 启动初始化在这",
         },

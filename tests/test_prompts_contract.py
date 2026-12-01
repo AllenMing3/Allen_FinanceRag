@@ -118,7 +118,7 @@ class TestFollowupSections:
 class TestAssessmentPlaceholderContract:
     def test_news_user_formats(self):
         kwargs = dict(text="新闻注入样例", doc_type="新闻报道", metrics="{}",
-                      entities="{}", kb_grounding="(无)")
+                      entities="{}", kb_grounding="(无)", star50_context="(无映射)")
         for instruction in ("请输出 JSON 分析结果。", "请给出你的分析。"):
             out = prompts.NEWS_ASSESSMENT_USER.format(instruction=instruction, **kwargs)
             assert "新闻注入样例" in out
@@ -139,7 +139,8 @@ class TestAssessmentSchemaLock:
     def test_news_schema_fields(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
         for field in ("verdict", "confidence", "impact", "key_signals",
-                      "analysis", "risks", "watch_next"):
+                      "analysis", "risks", "watch_next",
+                      "event_type", "star50_impact"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺字段 {field}"
 
     def test_topic_schema_fields(self):

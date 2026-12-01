@@ -1,0 +1,113 @@
+"""
+研判复盘端点 — 新闻解读闭环的回看与裁决
+
+Endpoints:
+- GET  /api/verdicts                      台账列表 + 命中率汇总
+- GET  /api/verdicts/{id}                 单条详情
+- POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池）
+- POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定）
+- POST /api/verdicts/{id}/window          改验证窗口/口径，重算到期日
+
+写端点经注册工具委托（与 /api/chat/followup 同 precedent）；
+台账读取与改窗口是纯持久化，直调 service。
+"""
+import asyncio
+import logging
+
+from fastapi import APIRouter, HTTPException
+
+from financial_rag.api.app_state import _state, _ensure_init
+from financial_rag.api.models import VerdictReviewRequest, VerdictWindowRequest
+from financial_rag.services import verdict as ledger
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+def _call_tool(name: str, **kwargs):
+    """委托注册工具；工具未注册或返回 error 时抛 HTTPException。"""
+    registry = _state.get("registry")
+    tool = registry.get(name) if registry else None
+    if not tool:
+        raise HTTPException(500, f"{name} 工具未注册")
+    result = tool.callback(**kwargs)
+    if isinstance(result, dict) and result.get("error"):
+        msg = result["error"]
+        raise HTTPException(404 if "不存在" in msg else 400, msg)
+    return result
+
+
+# ===================== 读取 =====================
+
+
+@router.get("/api/verdicts")
+async def api_list_verdicts(status: str = "all", limit: int = 50):
+    """台账列表（按创建时间倒序）+ 命中率汇总。
+
+    命中率分母只含明确判对/判错，"无法判定"单列；无裁决时为 null。
+    """
+    entries = await asyncio.to_thread(ledger.list_entries, status, limit)
+    # 汇总用全量（不受 status 筛选与 limit 影响），否则命中率会随筛选漂移
+    all_entries = await asyncio.to_thread(ledger.list_entries, "all", 0)
+    return {
+        "count": len(entries),
+        "entries": entries,
+        "summary": ledger.summarize(all_entries),
+    }
+
+
+@router.get("/api/verdicts/{verdict_id}")
+async def api_get_verdict(verdict_id: str):
+    entry = await asyncio.to_thread(ledger.get_entry, verdict_id)
+    if not entry:
+        raise HTTPException(404, f"研判记录不存在: {verdict_id}")
+    return entry
+
+
+# ===================== 行情参考（重端点） =====================
+
+
+# 重端点用同步 def：拉行情可能数秒，FastAPI 自动扔进线程池，不阻塞事件循环。
+@router.post("/api/verdicts/{verdict_id}/price-ref")
+def api_verdict_price_ref(verdict_id: str):
+    """拉取研判日至今的涨跌幅作客观参考。
+
+    行情只作证据，不等于判断对错——利好出尽也会跌，最终裁决权在人。
+    """
+    _ensure_init()
+    logger.info(f"[API] /verdicts/{verdict_id}/price-ref")
+    return _call_tool("fetch_verdict_price_ref", verdict_id=verdict_id)
+
+
+# ===================== 人工裁决 / 改窗口 =====================
+
+
+@router.post("/api/verdicts/{verdict_id}/review")
+async def api_review_verdict(verdict_id: str, req: VerdictReviewRequest):
+    """记录裁决：correct / wrong / inconclusive。"""
+    await asyncio.to_thread(_ensure_init)
+    logger.info(f"[API] /verdicts/{verdict_id}/review: {req.human_verdict}")
+    result = await asyncio.to_thread(
+        _call_tool, "review_news_verdict",
+        verdict_id=verdict_id, human_verdict=req.human_verdict, note=req.note,
+    )
+    all_entries = await asyncio.to_thread(ledger.list_entries, "all", 0)
+    result["summary"] = ledger.summarize(all_entries)
+    return result
+
+
+@router.post("/api/verdicts/{verdict_id}/window")
+async def api_update_verdict_window(verdict_id: str, req: VerdictWindowRequest):
+    """改验证窗口/口径并重算到期日。已裁决条目拒绝（保住原判与窗口一致）。"""
+    try:
+        entry = await asyncio.to_thread(
+            ledger.update_window, verdict_id,
+            req.horizon_days, req.horizon_type, req.criteria,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not entry:
+        raise HTTPException(404, f"研判记录不存在: {verdict_id}")
+    logger.info(f"[API] /verdicts/{verdict_id}/window → 到期 {entry['due_at']}")
+    return {"verdict_id": verdict_id, "entry": entry}

@@ -90,6 +90,9 @@ def _valid_data(**over):
              "evidence": "订单额超50亿美元"},
         ],
         "analysis": "分析正文",
+        # 验证窗口已进主路径契约（缺失会补默认并留软警告）
+        "verification": {"horizon_days": 5, "horizon_type": "trading",
+                         "criteria": "看5个交易日内股价是否上行", "target": "英伟达"},
     }
     data.update(over)
     return data

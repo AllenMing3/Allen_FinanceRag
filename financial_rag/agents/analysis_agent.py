@@ -236,6 +236,10 @@ class AnalysisAgent(BaseAgent):
                 "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
                 "kb_search_info": result.get("kb_search_info", {}),
                 "analysis_path": result.get("analysis_path", ""),
+                # 自研评判机制：重大性 / 科创50 温度 / 融合明细
+                "materiality": result.get("materiality"),
+                "star50_impact": result.get("star50_impact"),
+                "judgment_trace": result.get("judgment_trace"),
             },
             context_updates={
                 "final_answer": markdown,
@@ -622,6 +626,30 @@ class AnalysisAgent(BaseAgent):
         confidence = structured.get("confidence", "N/A")
         v_icon = {"bullish": "📈", "bearish": "📉", "neutral": "➡️"}.get(verdict, "❓")
         lines.append(f"## 综合研判: {v_icon} {verdict} (置信度: {confidence})\n")
+
+        # 科创50 温度：只对通过重大性门槛的新闻给幅度，未达门槛明说不做预测
+        star50 = structured.get("star50_impact") or {}
+        if star50.get("magnitude_pct"):
+            lo, hi = star50["magnitude_pct"]
+            move = {"bullish": "涨", "bearish": "跌"}.get(star50.get("direction"), "波动")
+            unit = "自然日" if star50.get("horizon_type") == "calendar" else "交易日"
+            # 中性给对称区间（±），不写成「波动 0.24%~0.24%」这种假精确
+            band = (f"{lo:+.2f}% ~ {hi:+.2f}%" if move == "波动"
+                    else f"{abs(lo):.2f}% ~ {abs(hi):.2f}%")
+            lines.append("### 科创50 影响温度\n")
+            lines.append(f"- **{star50.get('index_name', '科创50')}**: 预期{move} {band}"
+                         f"（{star50.get('horizon_days') or '?'} {unit}内，"
+                         f"置信度 {star50.get('confidence', 'N/A')}）")
+            if star50.get("exposed_names"):
+                lines.append(f"- 暴露成分股: {'、'.join(star50['exposed_names'][:6])}")
+            if star50.get("transmission"):
+                lines.append(f"- 传导: {star50['transmission']}")
+            if star50.get("degraded"):
+                lines.append("- ⚠️ LLM 未给出可用幅度，仅用规则侧估算（降级）")
+            lines.append(f"- 口径: {star50.get('magnitude_basis', '')}\n")
+        elif structured.get("event_type"):
+            lines.append("### 科创50 影响温度\n")
+            lines.append("- 未达重大性门槛，不做指数幅度预测（只给方向与简析）\n")
 
         # 多维影响
         impact = structured.get("impact", {})

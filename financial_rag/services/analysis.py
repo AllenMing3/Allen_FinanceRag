@@ -66,6 +66,18 @@ def analyze_news_text(
     metrics_clean = {k: v for k, v in metrics.items() if not k.startswith("_")}
     entities_clean = {k: v for k, v in entities.items() if not k.startswith("_")}
 
+    # 1b. 自研评判前置：科创50 暴露映射 + 重大性硬门槛
+    #     门槛决定要不要向 LLM 要幅度（小新闻不追求准确率，不做温度）
+    from financial_rag.services import judgment
+    exposure = judgment.map_exposure(text, entities_clean)
+    pre_event, _ = judgment.classify_event(text)
+    pre_materiality = judgment.score_materiality(
+        text, metrics_clean, entities_clean, exposure, pre_event)
+    star50_context = _build_star50_context(exposure, pre_materiality)
+    logger.info(f"[analyze_news] 重大性前置: {pre_materiality['score']}分 "
+                f"material={pre_materiality['is_material']} 事件={pre_event} "
+                f"命中成分股={exposure['direct_hits']}只")
+
     # 2. KB context retrieval（自主检索节点：LLM 决策检索词/换词重查，降级单发）
     kb_sources, kb_search_info = _agentic_search_kb(llm, retriever, query or text[:200], kb_built)
     logger.info(f"[analyze_news] KB 检索: {len(kb_sources)} sources (raw={kb_search_info.get('total_results', 0)})")
@@ -84,7 +96,7 @@ def analyze_news_text(
     import time as _time
     _t_assess = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, kb_ctx.grounding_text)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, kb_ctx.grounding_text, star50_context)
     else:
         assessment, structured = _heuristic_assessment(text, doc_type, metrics_clean, entities_clean)
         confidence = ""
@@ -98,11 +110,28 @@ def analyze_news_text(
 
     # Extract plain-text analysis from structured dict
     analysis_text = structured.get("analysis", "") if isinstance(structured, dict) else str(structured)
+
+    # 4. 自研评判机制合成：KB 侧 50% + （规则质量 + LLM 判断）侧 50%
+    #    方向不翻转，KB 矛盾只降置信度；温度只对重大新闻给
+    if not isinstance(structured, dict):
+        structured = {}
+    judged = judgment.synthesize(
+        text, structured, assessment, confidence,
+        metrics=metrics_clean, entities=entities_clean,
+        kb_sources=kb_sources, kb_search_info=kb_search_info)
+    structured["event_type"] = judged["materiality"]["event_type"]
+    if judged["star50_impact"]:
+        # 融合后的温度覆盖 LLM 原始估计（原始值留在 judgment_trace.magnitude.llm_range）
+        structured["star50_impact"] = judged["star50_impact"]
+    else:
+        structured.pop("star50_impact", None)
+    confidence = judged["confidence_fused"] or confidence
+
     logger.info(f"[analyze_news] 完成: assessment={assessment}, confidence={confidence}, analysis_len={len(analysis_text)}")
     return {
         "assessment": assessment,
         "analysis": analysis_text,
-        "structured": structured if isinstance(structured, dict) else {},
+        "structured": structured,
         "confidence": confidence,
         "metrics": metrics_clean,
         "entities": entities_clean,
@@ -112,6 +141,9 @@ def analyze_news_text(
         "kb_search_info": kb_search_info,
         "analysis_path": analysis_path,
         "assessment_stats": assessment_stats,
+        "materiality": judged["materiality"],
+        "star50_impact": judged["star50_impact"],
+        "judgment_trace": judged["judgment_trace"],
     }
 
 
@@ -501,6 +533,8 @@ def _text_to_structured_news(text: str, verdict: str, confidence: str) -> dict:
         "key_signals": signals[:4],
         "analysis": analysis_text,
         "risks": risks[:2],
+        # 降级路径不解析验证窗口，只给诚实默认（criteria 空，不编造）
+        "verification": _default_verification(),
     }
 
 
@@ -561,6 +595,113 @@ def _truncate_for_prompt(text: str) -> str:
 
 _VERDICT_ENUM = {"bullish", "bearish", "neutral"}
 _CONFIDENCE_ENUM = {"high", "medium", "low"}
+_HORIZON_TYPE_ENUM = {"trading", "calendar"}
+_VERIFICATION_DEFAULT_DAYS = 5
+
+
+def _build_star50_context(exposure: dict, materiality: dict) -> str:
+    """构造注入 prompt 的科创50 映射与重大性判定（自研规则前置结果）。
+
+    只给 LLM 它需要的：命中清单、口径说明、门槛结论与要不要给幅度的指令。
+    """
+    from financial_rag.services.judgment import load_star50, MATERIALITY_THRESHOLD
+
+    meta = load_star50()["meta"]
+    lines = [
+        f"指数：{meta.get('index_name', '科创50')}（{meta.get('index_code', '000688.SH')}）",
+        f"清单口径：{meta.get('membership_note', '本地手工维护近似清单')}",
+        f"权重口径：{meta.get('weight_note', '等权近似')}",
+    ]
+    members = exposure.get("members") or []
+    if members:
+        lines.append("本条新闻直接命中的成分股：" + "、".join(
+            f"{m['name']}({m['ts_code']}，{m.get('industry', '')}，等权 {m['weight_pct']}%)"
+            for m in members[:8]))
+    else:
+        lines.append("本条新闻未直接命中清单内成分股")
+    if exposure.get("industries"):
+        lines.append("命中板块：" + "、".join(exposure["industries"][:5]))
+    lines.append(
+        f"重大性判定：{materiality['score']} 分（门槛 {MATERIALITY_THRESHOLD}），"
+        f"事件类型「{materiality['event_label']}」→ "
+        + ("已达重大门槛，请给出 star50_impact 幅度区间"
+           if materiality["is_material"] else
+           "未达重大门槛，star50_impact 请输出 null，只做方向与简析"))
+    return "\n".join(lines)
+
+
+def _check_star50_impact(data: dict, warns: list) -> None:
+    """校验 event_type 与 LLM 幅度区间（全软错：警告不阻断，融合层负责丢弃非法值）。"""
+    from financial_rag.services.judgment import EVENT_TYPES, normalize_llm_magnitude
+
+    et = (data.get("event_type") or "").strip()
+    if et and et not in EVENT_TYPES:
+        warns.append(f"event_type 非法枚举: {et!r}（已回落规则识别）")
+    impact = data.get("star50_impact")
+    if impact is None:
+        return
+    if not isinstance(impact, dict):
+        warns.append("star50_impact 非对象，已忽略")
+        return
+    _, mag_warns = normalize_llm_magnitude(impact.get("magnitude_pct"), data.get("verdict", ""))
+    warns.extend(mag_warns)
+    if not (impact.get("basis") or "").strip():
+        warns.append("star50_impact.basis 为空，幅度依据缺失")
+
+
+def _default_verification() -> dict:
+    """LLM 未给验证窗口时的诚实默认：只给窗口长度，不编造验证口径。
+
+    source=default 供前端提示"系统默认窗口，可手动调整"，不假装是模型判断。
+    """
+    return {
+        "horizon_days": _VERIFICATION_DEFAULT_DAYS,
+        "horizon_type": "trading",
+        "criteria": "",
+        "target": "",
+        "source": "default",
+    }
+
+
+def _normalize_verification(data: dict, source_text: str, warns: list) -> None:
+    """校验并规范化 verification（全软错：clamp/回落 + 警告，不触发重试）。
+
+    窗口越界不值得重跑一次 LLM，但必须留警告让用户知道口径被修正过。
+    """
+    v = data.get("verification")
+    if not isinstance(v, dict) or not v:
+        data["verification"] = _default_verification()
+        warns.append("verification 缺失，已补默认验证窗口（5 个交易日，口径待人工补充）")
+        return
+
+    days = v.get("horizon_days")
+    if not isinstance(days, int) or isinstance(days, bool):
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            days = _VERIFICATION_DEFAULT_DAYS
+        warns.append(f"verification.horizon_days 非整数: {v.get('horizon_days')!r}，已回落默认值")
+    if not 1 <= days <= 60:
+        warns.append(f"verification.horizon_days 越界: {days}（契约 1-60），已 clamp")
+        days = max(1, min(60, days))
+    v["horizon_days"] = days
+
+    htype = v.get("horizon_type")
+    if htype not in _HORIZON_TYPE_ENUM:
+        warns.append(f"verification.horizon_type 非法: {htype!r}，已回落 trading")
+        htype = "trading"
+    v["horizon_type"] = htype
+
+    criteria = (v.get("criteria") or "").strip()
+    if not criteria:
+        warns.append("verification.criteria 为空，到期需人工补充验证口径")
+    v["criteria"] = criteria[:200]
+
+    target = (v.get("target") or "").strip()
+    if target and target not in source_text:
+        warns.append(f"verification.target 未在原文找到: {target[:30]!r}")
+    v["target"] = target[:50]
+    v["source"] = "llm"
 
 
 def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tuple:
@@ -598,6 +739,8 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
             if not isinstance(sev, int) or not 1 <= sev <= 5:
                 warns.append(f"key_signals[{i}] severity 越界: {sev!r}（契约 1-5 整数）")
         _check_evidence(sigs, "key_signals")
+        _normalize_verification(data, source_text, warns)
+        _check_star50_impact(data, warns)
     else:
         subs = data.get("sub_topics") or []
         for i, st in enumerate(subs):
@@ -607,7 +750,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
     return errors, warns
 
 
-def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, kb_grounding: str) -> tuple:
+def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, kb_grounding: str, star50_context: str = "") -> tuple:
     """LLM-powered news assessment with structured JSON output — via LLMCaller.
 
     Returns: (assessment, structured, confidence, path, stats) — path 透出生成路径
@@ -642,6 +785,7 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
     user_kwargs = dict(
         text=_truncate_for_prompt(text), doc_type=doc_type, metrics=metrics_str,
         entities=entities_str, kb_grounding=kb_str,
+        star50_context=star50_context or "（无映射信息）",
     )
     user = NEWS_ASSESSMENT_USER.format(instruction="请输出 JSON 分析结果。", **user_kwargs)
 
@@ -845,5 +989,6 @@ def _heuristic_assessment(text: str, doc_type: str, metrics: dict, entities: dic
         "analysis": "\n".join(lines) + f"\n\n基础研判: {'利好' if assessment == 'bullish' else '利空' if assessment == 'bearish' else '中性'}\n(注: 无 LLM 时仅提供规则分析，配置 API Key 可获得多维深度分析)",
         "risks": ["无 LLM 时分析深度有限"],
         "watch_next": ["配置 DASHSCOPE_API_KEY 获取深度分析"],
+        "verification": _default_verification(),
     }
     return assessment, structured

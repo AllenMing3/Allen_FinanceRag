@@ -62,6 +62,12 @@ STORE_REGISTRY = [
      "kind": "jsonl", "owner": "services/persistence.py",
      "writers": ["append_news_archive"], "regenerable": False, "rebuild_source": None,
      "desc": "JSONL 追加式原始新闻（5000 行轮转），优质正文另入 kb_docs"},
+    {"id": "verdict_ledger", "name": "研判台账", "layer": "source", "rel": "verdict_ledger.json",
+     "kind": "json_entries", "owner": "services/verdict.py",
+     "writers": ["record", "save_review", "update_window", "save_price_ref"],
+     "regenerable": False, "rebuild_source": None,
+     "desc": "新闻研判闭环：验证窗口/到期日/行情快照/人工裁决。裁决与快照是不可再生观测事实，"
+             "故归 source 而非 state；status 不落盘，读取时派生"},
     {"id": "dictionaries", "name": "领域词典", "layer": "source", "base": "dict_dir", "rel": "",
      "kind": "dir_json", "owner": "retrievers/dictionary_registry.py",
      "writers": ["save_external", "add_words"], "regenerable": False, "rebuild_source": None,
@@ -137,6 +143,13 @@ FLOW_MAP = [
     {"id": "chat_followup", "name": "追问对话", "trigger": "深度分析 → 追问发送",
      "writes_to": ["conversations"],
      "note": "conversation.py：每轮内存+磁盘双写会话 JSON"},
+    {"id": "record_verdict", "name": "研判建档", "trigger": "深度分析 → 新闻解读（仅重大新闻）",
+     "writes_to": ["verdict_ledger"],
+     "note": "analysis_router 委托 record_news_verdict：重大性硬门槛达标才建档（非重大只给方向不入库），"
+             "存验证窗口/口径/标的/到期日 + 科创50 温度与重大性得分；失败只警告不阻断分析"},
+    {"id": "review_verdict", "name": "复盘裁决", "trigger": "研判复盘 → 拉行情 / 裁决 / 改窗口",
+     "writes_to": ["verdict_ledger"],
+     "note": "verdict_router：行情快照留证 + 人工裁决落盘 + 改窗口重算到期日（已裁决拒改）"},
 ]
 
 # ---------------------------------------------------------------------------
@@ -148,6 +161,8 @@ DEPENDENCIES = [
      "note": "jieba 分词同源约束：建索引与查询必须同一套词表，词典变更后旧索引词表错位，须重建 BM25"},
     {"from": "dictionaries", "to": "kb_docs",
      "note": "入库元数据抽取：metadata.py 直读 stocks_extended.json 公司词典（绕过 DictionaryRegistry，两条独立读取路径）"},
+    {"from": "dictionaries", "to": "verdict_ledger",
+     "note": "建档标的解析：verdict.resolve_target 直读 stocks_extended.json + kline_tools.STOCK_MAP 反查 ts_code，查不到不猜代码"},
 ]
 
 # 元数据覆盖率统计字段（DocMetadata 必填 + 过滤用；正则抽取漏抽是静默的，覆盖率一查便知）
@@ -216,6 +231,9 @@ def _count_store(entry: dict, path: str):
     if kind == "embedding_cache":
         with open(path, "r", encoding="utf-8") as f:
             return len(json.load(f).get("cache", {}))
+    if kind == "json_entries":
+        with open(path, "r", encoding="utf-8") as f:
+            return len(json.load(f).get("entries", {}))
     if kind == "sqlite_bm25":
         return _sqlite_count(path, "kb_fts")
     if kind == "sqlite_chroma":

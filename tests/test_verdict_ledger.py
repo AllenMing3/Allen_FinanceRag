@@ -1,0 +1,309 @@
+"""
+研判闭环（新闻解读 → 验证窗口 → 到期复盘 → 人工裁决）行为锁。
+
+覆盖三层：
+- unit：窗口/到期/状态派生/命中率/标的解析/枚举拒绝（纯逻辑，手算 oracle）
+- integration：tmp_path 隔离建档→改窗口→裁决→读回；stub K 线算涨跌幅
+- 契约：prompt 含 verification 字段、降级不伪造口径、重端点同步 def
+
+诚实性约束在此钉死：涨跌≠对错、拿不到行情就说拿不到、无法判定不进命中率分母。
+"""
+import inspect
+import os
+from datetime import date, timedelta
+
+import pandas as pd
+import pytest
+
+from financial_rag import prompts
+from financial_rag.services import verdict as ledger
+from financial_rag.services.analysis import _default_verification, _normalize_verification
+from financial_rag.tools import verdict_tools
+
+
+def _structured(**kw):
+    base = {
+        "verdict": "bullish",
+        "confidence": "high",
+        "verdict_reasoning": "订单落地",
+        "verification": {"horizon_days": 5, "horizon_type": "trading",
+                         "criteria": "看5个交易日内股价是否上行", "target": "寒武纪", "source": "llm"},
+    }
+    base.update(kw)
+    return base
+
+
+def _record(path, **kw):
+    args = dict(session_id="s1", topic="寒武纪", news_text="寒武纪获大额订单",
+                structured=_structured(), path=path)
+    args.update(kw)
+    return ledger.record(**args)
+
+
+# ===================== 窗口与到期 =====================
+
+@pytest.mark.unit
+class TestVerificationWindow:
+    def test_calendar_due_exact(self):
+        due, est = ledger.compute_due("2026-11-20 10:00:00",
+                                      {"horizon_days": 30, "horizon_type": "calendar"})
+        assert due == "2026-12-20" and est is False
+
+    def test_trading_due_is_estimate(self):
+        """无交易日历 API：5 交易日 → ceil(5*7/5)+1 = 8 自然日，必须显式标近似。"""
+        due, est = ledger.compute_due("2026-11-20", {"horizon_days": 5, "horizon_type": "trading"})
+        assert due == "2026-11-28" and est is True
+
+    def test_days_clamped_to_contract(self):
+        assert ledger.compute_due("2026-11-20", {"horizon_days": 999, "horizon_type": "calendar"})[0] == "2027-01-19"
+        assert ledger.compute_due("2026-11-20", {"horizon_days": 0, "horizon_type": "calendar"})[0] == "2026-11-21"
+
+    def test_normalize_soft_errors_never_raise(self):
+        """窗口越界只警告不重试：clamp + 回落，且留痕给用户。"""
+        data = {"verification": {"horizon_days": 90, "horizon_type": "week", "criteria": "", "target": "寒武纪"}}
+        warns = []
+        _normalize_verification(data, "寒武纪获订单", warns)
+        v = data["verification"]
+        assert v["horizon_days"] == 60 and v["horizon_type"] == "trading" and v["source"] == "llm"
+        assert len(warns) >= 3
+
+    def test_missing_verification_gets_honest_default(self):
+        data, warns = {}, []
+        _normalize_verification(data, "原文", warns)
+        assert data["verification"] == _default_verification()
+        assert data["verification"]["criteria"] == "" and warns
+
+    def test_target_not_in_source_warns(self):
+        data = {"verification": {"horizon_days": 5, "horizon_type": "trading",
+                                 "criteria": "看订单", "target": "不存在的公司"}}
+        warns = []
+        _normalize_verification(data, "寒武纪获订单", warns)
+        assert any("未在原文找到" in w for w in warns)
+
+
+# ===================== 标的解析（不猜代码） =====================
+
+@pytest.mark.unit
+class TestResolveTarget:
+    @pytest.mark.critical
+    def test_ai_sector_target_from_extended_dict(self):
+        """AI 板块标的不在内置 STOCK_MAP，必须靠 stocks_extended.json 反查。"""
+        assert ledger.resolve_target("寒武纪") == ("688256.SH", "A")
+
+    def test_hk_and_unlisted_and_unknown(self):
+        assert ledger.resolve_target("商汤")[1] == "HK"
+        assert ledger.resolve_target("华为") == ("", "UNLISTED")
+        assert ledger.resolve_target("某某不存在公司") == ("", "UNKNOWN")
+        assert ledger.resolve_target("") == ("", "UNKNOWN")
+
+
+# ===================== 状态派生与命中率 =====================
+
+@pytest.mark.unit
+class TestStatusAndHitRate:
+    def test_status_derived_not_stored(self):
+        today = date.today().strftime("%Y-%m-%d")
+        past = (date.today() - timedelta(days=3)).strftime("%Y-%m-%d")
+        future = (date.today() + timedelta(days=3)).strftime("%Y-%m-%d")
+        assert ledger.derive_status({"due_at": past}, today) == "due"
+        assert ledger.derive_status({"due_at": today}, today) == "due"   # 当天算到期
+        assert ledger.derive_status({"due_at": future}, today) == "pending"
+        assert ledger.derive_status({"due_at": past, "review": {"human_verdict": "correct"}}, today) == "reviewed"
+
+    def test_days_left_sign(self):
+        future = (date.today() + timedelta(days=4)).strftime("%Y-%m-%d")
+        past = (date.today() - timedelta(days=2)).strftime("%Y-%m-%d")
+        assert ledger.days_left({"due_at": future}) == 4
+        assert ledger.days_left({"due_at": past}) == -2
+
+    @pytest.mark.critical
+    def test_hit_rate_excludes_inconclusive(self):
+        """命中率 = correct/(correct+wrong)；无法判定单列，不美化数字。"""
+        entries = [{"review": {"human_verdict": v}} for v in
+                   ("correct", "correct", "wrong", "inconclusive", "inconclusive")]
+        s = ledger.summarize(entries)
+        assert s["hit_rate"] == round(2 / 3, 4)
+        assert s["inconclusive"] == 2 and s["reviewed"] == 5
+
+    def test_hit_rate_none_without_decisive_review(self):
+        assert ledger.summarize([])["hit_rate"] is None
+        assert ledger.summarize([{"review": {"human_verdict": "inconclusive"}}])["hit_rate"] is None
+
+
+# ===================== 台账落盘（tmp_path 隔离） =====================
+
+@pytest.mark.integration
+class TestLedgerRoundTrip:
+    def test_record_review_readback(self, tmp_path):
+        p = str(tmp_path / "source" / "verdict_ledger.json")
+        e = _record(p)
+        assert e["ts_code"] == "688256.SH" and e["market"] == "A"
+        assert e["status"] == "pending" and e["price_ref"] is None and e["review"] is None
+        assert len(e["news_excerpt"]) <= 300
+
+        got = ledger.get_entry(e["id"], path=p)
+        assert got["verification"]["criteria"] == "看5个交易日内股价是否上行"
+        assert got["session_id"] == "s1"
+
+        reviewed = ledger.save_review(e["id"], "wrong", "利好出尽反而跌", path=p)
+        assert reviewed["status"] == "reviewed"
+        assert ledger.get_entry(e["id"], path=p)["review"]["human_verdict"] == "wrong"
+        assert ledger.summarize(ledger.list_entries(path=p))["hit_rate"] == 0.0
+
+    def test_window_edit_keeps_original_and_recomputes_due(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        e = _record(p)
+        old_due = e["due_at"]
+        edited = ledger.update_window(e["id"], horizon_days=10, horizon_type="calendar",
+                                      criteria="看订单是否确认收入", path=p)
+        assert edited["due_at"] != old_due and edited["due_is_estimate"] is False
+        assert edited["window_edited"] is True and edited["verification"]["source"] == "user"
+        assert edited["original_verification"]["horizon_days"] == 5
+
+        again = ledger.update_window(e["id"], horizon_days=20, path=p)
+        assert again["original_verification"]["horizon_days"] == 5   # 原窗口只留第一次的证
+
+    def test_reviewed_entry_rejects_window_edit(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        e = _record(p)
+        ledger.save_review(e["id"], "correct", path=p)
+        with pytest.raises(ValueError):
+            ledger.update_window(e["id"], horizon_days=9, path=p)
+
+    def test_illegal_review_enum_rejected(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        e = _record(p)
+        with pytest.raises(ValueError):
+            ledger.save_review(e["id"], "maybe", path=p)
+        assert ledger.get_entry(e["id"], path=p)["review"] is None
+
+    def test_missing_verification_falls_back_to_default(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        e = _record(p, structured={"verdict": "neutral"})
+        assert e["verification"]["source"] == "default" and e["verification"]["criteria"] == ""
+
+    def test_target_falls_back_to_first_entity(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        e = _record(p, structured={"verdict": "bullish", "verification": {"horizon_days": 5}},
+                    entities={"companies": [{"name": "海光信息"}]})
+        assert e["target_name"] == "海光信息" and e["ts_code"] == "688041.SH"
+
+    def test_list_filter_and_order(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        a = _record(p, topic="A")
+        b = _record(p, topic="B")
+        ledger.save_review(b["id"], "inconclusive", path=p)
+        assert [e["id"] for e in ledger.list_entries("reviewed", path=p)] == [b["id"]]
+        assert [e["id"] for e in ledger.list_entries("pending", path=p)] == [a["id"]]
+        assert len(ledger.list_entries("all", path=p)) == 2
+
+
+# ===================== 行情参考（stub K 线，手算 oracle） =====================
+
+@pytest.mark.integration
+class TestPriceRef:
+    def _df(self):
+        return pd.DataFrame({
+            "date": pd.to_datetime(["2026-11-20", "2026-11-23", "2026-11-24"]),
+            "close": [100.0, 105.0, 110.0],
+        })
+
+    @pytest.mark.critical
+    def test_change_pct_oracle(self, monkeypatch):
+        """基准价=研判日当天或之前最近交易日收盘；覆盖交易日数以 K 线行数为准。"""
+        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+                            lambda ts_code, days=30, period="daily": self._df())
+        entry = {"created_at": "2026-11-23 10:00:00", "verdict": "bullish",
+                 "target_name": "寒武纪", "market": "A",
+                 "verification": {"horizon_days": 5, "horizon_type": "trading"}}
+        ref = verdict_tools._fetch_a_share_ref(entry, "688256.SH")
+        assert ref["available"] is True
+        assert ref["base_date"] == "2026-11-23" and ref["base_close"] == 105.0
+        assert ref["last_date"] == "2026-11-24" and ref["last_close"] == 110.0
+        assert ref["change_pct"] == 4.76           # (110-105)/105*100
+        assert ref["trading_days_covered"] == 1
+        assert ref["direction_match"] is True      # 仅参考，不代表判对
+
+    def test_bearish_direction_and_neutral_null(self, monkeypatch):
+        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+                            lambda ts_code, days=30, period="daily": self._df())
+        entry = {"created_at": "2026-11-20", "verdict": "bearish", "verification": {"horizon_days": 5}}
+        assert verdict_tools._fetch_a_share_ref(entry, "688256.SH")["direction_match"] is False
+        entry["verdict"] = "neutral"
+        assert verdict_tools._fetch_a_share_ref(entry, "688256.SH")["direction_match"] is None
+
+    def test_empty_kline_is_honest_unavailable(self, monkeypatch):
+        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+                            lambda ts_code, days=30, period="daily": pd.DataFrame())
+        entry = {"created_at": "2026-11-20", "verdict": "bullish", "verification": {}}
+        ref = verdict_tools._fetch_a_share_ref(entry, "688256.SH")
+        assert ref["available"] is False and "change_pct" not in ref
+
+    def test_kline_not_covering_base_day(self, monkeypatch):
+        df = pd.DataFrame({"date": pd.to_datetime(["2026-11-25"]), "close": [100.0]})
+        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+                            lambda ts_code, days=30, period="daily": df)
+        entry = {"created_at": "2026-11-20", "verdict": "bullish", "verification": {}}
+        ref = verdict_tools._fetch_a_share_ref(entry, "688256.SH")
+        assert ref["available"] is False and "基准价" in ref["reason"]
+
+    @pytest.mark.parametrize("market,name", [("UNLISTED", "华为"), ("UNKNOWN", ""), ("HK", "商汤")])
+    def test_no_code_no_network(self, monkeypatch, market, name):
+        """港股/未上市/未识别：不碰网络、不填 0，只给原因。"""
+        def _boom(*a, **kw):
+            raise AssertionError("不该拉行情")
+        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline", _boom)
+        entry = {"id": "vd_x", "ts_code": "00020.HK" if market == "HK" else "",
+                 "market": market, "target_name": name}
+        monkeypatch.setattr(ledger, "get_entry", lambda vid, **kw: entry)
+        monkeypatch.setattr(ledger, "save_price_ref", lambda vid, ref, **kw: entry)
+        out = verdict_tools.fetch_verdict_price_ref("vd_x")
+        assert out["price_ref"]["available"] is False and out["price_ref"]["reason"]
+
+
+# ===================== 契约锁 =====================
+
+@pytest.mark.unit
+class TestContracts:
+    @pytest.mark.critical
+    def test_prompt_has_verification_schema(self):
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        for field in ("verification", "horizon_days", "horizon_type", "criteria", "target"):
+            assert field in tpl, f"prompt 缺验证窗口字段: {field}"
+
+    def test_fallback_prompt_untouched(self):
+        """降级 prompt 的段落标记是解析器契约，不得被验证窗口改动波及。"""
+        tpl = prompts.NEWS_ASSESSMENT_FALLBACK_SYSTEM
+        assert "verification" not in tpl
+        for marker in ("【判断】", "【关键信号】"):
+            assert marker in tpl
+
+    def test_degraded_paths_do_not_fabricate_criteria(self):
+        from financial_rag.services.analysis import _text_to_structured_news
+        s = _text_to_structured_news("【判断】利好\n【关键信号】\n- 订单落地", "bullish", "high")
+        assert s["degraded"] is True
+        assert s["verification"]["criteria"] == "" and s["verification"]["source"] == "default"
+
+    def test_registry_exposes_three_verdict_tools(self):
+        from financial_rag.tools.core import create_financial_registry
+        names = set(create_financial_registry().functions)
+        assert {"record_news_verdict", "fetch_verdict_price_ref", "review_news_verdict"} <= names
+
+    def test_price_ref_endpoint_is_sync_def(self):
+        """重端点必须同步 def（FastAPI 自动进线程池），否则拉行情阻塞事件循环。"""
+        from financial_rag.api import verdict_router
+        assert not inspect.iscoroutinefunction(verdict_router.api_verdict_price_ref)
+
+    def test_five_endpoints_registered(self):
+        from financial_rag.api.verdict_router import router
+        paths = {(r.path, tuple(sorted(r.methods))) for r in router.routes}
+        assert ("/api/verdicts", ("GET",)) in paths
+        assert ("/api/verdicts/{verdict_id}", ("GET",)) in paths
+        for sub in ("price-ref", "review", "window"):
+            assert (f"/api/verdicts/{{verdict_id}}/{sub}", ("POST",)) in paths
+
+    def test_ledger_registered_in_data_layer_as_source(self):
+        from financial_rag.services import data_layer
+        store = next(s for s in data_layer.STORE_REGISTRY if s["id"] == "verdict_ledger")
+        assert store["layer"] == "source" and store["regenerable"] is False
+        assert store["owner"] == "services/verdict.py"

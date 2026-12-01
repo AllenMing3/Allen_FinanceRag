@@ -1,7 +1,7 @@
 // FinRAG — analyze.js | News analysis + topic research + learning history
 import { api, apiGet, showLoading, hideLoading } from './api.js';
 import { toast, escHtml } from './ui.js';
-import { verdictBadge, confidenceBadge, directionArrow, severityBar, sentimentPill } from './render.js';
+import { verdictBadge, confidenceBadge, directionArrow, severityBar, sentimentPill, star50Magnitude } from './render.js';
 import { renderHallucinationCard, renderKbSearchInfo, renderProvenance } from './quality.js';
 
 // ── 判定依据（LLM 显式输出 reasoning；降级路径字段缺失时优雅降级）──
@@ -43,6 +43,108 @@ function renderAssessmentStats(stats) {
   return h;
 }
 
+// ── 科创50 影响温度（重大新闻才给指数幅度区间；非重大明说不做预测）──
+
+function renderStar50Impact(d) {
+  const m = d.materiality || null;
+  const imp = d.star50_impact || null;
+  const tr = d.judgment_trace || {};
+  if (!m && !imp) return '';
+  const mag = star50Magnitude(imp);
+  const accent = mag ? mag.color : 'var(--border)';
+  let h = `<div style="margin-bottom:12px;padding:10px 12px;background:var(--surface2);border-radius:var(--radius-sm);border-left:3px solid ${accent}">`;
+
+  h += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">';
+  h += '<span style="font-weight:600;font-size:13px">🌡 科创50 影响温度</span>';
+  if (m && m.event_label) h += `<span style="font-size:10px;padding:1px 6px;border-radius:8px;background:var(--surface);border:1px solid var(--border);color:var(--accent)">${escHtml(m.event_label)}</span>`;
+  if (m) {
+    const mc = m.is_material ? 'var(--ok)' : 'var(--text3)';
+    h += `<span style="font-size:10px;padding:1px 6px;border-radius:8px;background:var(--surface);border:1px solid var(--border);color:${mc}">${m.is_material ? '重大节点' : '非重大'} ${m.score}/${m.threshold}</span>`;
+  }
+  h += '</div>';
+
+  if (!mag) {
+    h += '<div style="font-size:12px;color:var(--text2);line-height:1.6">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不追求准确率，也不进复盘台账）</div>';
+    h += renderMaterialityReasons(m);
+    h += '</div>';
+    return h;
+  }
+
+  const unit = imp.horizon_type === 'calendar' ? '自然日' : '交易日';
+  h += '<div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">';
+  h += `<span style="font-size:20px;font-weight:700;color:${mag.color}">${mag.text}</span>`;
+  h += `<span style="font-size:11px;color:var(--text2)">${imp.horizon_days || '?'} ${unit}内 · ${escHtml(imp.index_name || '科创50')} <code>${escHtml(imp.index_code || '')}</code></span>`;
+  h += confidenceBadge(imp.confidence);
+  h += '</div>';
+
+  if (imp.degraded) h += '<div style="font-size:11px;color:var(--warn, #b45309);margin-top:4px">⚠️ LLM 未给出可用幅度，仅用自研规则侧估算（降级）</div>';
+  if (imp.basis) h += `<div style="font-size:12px;line-height:1.6;margin-top:6px">幅度依据：${escHtml(imp.basis)}</div>`;
+  if (imp.transmission) h += `<div style="font-size:11px;color:var(--text2);margin-top:4px">传导：${escHtml(imp.transmission)}</div>`;
+
+  const members = imp.exposed_members || [];
+  if (members.length) {
+    h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">';
+    members.forEach(x => {
+      h += `<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:var(--surface);border:1px solid var(--border)">${escHtml(x.name || '')} <code>${escHtml(x.ts_code || '')}</code> <span style="color:var(--text3)">${x.weight_pct != null ? x.weight_pct + '%' : ''}</span></span>`;
+    });
+    h += '</div>';
+  } else if ((tr.exposure || {}).industries?.length) {
+    h += `<div style="font-size:11px;color:var(--text2);margin-top:6px">无个股直接命中，走板块传导：${escHtml(tr.exposure.industries.join('、'))}</div>`;
+  }
+
+  // 融合明细：KB 50% + （规则 50% / LLM 50%）50%，可逐项核对
+  const mg = tr.magnitude || {};
+  h += '<details style="margin-top:8px"><summary style="cursor:pointer;font-size:11px;color:var(--text3)">融合明细与重大性理由</summary>';
+  h += '<div style="font-size:11px;color:var(--text2);line-height:1.7;margin-top:6px">';
+  const fmt = r => Array.isArray(r) ? `${r[0]}% ~ ${r[1]}%` : '缺失';
+  h += `<div>规则基线 ${fmt(mg.rule_range)} → KB 校准 ${fmt(mg.kb_range)}；LLM 预期 ${fmt(mg.llm_range)} → 自研侧 ${fmt(mg.self_range)} → <strong>融合 ${fmt(mg.fused_range)}</strong></div>`;
+  h += `<div>系数：强度 ${mg.intensity_factor ?? '—'} · 暴露传导 ${mg.exposure_factor ?? '—'} · KB 佐证 ${mg.kb_factor ?? '—'}</div>`;
+  const kb = tr.kb || {}, rule = tr.rule || {}, llm = tr.llm || {};
+  h += `<div>置信度合成：KB 佐证 ${kb.score ?? '—'}×50% + （规则质量 ${rule.score ?? '—'}×50% + LLM ${llm.score ?? '—'}×50%）×50% = <strong>${tr.confidence_score ?? '—'}</strong> → ${escHtml(tr.confidence_fused || '')}</div>`;
+  if (tr.contradiction) h += '<div style="color:var(--warn, #b45309)">⚠️ 知识库证据与新闻方向矛盾：置信度 -20（不翻转方向）</div>';
+  h += '</div>';
+  h += renderMaterialityReasons(m);
+  h += '</details>';
+
+  (imp.warnings || []).forEach(w => {
+    h += `<div style="font-size:11px;color:var(--warn, #b45309);margin-top:4px">🔍 ${escHtml(w)}</div>`;
+  });
+  if (imp.magnitude_basis) h += `<div style="font-size:10px;color:var(--text3);margin-top:6px;line-height:1.5">⚖️ ${escHtml(imp.magnitude_basis)}</div>`;
+  h += '</div>';
+  return h;
+}
+
+function renderMaterialityReasons(m) {
+  const reasons = (m && m.reasons) || [];
+  if (!reasons.length) return '';
+  let h = '<div style="font-size:11px;color:var(--text3);line-height:1.6;margin-top:6px">';
+  reasons.forEach(r => { h += `<div>• ${escHtml(r)}</div>`; });
+  return h + '</div>';
+}
+
+// ── 研判闭环：建档提示 + 验证窗口（到期去复盘页裁决）──
+
+function renderVerdictRecord(d) {
+  if (!d.verdict_id) {
+    // 非重大新闻不建档：明说原因，不让用户以为闭环坏了
+    return d.verdict_skipped
+      ? `<div style="margin-bottom:12px;font-size:11px;color:var(--text3)">🎯 未进复盘台账：${escHtml(d.verdict_skipped)}</div>`
+      : '';
+  }
+  const v = d.verification || {};
+  const days = v.horizon_days || 5;
+  const unit = v.horizon_type === 'calendar' ? '自然日' : '交易日';
+  let h = '<div style="margin-bottom:12px;padding:8px 12px;background:var(--surface2);border-radius:var(--radius-sm);border-left:3px solid var(--warn, #f59e0b);font-size:12px">';
+  h += `<div style="font-weight:600;margin-bottom:4px">🎯 已建档复盘 · ${days} ${unit}后验证（到期 ${escHtml(d.verdict_due_at || '')}）</div>`;
+  h += v.criteria
+    ? `<div style="line-height:1.6;color:var(--text2)">到期看：${escHtml(v.criteria)}</div>`
+    : '<div style="color:var(--text3)">模型未给验证口径，可在复盘页补一句「到期看什么」</div>';
+  if (v.source === 'default') h += '<div style="font-size:11px;color:var(--warn, #b45309);margin-top:4px">验证窗口为系统默认，可手动调整</div>';
+  h += '<div style="margin-top:6px"><button class="vd-link" onclick="window._openVerdictPanel()">去研判复盘页裁决 →</button></div>';
+  h += '</div>';
+  return h;
+}
+
 // ── News analysis ──
 
 export async function analyzeNews() {
@@ -65,9 +167,11 @@ export async function analyzeNews() {
     h += `<div class="verdict-center">${verdictBadge(d.assessment)}${confidenceBadge(d.confidence)}</div>`;
     h += renderAssessmentStats(d.assessment_stats);
     if (d.saved_to_kb) h += `<div style="text-align:center;font-size:11px;color:var(--text3);margin-bottom:8px">💾 分析结论已存入知识库</div>`;
+    h += renderStar50Impact(d);
     h += renderVerdictBasis(s);
     h += renderHallucinationCard(d.hallucination, { kbSearchInfo: d.kb_search_info, entities: d.entities });
     h += renderProvenance(d.provenance);
+    h += renderVerdictRecord(d);
 
     // Multi-dim impact
     if (s.impact) {
@@ -139,6 +243,7 @@ export async function analyzeNews() {
     h += '</div>';
     document.getElementById('analyze-news-result').innerHTML = h;
     if (d.saved_to_kb) refreshLearningHistory();
+    if (d.verdict_id) window._loadVerdicts?.();   // 新建档立刻进台账，侧栏到期计数同步
     if (d.session_id) window._openChat?.(d.session_id);
   } catch (e) {
     document.getElementById('analyze-news-result').innerHTML = `<div style="margin-top:8px"><span class="tag tag-fail">Error</span> ${escHtml(e.message)}</div>`;
@@ -278,5 +383,41 @@ export async function refreshLearningHistory() {
     container.innerHTML = h;
   } catch (e) {
     container.innerHTML = `<div style="color:var(--danger);font-size:12px">加载失败: ${escHtml(e.message)}</div>`;
+  }
+}
+
+// ── 科创50 映射清单（本地近似资产，口径必须明示）──
+
+export async function loadStar50Members() {
+  const box = document.getElementById('star50MembersBox');
+  if (!box) return;
+  try {
+    const d = await apiGet('/api/star50/members');
+    const meta = d.meta || {}, members = d.members || [], w = d.weights || {};
+    let h = '<div class="stats" style="margin-bottom:10px">';
+    h += `<div class="stat">成分股 <strong>${d.count || members.length} 只</strong></div>`;
+    h += `<div class="stat">单只权重 <strong>${d.weight_pct}%（等权近似）</strong></div>`;
+    h += `<div class="stat">重大性门槛 <strong>${d.materiality_threshold} 分</strong></div>`;
+    h += `<div class="stat">融合权重 <strong>KB ${(w.kb * 100) || 50}% / 自研+LLM ${(w.self * 100) || 50}%</strong></div>`;
+    h += '</div>';
+    if (!meta.authoritative) {
+      h += `<div style="font-size:11px;color:var(--warn, #b45309);line-height:1.6;margin-bottom:6px">⚠️ ${escHtml(meta.membership_note || '清单非交易所官方最新，需人工核对')}</div>`;
+    }
+    if (meta.weight_note) {
+      h += `<div style="font-size:11px;color:var(--text3);line-height:1.6;margin-bottom:6px">⚖️ ${escHtml(meta.weight_note)}</div>`;
+    }
+    const groups = {};
+    members.forEach(m => { const k = m.industry || '其他'; (groups[k] = groups[k] || []).push(m); });
+    Object.keys(groups).sort().forEach(k => {
+      h += `<div style="margin-top:8px"><div style="font-size:11px;font-weight:600;color:var(--text2);margin-bottom:4px">${escHtml(k)} · ${groups[k].length} 只</div>`;
+      h += '<div style="display:flex;gap:6px;flex-wrap:wrap">';
+      groups[k].forEach(m => {
+        h += `<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:var(--surface2);border:1px solid var(--border)">${escHtml(m.name || '')} <code>${escHtml(m.ts_code || '')}</code></span>`;
+      });
+      h += '</div></div>';
+    });
+    box.innerHTML = h;
+  } catch (e) {
+    box.innerHTML = `<div style="color:var(--danger);font-size:12px">清单加载失败: ${escHtml(e.message)}</div>`;
   }
 }

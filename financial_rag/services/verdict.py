@@ -1,0 +1,365 @@
+"""
+Financial RAG — 研判台账（新闻解读闭环）
+
+新闻解读给出利好/利空后自动建档：验证窗口 + 验证口径 + 标的 + 到期日。
+到期后由人裁决"判对/判错/无法判定"，行情涨跌幅只作客观参考——
+利好出尽也会跌，涨跌不等于判断对错，所以机器只给证据、人做裁决。
+
+存储归 source 层（不可再生）：人工裁决与行情快照是观测事实，
+state 层"可删"会丢证据。单文件 JSON dict + RLock + 原子写，与 kb_docs 同模式。
+
+status 不落盘，读取时派生（reviewed / due / pending），避免状态漂移。
+"""
+import os
+import json
+import math
+import uuid
+import logging
+import threading
+from datetime import datetime, date, timedelta
+
+from financial_rag.services.persistence import (
+    VERDICT_LEDGER_PATH, _atomic_write_json,
+)
+
+logger = logging.getLogger(__name__)
+
+_lock = threading.RLock()
+
+# 裁决枚举：inconclusive 单列，不进命中率分母（不美化数字）
+REVIEW_ENUM = {"correct", "wrong", "inconclusive"}
+STATUS_ENUM = {"pending", "due", "reviewed"}
+
+_DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
+
+
+# ---------------------------------------------------------------------------
+# 标的解析：公司名 → ts_code（词典唯一裁决，不猜代码）
+# ---------------------------------------------------------------------------
+
+_TARGET_MAP: dict = {}   # {公司名/关键词: ts_code}，空串代表未上市
+
+
+def _load_target_map():
+    """反查内置 STOCK_MAP + stocks_extended.json，建 名→代码 映射（惰性一次）。
+
+    与 metadata._COMPANY_KEYWORDS 不同：那边只到规范名，这里要拿到 ts_code。
+    """
+    global _TARGET_MAP
+    if _TARGET_MAP:
+        return
+
+    try:
+        from financial_rag.tools.kline_tools import STOCK_MAP
+        for keyword, (code, name) in STOCK_MAP.items():
+            _TARGET_MAP[keyword] = code
+            if name:
+                _TARGET_MAP[name] = code
+    except Exception as e:
+        logger.warning(f"加载内置 STOCK_MAP 失败: {e}")
+
+    ext_path = os.path.normpath(os.path.join(
+        os.path.dirname(__file__), "..", "..", "data", "dictionaries", "stocks_extended.json"
+    ))
+    if os.path.exists(ext_path):
+        try:
+            with open(ext_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for keyword, pair in (data.get("stocks") or {}).items():
+                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                    continue
+                code, name = pair[0], pair[1]
+                _TARGET_MAP[keyword] = code
+                if name:
+                    _TARGET_MAP[name] = code
+            # 同义词组：所有别名指向首个规范名对应的代码
+            for group in (data.get("synonym_groups") or []):
+                if len(group) >= 2 and group[0] in _TARGET_MAP:
+                    code = _TARGET_MAP[group[0]]
+                    for syn in group[1:]:
+                        _TARGET_MAP[syn] = code
+        except Exception as e:
+            logger.warning(f"加载 stocks_extended.json 失败: {e}")
+
+    logger.debug(f"研判标的词典加载完成: {len(_TARGET_MAP)} 个关键词")
+
+
+def resolve_target(name: str) -> tuple:
+    """公司名 → (ts_code, market)。
+
+    market: A（沪深，可拉行情）/ HK（港股，tushare daily 不覆盖）/
+            UNLISTED（未上市，无行情）/ UNKNOWN（词典查不到，不猜代码）
+    """
+    name = (name or "").strip()
+    if not name:
+        return "", "UNKNOWN"
+    _load_target_map()
+    if name not in _TARGET_MAP:
+        return "", "UNKNOWN"
+    code = _TARGET_MAP[name] or ""
+    if not code:
+        return "", "UNLISTED"
+    if code.endswith(".HK"):
+        return code, "HK"
+    return code, "A"
+
+
+# ---------------------------------------------------------------------------
+# 到期日与状态派生
+# ---------------------------------------------------------------------------
+
+def _parse_dt(value: str) -> datetime:
+    for fmt in _DT_FORMATS:
+        try:
+            return datetime.strptime(value, fmt)
+        except (ValueError, TypeError):
+            continue
+    return datetime.now()
+
+
+def compute_due(created_at: str, verification: dict) -> tuple:
+    """算到期日 → (due_at 'YYYY-MM-DD', is_estimate)。
+
+    calendar 精确加天数；trading 无交易日历 API，按 5 交易日≈7 自然日近似 +1 天缓冲，
+    显式标 is_estimate=True。真实覆盖交易日数以拉到的 K 线序列为准。
+    """
+    verification = verification or {}
+    raw = verification.get("horizon_days")
+    try:
+        # 缺失才回落默认 5；显式给 0 属越界，应 clamp 到 1 而不是被当成缺失
+        days = int(raw) if raw is not None else 5
+    except (TypeError, ValueError):
+        days = 5
+    days = max(1, min(60, days))
+    base = _parse_dt(created_at)
+
+    if verification.get("horizon_type") == "calendar":
+        return (base + timedelta(days=days)).strftime("%Y-%m-%d"), False
+
+    approx = math.ceil(days * 7 / 5) + 1
+    return (base + timedelta(days=approx)).strftime("%Y-%m-%d"), True
+
+
+def derive_status(entry: dict, today: str = None) -> str:
+    """reviewed（已裁决）> due（已到期）> pending（未到期）。today == due_at 算到期。"""
+    if entry.get("review"):
+        return "reviewed"
+    due = entry.get("due_at") or ""
+    today = today or date.today().strftime("%Y-%m-%d")
+    return "due" if due and today >= due else "pending"
+
+
+def days_left(entry: dict, today: str = None) -> int:
+    """距到期天数：正数=还剩，负数=已逾期。"""
+    due = entry.get("due_at") or ""
+    if not due:
+        return 0
+    today = today or date.today().strftime("%Y-%m-%d")
+    return (_parse_dt(due).date() - _parse_dt(today).date()).days
+
+
+def _decorate(entry: dict, today: str = None) -> dict:
+    """给条目附派生字段（不落盘）。"""
+    out = dict(entry)
+    out["status"] = derive_status(entry, today)
+    out["days_left"] = days_left(entry, today)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 台账 I/O
+# ---------------------------------------------------------------------------
+
+def load_ledger(path: str = VERDICT_LEDGER_PATH) -> dict:
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+                return data
+        except Exception as e:
+            logger.warning(f"读取研判台账失败: {e}")
+    return {"entries": {}}
+
+
+def _save_ledger(data: dict, path: str):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _atomic_write_json(path, data)
+
+
+def get_entry(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
+    """取单条（附派生字段）；不存在返回 {}。"""
+    with _lock:
+        entry = load_ledger(path)["entries"].get(verdict_id)
+    return _decorate(entry) if entry else {}
+
+
+def list_entries(status: str = "all", limit: int = 50,
+                 path: str = VERDICT_LEDGER_PATH) -> list:
+    """按创建时间倒序列出，可按派生状态筛选。"""
+    with _lock:
+        entries = list(load_ledger(path)["entries"].values())
+    today = date.today().strftime("%Y-%m-%d")
+    decorated = [_decorate(e, today) for e in entries]
+    if status in STATUS_ENUM:
+        decorated = [e for e in decorated if e["status"] == status]
+    decorated.sort(key=lambda e: e.get("created_at", ""), reverse=True)
+    return decorated[:limit] if limit else decorated
+
+
+def summarize(entries: list) -> dict:
+    """汇总 + 命中率。命中率 = correct/(correct+wrong)，inconclusive 不进分母。
+
+    无明确裁决时 hit_rate=None（前端显示"—"，不显示 0%）。
+    """
+    counts = {"pending": 0, "due": 0, "reviewed": 0}
+    reviews = {"correct": 0, "wrong": 0, "inconclusive": 0}
+    for e in entries:
+        st = e.get("status") or derive_status(e)
+        if st in counts:
+            counts[st] += 1
+        review = e.get("review") or {}
+        hv = review.get("human_verdict")
+        if hv in reviews:
+            reviews[hv] += 1
+    denom = reviews["correct"] + reviews["wrong"]
+    return {
+        "total": len(entries),
+        **counts,
+        **reviews,
+        "hit_rate": round(reviews["correct"] / denom, 4) if denom else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 建档 / 裁决 / 改窗口 / 行情快照
+# ---------------------------------------------------------------------------
+
+def record(session_id: str, topic: str, news_text: str, structured: dict,
+           assessment: str = "", confidence: str = "", analysis_path: str = "",
+           entities: dict = None, materiality: dict = None,
+           path: str = VERDICT_LEDGER_PATH) -> dict:
+    """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
+
+    科创50 温度与重大性一并落盘，供复盘时对照「当时预期幅度 vs 实际」。
+    """
+    from financial_rag.services.analysis import _default_verification
+
+    structured = structured or {}
+    verification = structured.get("verification")
+    if not isinstance(verification, dict) or not verification:
+        verification = _default_verification()
+    verification = dict(verification)
+
+    # 标的：LLM 给的 target 优先，否则取抽取到的首个公司名
+    target_name = (verification.get("target") or "").strip()
+    if not target_name:
+        companies = (entities or {}).get("companies") or []
+        if companies:
+            first = companies[0]
+            target_name = (first.get("name", "") if isinstance(first, dict) else str(first)).strip()
+    ts_code, market = resolve_target(target_name)
+
+    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    due_at, is_estimate = compute_due(created_at, verification)
+    verdict_id = f"vd_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
+
+    entry = {
+        "id": verdict_id,
+        "session_id": session_id or "",
+        "created_at": created_at,
+        "topic": (topic or "")[:50],
+        "news_excerpt": (news_text or "")[:300],
+        "verdict": structured.get("verdict") or assessment or "",
+        "confidence": confidence or structured.get("confidence", ""),
+        "verdict_reasoning": structured.get("verdict_reasoning", ""),
+        "analysis_path": analysis_path or "",
+        "degraded": bool(structured.get("degraded")),
+        "verification": verification,
+        "target_name": target_name,
+        "ts_code": ts_code,
+        "market": market,
+        "due_at": due_at,
+        "due_is_estimate": is_estimate,
+        "price_ref": None,
+        "review": None,
+        "window_edited": False,
+        # 自研评判：指数温度（非实测，等权近似）+ 重大性得分
+        "star50_impact": structured.get("star50_impact"),
+        "materiality": materiality or None,
+    }
+
+    with _lock:
+        data = load_ledger(path)
+        data["entries"][verdict_id] = entry
+        _save_ledger(data, path)
+    logger.info(f"[Verdict] 建档: {verdict_id} {topic!r} → {entry['verdict']} "
+                f"(到期 {due_at}, 标的 {target_name or '无'}/{market})")
+    return _decorate(entry)
+
+
+def save_review(verdict_id: str, human_verdict: str, note: str = "",
+                path: str = VERDICT_LEDGER_PATH) -> dict:
+    """人工裁决落盘。非法枚举抛 ValueError；条目不存在返回 {}。"""
+    if human_verdict not in REVIEW_ENUM:
+        raise ValueError(f"非法裁决: {human_verdict!r}（须为 correct/wrong/inconclusive）")
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        entry["review"] = {
+            "human_verdict": human_verdict,
+            "note": (note or "")[:500],
+            "reviewed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _save_ledger(data, path)
+    logger.info(f"[Verdict] 裁决: {verdict_id} → {human_verdict}")
+    return _decorate(entry)
+
+
+def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str = None,
+                  criteria: str = None, path: str = VERDICT_LEDGER_PATH) -> dict:
+    """改验证窗口/口径并重算到期日。已裁决条目拒绝（保住原判与窗口的一致性）。"""
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        if entry.get("review"):
+            raise ValueError("已裁决的研判不可修改验证窗口")
+
+        v = dict(entry.get("verification") or {})
+        if not entry.get("window_edited"):
+            entry["original_verification"] = dict(v)
+
+        if horizon_days is not None:
+            days = max(1, min(60, int(horizon_days)))
+            v["horizon_days"] = days
+        if horizon_type is not None:
+            if horizon_type not in {"trading", "calendar"}:
+                raise ValueError(f"非法窗口类型: {horizon_type!r}")
+            v["horizon_type"] = horizon_type
+        if criteria is not None:
+            v["criteria"] = criteria.strip()[:200]
+        v["source"] = "user"
+
+        entry["verification"] = v
+        entry["window_edited"] = True
+        entry["due_at"], entry["due_is_estimate"] = compute_due(entry["created_at"], v)
+        _save_ledger(data, path)
+    logger.info(f"[Verdict] 改窗口: {verdict_id} → {entry['due_at']}")
+    return _decorate(entry)
+
+
+def save_price_ref(verdict_id: str, ref: dict,
+                   path: str = VERDICT_LEDGER_PATH) -> dict:
+    """行情参考快照落盘（留证，允许先看行情再裁决）。"""
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        entry["price_ref"] = ref
+        _save_ledger(data, path)
+    return _decorate(entry)

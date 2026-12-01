@@ -64,3 +64,31 @@ export function sentimentPill(s) {
   const [label, color] = map[s] || map.neutral;
   return `<span style="font-size:10px;padding:1px 6px;border-radius:8px;background:${color}18;color:${color}">${label}</span>`;
 }
+
+// ── 科创50 温度（指数预期幅度区间，只对重大新闻给）──
+
+/**
+ * 幅度区间 → 展示口径。中性给对称区间（不写成「波动 0.2%~0.2%」的假精确）。
+ * 无合法区间返回 null（调用方据此降级，不编数字）。
+ */
+export function star50Magnitude(imp) {
+  if (!imp || !Array.isArray(imp.magnitude_pct) || imp.magnitude_pct.length !== 2) return null;
+  const lo = Number(imp.magnitude_pct[0]), hi = Number(imp.magnitude_pct[1]);
+  if (!isFinite(lo) || !isFinite(hi)) return null;
+  const dir = imp.direction;
+  const color = dir === 'bullish' ? 'var(--ok)' : dir === 'bearish' ? 'var(--danger)' : 'var(--text2)';
+  const move = dir === 'bullish' ? '涨' : dir === 'bearish' ? '跌' : '波动';
+  const band = dir === 'neutral'
+    ? `${lo.toFixed(2)}% ~ ${hi.toFixed(2)}%`
+    : `${Math.abs(lo).toFixed(2)}% ~ ${Math.abs(hi).toFixed(2)}%`;
+  return { move, band, color, text: `预期${move} ${band}` };
+}
+
+/** 台账/列表用的紧凑温度 chip（无幅度时返回空串） */
+export function star50Chip(imp) {
+  const m = star50Magnitude(imp);
+  if (!m) return '';
+  const name = escHtml(imp.index_name || '科创50');
+  return `<span class="confidence-badge" style="margin-left:0;background:var(--surface2);color:${m.color};border-color:${m.color}"`
+    + ` title="${escHtml(imp.magnitude_basis || '')}">🌡 ${name} ${m.text}</span>`;
+}

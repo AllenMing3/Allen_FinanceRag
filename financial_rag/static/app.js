@@ -7,10 +7,14 @@ import { renderHealthBanners, loadOverviewStats, refreshKBStatus } from './modul
 import { refreshKBManager, buildKB, clearKB, searchKBKeyword, deleteKBKeyword, renderDocList } from './modules/kb.js';
 import { loadDirBrowser, browseCustomDir, ingestCustomDir, ingestNews, initUploadZone } from './modules/ingest.js';
 import { runKBQuery, runKlineTool, switchQueryMode, dispatchQuery, runPipelineQuery } from './modules/query.js';
-import { analyzeNews, analyzeTopic, refreshLearningHistory } from './modules/analyze.js';
+import { analyzeNews, analyzeTopic, refreshLearningHistory, loadStar50Members } from './modules/analyze.js';
 import { loadChatSessions, sendFollowup } from './modules/chat.js';
 import { loadDataLayer } from './modules/data_layer.js';
 import { loadEvalPanel } from './modules/eval_panel.js';
+import {
+  loadVerdicts, filterVerdicts, fetchPriceRef, reviewVerdict, saveWindow,
+  toggleVerdictDetail, reReviewVerdict, cancelReReview, gotoVerdictSession, openVerdictPanel,
+} from './modules/verdict.js';
 
 // ── Expose to global (for onclick handlers in HTML) ──
 window._loadOverviewStats = loadOverviewStats;
@@ -31,10 +35,21 @@ window._runPipelineQuery = runPipelineQuery;
 window._analyzeNews = analyzeNews;
 window._analyzeTopic = analyzeTopic;
 window._refreshLearningHistory = refreshLearningHistory;
+window._loadStar50Members = loadStar50Members;
 window._loadChatSessions = loadChatSessions;
 window._sendFollowup = sendFollowup;
 window._loadDataLayer = loadDataLayer;
 window._loadEvalPanel = loadEvalPanel;
+window._loadVerdicts = loadVerdicts;
+window._filterVerdicts = filterVerdicts;
+window._fetchPriceRef = fetchPriceRef;
+window._reviewVerdict = reviewVerdict;
+window._saveWindow = saveWindow;
+window._toggleVerdictDetail = toggleVerdictDetail;
+window._reReviewVerdict = reReviewVerdict;
+window._cancelReReview = cancelReReview;
+window._gotoVerdictSession = gotoVerdictSession;
+window._openVerdictPanel = openVerdictPanel;
 
 // ── Global state ──
 window._kbDocs = [];
@@ -49,10 +64,11 @@ document.querySelectorAll('.nav-item').forEach(el => {
     const panel = document.getElementById('panel-' + el.dataset.panel);
     if (panel) panel.classList.add('active');
     // Auto-refresh on panel switch
-    if (el.dataset.panel === 'analyze') refreshLearningHistory();
+    if (el.dataset.panel === 'analyze') { refreshLearningHistory(); loadStar50Members(); }
     if (el.dataset.panel === 'overview') loadOverviewStats();
     if (el.dataset.panel === 'datalayer') loadDataLayer();
     if (el.dataset.panel === 'eval') loadEvalPanel();
+    if (el.dataset.panel === 'verdict') loadVerdicts();
   });
 });
 
@@ -80,5 +96,6 @@ apiGet('/api/config').then(d => {
 });
 
 loadOverviewStats();
+loadVerdicts();   // 台账是本地 JSON，顺手刷出侧栏「已到期待裁决」计数
 initCollapsibleCards();
 initQualityCollapsibles();

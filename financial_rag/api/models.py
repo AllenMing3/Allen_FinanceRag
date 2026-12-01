@@ -1,6 +1,8 @@
 """
 Pydantic request/response models for the Web API
 """
+from typing import Optional
+
 from pydantic import BaseModel
 
 
@@ -86,3 +88,15 @@ class ChunkDemoRequest(BaseModel):
     text: str = ""          # 直接传文本（与 doc_index 二选一）
     doc_index: int = -1     # >= 0 时从 KB 取第 N 篇文档
     chunk_size: int = 500   # 切片大小
+
+
+class VerdictReviewRequest(BaseModel):
+    human_verdict: str      # correct | wrong | inconclusive
+    note: str = ""
+
+
+class VerdictWindowRequest(BaseModel):
+    """改验证窗口：None 表示该项不改（部分更新）。"""
+    horizon_days: Optional[int] = None
+    horizon_type: Optional[str] = None   # trading | calendar
+    criteria: Optional[str] = None

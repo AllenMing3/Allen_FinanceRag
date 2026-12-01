@@ -11,12 +11,13 @@
 <link rel="stylesheet" href="/static/styles/query.css">
 <link rel="stylesheet" href="/static/styles/chat.css">
 <link rel="stylesheet" href="/static/styles/datalayer.css">
+<link rel="stylesheet" href="/static/styles/verdict.css">
 </head>
 <body>
 
 <!-- ── Top bar ── -->
 <div class="topbar">
-  <div class="logo">FinRAG <small>Financial RAG System</small></div>
+  <div class="logo">FinRAG <small>重大新闻 · 科创50 影响研判</small></div>
   <div class="kb-badge" id="kbBadge"><span class="dot dot-off"></span> <span id="kbStatus">未构建知识库</span></div>
   <div class="kb-badge" style="background:rgba(255,217,61,.08)"><span style="font-size:13px">📰</span> <span id="metaStatus">元数据: 0</span></div>
   <div class="mock-badge" id="mockBadge"><span class="mock-dot"></span> MOCK</div>
@@ -51,7 +52,12 @@
     </div>
     <div class="nav-item" data-panel="analyze">
       <span class="nav-icon">🧠</span>
-      <span class="nav-label">深度分析<span class="nav-sub">News · Topic · Chat</span></span>
+      <span class="nav-label">深度分析<span class="nav-sub">科创50 温度 · 话题 · 追问</span></span>
+    </div>
+    <div class="nav-item" data-panel="verdict">
+      <span class="nav-icon">🎯</span>
+      <span class="nav-label">研判复盘<span class="nav-sub">Verify · Review · Hit Rate</span></span>
+      <span class="nav-count" id="verdictDueCount">0</span>
     </div>
     <div class="nav-item" data-panel="datalayer">
       <span class="nav-icon">🗄️</span>
@@ -79,13 +85,13 @@
     <div class="panel active" id="panel-overview">
       <div class="panel-header">
         <h2>系统概览</h2>
-        <p>FinRAG — 基于多 Agent 协作的金融 RAG 系统：5-Phase Pipeline + 混合检索 + L1-L4 规则护栏 + 结论可解释性 + KB 自学习闭环</p>
+        <p>FinRAG — 重大新闻 → 科创50 影响研判：自研评判机制 + LLM 与知识库佐证各占 50%，重大性硬门槛只做大节点 · 多 Agent 协作 + 混合检索 + L1-L4 规则护栏 + 复盘闭环</p>
       </div>
 
       <div class="overview-stats" id="overviewStats">
         <div class="stat-chip"><span class="stat-num" id="statAgents">3</span><span class="stat-label">Agents</span></div>
-        <div class="stat-chip"><span class="stat-num" id="statTools">36</span><span class="stat-label">Tools</span></div>
-        <div class="stat-chip"><span class="stat-num" id="statTests">533</span><span class="stat-label">Tests</span></div>
+        <div class="stat-chip"><span class="stat-num" id="statTools">39</span><span class="stat-label">Tools</span></div>
+        <div class="stat-chip"><span class="stat-num" id="statTests">615</span><span class="stat-label">Tests</span></div>
         <div class="stat-chip"><span class="stat-num" id="statDocs">-</span><span class="stat-label">KB Docs</span></div>
         <div class="stat-chip"><span class="stat-num" id="statIndex">-</span><span class="stat-label">Index</span></div>
         <div class="stat-chip"><span class="stat-num" id="statModel">-</span><span class="stat-label">LLM</span></div>
@@ -370,14 +376,14 @@
     <div class="panel" id="panel-analyze">
       <div class="panel-header">
         <h2>深度分析</h2>
-        <p>粘贴新闻全文或输入话题，获取结构化研判 · 开卷追问 · 学习积累</p>
+        <p>粘贴新闻全文或输入话题：重大节点给科创50 影响温度（幅度区间）· 开卷追问 · 学习积累</p>
       </div>
 
       <div class="section-divider" data-collapsible><span class="sd-icon">📥</span><span class="sd-title">输入分析</span><span class="sd-desc">粘贴新闻全文或输入话题</span></div>
 
       <div class="card" data-collapsible>
-        <h3><span class="card-icon">📰</span> 新闻解读 <span class="tag tag-info" style="font-size:10px">全文 → 结构化解析 → 利好利空</span></h3>
-        <p class="card-desc">粘贴新闻全文，系统自动抽取指标实体、结合知识库上下文，给出利好/利空/中性研判</p>
+        <h3><span class="card-icon">📰</span> 新闻解读 <span class="tag tag-info" style="font-size:10px">全文 → 重大性门槛 → 利好利空 + 科创50 温度</span></h3>
+        <p class="card-desc">粘贴新闻全文：抽取指标实体 → 映射科创50 成分股 → 重大性硬门槛。达标才给指数预期幅度（知识库佐证 50% + 自研规则/LLM 50%）；小新闻只给方向与简析，不建档</p>
         <textarea class="input" id="analyze-news-text" rows="5" placeholder="粘贴新闻全文..." style="width:100%;min-height:100px"></textarea>
         <div class="form-row" style="margin-top:10px">
           <input class="input" id="analyze-news-q" placeholder="补充说明（可选）" />
@@ -397,6 +403,12 @@
         </div>
         <div class="loading" id="analyze-topic-loading"><div class="spinner"></div><p>正在抓取新闻并综合研判...</p></div>
         <div id="analyze-topic-result"></div>
+      </div>
+
+      <div class="card" data-collapsible>
+        <div class="card-header"><h3 style="margin:0"><span class="card-icon">🌡</span> 科创50 映射清单 <span class="tag tag-info" style="font-size:10px">本地近似 · 等权</span></h3><button class="btn btn-secondary btn-xs" onclick="window._loadStar50Members()">刷新</button></div>
+        <p class="card-desc">利好利空只映射到科创50（000688.SH）。清单与权重为本地近似资产，非交易所官方最新；幅度为经验推算，非实测。</p>
+        <div id="star50MembersBox"></div>
       </div>
 
       <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">开卷检索新证据 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>
@@ -421,6 +433,28 @@
         <div class="card-header"><h3 style="margin:0"><span class="card-icon">📖</span> 学习历史</h3><button class="btn btn-secondary btn-xs" onclick="window._refreshLearningHistory()">刷新</button></div>
         <div id="learningHistoryList"></div>
       </div>
+    </div>
+
+    <!-- ══════════ VERDICT REVIEW ══════════ -->
+    <div class="panel" id="panel-verdict">
+      <div class="panel-header">
+        <h2>研判复盘 <button class="btn btn-secondary btn-xs" onclick="window._loadVerdicts()" style="margin-left:8px">刷新</button></h2>
+        <p>重大新闻研判留了验证窗口与到期日（非重大不建档）· 到期拉行情作客观参考 · 判对/判错由你裁决</p>
+      </div>
+
+      <div class="vd-note">⚖️ 股价涨跌 ≠ 判断对错：利好出尽也会跌。行情只作证据，最终裁决权在你；「无法判定」不计入命中率分母。</div>
+
+      <div class="vd-summary" id="verdictSummary"></div>
+
+      <div class="vd-filters" id="verdictFilters">
+        <button class="vd-filter active" data-status="all" onclick="window._filterVerdicts('all')">全部</button>
+        <button class="vd-filter" data-status="due" onclick="window._filterVerdicts('due')">已到期待裁决</button>
+        <button class="vd-filter" data-status="pending" onclick="window._filterVerdicts('pending')">窗口内</button>
+        <button class="vd-filter" data-status="reviewed" onclick="window._filterVerdicts('reviewed')">已裁决</button>
+      </div>
+
+      <div class="loading" id="verdict-loading"><div class="spinner"></div><p>正在读取研判台账...</p></div>
+      <div id="verdictList"></div>
     </div>
 
     <!-- ══════════ DATA LAYER ══════════ -->

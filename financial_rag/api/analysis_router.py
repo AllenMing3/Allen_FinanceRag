@@ -209,6 +209,10 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "kb_sources": data.get("kb_sources", []),
         "kb_search_info": data.get("kb_search_info", {}),
         "analysis_path": data.get("analysis_path", ""),
+        # 自研评判机制（新闻通路）：重大性 / 科创50 温度 / 50-50 融合明细
+        "materiality": data.get("materiality"),
+        "star50_impact": data.get("star50_impact"),
+        "judgment_trace": data.get("judgment_trace"),
         # Topic-specific fields
         "topic": data.get("topic"),
         "news_count": data.get("news_count"),
@@ -217,6 +221,29 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
 
 
 # ===================== Endpoints =====================
+
+
+@router.get("/api/star50/members")
+def api_star50_members():
+    """科创50 映射清单（本地资产）。
+
+    诚实口径：非交易所官方最新清单、权重等权近似（指数权重接口无权限），
+    meta 里原样返回 authoritative / weight_basis，前端必须明示。
+    """
+    from financial_rag.services import judgment
+
+    star = judgment.load_star50()
+    return {
+        "meta": star["meta"],
+        "members": star["members"],
+        "industry_keywords": star["industry_keywords"],
+        "count": len(star["members"]),
+        "weight_pct": star["weight_pct"],
+        "materiality_threshold": judgment.MATERIALITY_THRESHOLD,
+        "magnitude_cap": judgment.MAGNITUDE_CAP,
+        "weights": {"kb": judgment.W_KB, "self": judgment.W_SELF,
+                    "rule_in_self": judgment.W_RULE_IN_SELF},
+    }
 
 
 @router.get("/api/config")
@@ -333,6 +360,29 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         _save_analysis_to_kb(session_topic[:20], result["assessment"], str(result["analysis"]), "news",
                             confidence=result.get("confidence", ""))
         result["saved_to_kb"] = True
+
+    # --- 研判闭环建档：验证窗口 + 到期日，供复盘页回看裁决 ---
+    # 建档失败只警告不阻断：闭环是增益，不是分析主链路的依赖
+    try:
+        registry = _state.get("registry")
+        tool = registry.get("record_news_verdict") if registry else None
+        if tool:
+            rec = tool.callback(
+                result=result, session_id=result.get("session_id", ""),
+                news_text=text, topic=session_topic,
+            )
+            if rec and rec.get("skipped"):
+                # 非重大新闻不建档：小新闻不追求准确率，不往台账里灌水
+                result["verdict_skipped"] = rec.get("reason", "")
+                logger.info(f"[API] /analyze/news 不建档: {rec.get('reason')}")
+            elif rec and not rec.get("error"):
+                result["verdict_id"] = rec["verdict_id"]
+                result["verification"] = rec["verification"]
+                result["verdict_due_at"] = rec["due_at"]
+            elif rec:
+                logger.warning(f"[API] /analyze/news 研判建档失败: {rec.get('error')}")
+    except Exception as e:
+        logger.warning(f"[API] /analyze/news 研判建档异常: {e}")
 
     _attach_provenance(result)
     return result
