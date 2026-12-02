@@ -209,10 +209,11 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "kb_sources": data.get("kb_sources", []),
         "kb_search_info": data.get("kb_search_info", {}),
         "analysis_path": data.get("analysis_path", ""),
-        # 自研评判机制（新闻通路）：重大性 / 科创50 温度 / 50-50 融合明细
+        # 自研评判机制（新闻通路）：重大性 / 科创50 温度 / 50-50 融合明细 / 下一个节点
         "materiality": data.get("materiality"),
         "star50_impact": data.get("star50_impact"),
         "judgment_trace": data.get("judgment_trace"),
+        "next_node": data.get("next_node"),
         # Topic-specific fields
         "topic": data.get("topic"),
         "news_count": data.get("news_count"),
@@ -221,29 +222,6 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
 
 
 # ===================== Endpoints =====================
-
-
-@router.get("/api/star50/members")
-def api_star50_members():
-    """科创50 映射清单（本地资产）。
-
-    诚实口径：非交易所官方最新清单、权重等权近似（指数权重接口无权限），
-    meta 里原样返回 authoritative / weight_basis，前端必须明示。
-    """
-    from financial_rag.services import judgment
-
-    star = judgment.load_star50()
-    return {
-        "meta": star["meta"],
-        "members": star["members"],
-        "industry_keywords": star["industry_keywords"],
-        "count": len(star["members"]),
-        "weight_pct": star["weight_pct"],
-        "materiality_threshold": judgment.MATERIALITY_THRESHOLD,
-        "magnitude_cap": judgment.MAGNITUDE_CAP,
-        "weights": {"kb": judgment.W_KB, "self": judgment.W_SELF,
-                    "rule_in_self": judgment.W_RULE_IN_SELF},
-    }
 
 
 @router.get("/api/config")

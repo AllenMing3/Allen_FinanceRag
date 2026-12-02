@@ -723,12 +723,17 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
     "criteria": "1-2句：到期看什么才算兑现（具体指标/事件/价格反应）",
     "target": "主要验证标的公司名；无明确标的填空字符串"
   },
+  "next_node": {
+    "in_days": 1到60的整数,
+    "horizon_type": "trading 或 calendar",
+    "event": "1句：届时会发生什么具体事件（财报披露/政策细则落地/解禁/验证窗口到期等）",
+    "criteria": "1句：到那个节点看什么才算数（具体指标/阈值/价格反应）"
+  },
   "event_type": "policy_regulation/sanction_restrict/earnings/order_contract/capacity_production/tech_breakthrough/product_launch/ma_restructure/accident_litigation/shareholding/price_change/other 十二选一",
   "star50_impact": {
     "magnitude_pct": [下限, 上限],
-    "basis": "1-2句：为什么是这个幅度（事件量级/受影响权重/传导链条）",
-    "exposed_members": ["受影响的科创50成分股公司名"],
-    "transmission": "传导路径：事件→哪些成分股或板块→科创50指数"
+    "basis": "1-2句：为什么是这个幅度（事件量级/影响面/传导链条）",
+    "transmission": "传导路径：事件→科创板整体或相关产业链→科创50指数（不列个股）"
   }
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
@@ -737,12 +742,17 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
 - 窗口选择：订单/财报/发布会等短期落地事件用 trading 3-10；政策/技术路线/行业格局等长期发酵用 calendar 30-60
 - criteria 必须具体可核对（如"看Q3财报营收是否兑现30%增长""看5个交易日内股价是否上行"），禁止写"观察市场反应""持续关注"这类空话
 - target 必须是新闻原文中出现的公司名；行业/政策类无明确标的时填空字符串
+- next_node 是本次判断完成后「下一个重要节点」，只给一个：选最近且最能改变本次判断的那个
+- next_node 只给相对窗口（in_days + horizon_type），禁止输出任何绝对日期（年月日/具体日历日）；
+  系统不查交易日历与公告日历，编造日期视为幻觉
+- next_node.event 必须是具体事件，禁止写"持续关注""观察后续进展"；criteria 必须可核对
+- 若没有比验证窗口更值得盯的事件，next_node 就填验证窗口本身（in_days=horizon_days，event="验证窗口到期"）
 - event_type 选最贴切的一类，无法归类填 other
 - star50_impact 是本条新闻对科创50指数（000688.SH）的预期影响幅度，单位 %，区间形式 [下限, 上限]
-- 只有当下方「科创50 映射与重大性判定」告知本条已达重大门槛时才给幅度；未达门槛时 star50_impact 输出 null，禁止硬凑数字
+- 只有当下方「科创50 重大性判定」告知本条已达重大门槛时才给幅度；未达门槛时 star50_impact 输出 null，禁止硬凑数字
 - magnitude_pct 必须与 verdict 方向一致（bullish 为正、bearish 为负），绝对值不超过 20；没把握就给宽区间，不要编造精确值
-- exposed_members 只能填下方清单中出现的公司名，禁止填清单外的公司
-- basis 必须说明幅度依据（事件量级/受影响权重/传导链条），禁止写"影响较大""值得关注"这类空话
+- 不做个股映射：只看科创50 指数这一个指标，禁止输出成分股名单、个股权重或个股幅度
+- basis 必须说明幅度依据（事件量级/影响面/传导链条），禁止写"影响较大""值得关注"这类空话
 - 如果知识库背景与新闻无关（相关度低于0.5），请忽略它
 </output_schema>"""
 
@@ -755,7 +765,7 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 知识库背景：
 {kb_grounding}
 
-科创50 映射与重大性判定（自研规则结果，供你参考，不要复述）：
+科创50 重大性判定（自研规则结果，供你参考，不要复述）：
 {star50_context}
 
 {instruction}"""

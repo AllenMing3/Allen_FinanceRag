@@ -140,7 +140,7 @@ class TestAssessmentSchemaLock:
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
         for field in ("verdict", "confidence", "impact", "key_signals",
                       "analysis", "risks", "watch_next",
-                      "event_type", "star50_impact"):
+                      "event_type", "star50_impact", "next_node"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺字段 {field}"
 
     def test_topic_schema_fields(self):

@@ -5,7 +5,6 @@
 - record_news_verdict: 研判结论建档（验证窗口 + 口径 + 标的 + 到期日），非重大新闻不建档
 - fetch_verdict_price_ref: 拉 K 线算涨跌幅作客观参考（唯一碰网络的工具）
 - review_news_verdict: 人工裁决落盘（判对/判错/无法判定）
-- get_star50_members: 科创50 映射清单与评判口径（本地资产，不碰网络）
 
 诚实性约束:
 - 行情涨跌 ≠ 判断对错，direction_match 只作参考，最终裁决权在人
@@ -199,35 +198,6 @@ def review_news_verdict(
     return {"verdict_id": verdict_id, "entry": entry}
 
 
-# ===================== 科创50 映射清单 =====================
-
-def get_star50_members(industry: str = "") -> Dict[str, Any]:
-    """返回科创50 成分股清单与评判口径（本地资产，不依赖指数接口）。
-
-    Args:
-        industry: 可选行业过滤（半导体/光伏/创新药 等）
-
-    诚实口径：清单非官方最新、权重等权近似，meta 原样返回不美化。
-    """
-    from financial_rag.services import judgment
-
-    star = judgment.load_star50()
-    members = star["members"]
-    if industry:
-        members = [m for m in members if industry in (m.get("industry") or "")]
-    return {
-        "meta": star["meta"],
-        "count": len(members),
-        "members": members,
-        "industry_keywords": star["industry_keywords"],
-        "weight_pct": star["weight_pct"],
-        "materiality_threshold": judgment.MATERIALITY_THRESHOLD,
-        "magnitude_cap": judgment.MAGNITUDE_CAP,
-        "weights": {"kb": judgment.W_KB, "self": judgment.W_SELF,
-                    "rule_in_self": judgment.W_RULE_IN_SELF},
-    }
-
-
 # ===================== 工具定义 =====================
 
 VERDICT_TOOLS = [
@@ -284,20 +254,5 @@ VERDICT_TOOLS = [
         category="analysis",
         timeout_sec=15.0,
         tags=["研判", "复盘", "裁决", "闭环"],
-    ),
-    FunctionDef(
-        name="get_star50_members",
-        description="查科创50 成分股映射清单与评判口径: 成分股名/代码/行业、等权近似权重、"
-                    "重大性门槛与 KB/自研各 50% 的融合权重。清单为本地近似资产，非官方最新。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "industry": {"type": "string", "description": "行业过滤（可选，如 半导体/光伏）"},
-            },
-        },
-        callback=get_star50_members,
-        category="analysis",
-        timeout_sec=10.0,
-        tags=["科创50", "映射", "成分股", "评判口径"],
     ),
 ]

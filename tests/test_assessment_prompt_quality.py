@@ -93,6 +93,9 @@ def _valid_data(**over):
         # 验证窗口已进主路径契约（缺失会补默认并留软警告）
         "verification": {"horizon_days": 5, "horizon_type": "trading",
                          "criteria": "看5个交易日内股价是否上行", "target": "英伟达"},
+        # 下一个重要节点已进主路径契约（缺失会回落验证窗口并留软警告）
+        "next_node": {"in_days": 5, "horizon_type": "trading",
+                      "event": "验证窗口到期", "criteria": "看科创50是否上行"},
     }
     data.update(over)
     return data

@@ -66,17 +66,16 @@ def analyze_news_text(
     metrics_clean = {k: v for k, v in metrics.items() if not k.startswith("_")}
     entities_clean = {k: v for k, v in entities.items() if not k.startswith("_")}
 
-    # 1b. 自研评判前置：科创50 暴露映射 + 重大性硬门槛
+    # 1b. 自研评判前置：重大性硬门槛（不做个股映射，只看指数）
     #     门槛决定要不要向 LLM 要幅度（小新闻不追求准确率，不做温度）
     from financial_rag.services import judgment
-    exposure = judgment.map_exposure(text, entities_clean)
     pre_event, _ = judgment.classify_event(text)
     pre_materiality = judgment.score_materiality(
-        text, metrics_clean, entities_clean, exposure, pre_event)
-    star50_context = _build_star50_context(exposure, pre_materiality)
+        text, metrics_clean, entities_clean, pre_event)
+    star50_context = _build_star50_context(pre_materiality)
     logger.info(f"[analyze_news] 重大性前置: {pre_materiality['score']}分 "
                 f"material={pre_materiality['is_material']} 事件={pre_event} "
-                f"命中成分股={exposure['direct_hits']}只")
+                f"传导={judgment.transmission_factor(pre_event, pre_materiality)}")
 
     # 2. KB context retrieval（自主检索节点：LLM 决策检索词/换词重查，降级单发）
     kb_sources, kb_search_info = _agentic_search_kb(llm, retriever, query or text[:200], kb_built)
@@ -127,6 +126,10 @@ def analyze_news_text(
         structured.pop("star50_impact", None)
     confidence = judged["confidence_fused"] or confidence
 
+    # 4b. 下一个重要节点：LLM 未给则回落验证窗口（规则路径也保证有节点）
+    if not isinstance(structured.get("next_node"), dict) or not structured.get("next_node"):
+        structured["next_node"] = _fallback_next_node(structured.get("verification"))
+
     logger.info(f"[analyze_news] 完成: assessment={assessment}, confidence={confidence}, analysis_len={len(analysis_text)}")
     return {
         "assessment": assessment,
@@ -144,6 +147,7 @@ def analyze_news_text(
         "materiality": judged["materiality"],
         "star50_impact": judged["star50_impact"],
         "judgment_trace": judged["judgment_trace"],
+        "next_node": structured.get("next_node"),
     }
 
 
@@ -599,34 +603,27 @@ _HORIZON_TYPE_ENUM = {"trading", "calendar"}
 _VERIFICATION_DEFAULT_DAYS = 5
 
 
-def _build_star50_context(exposure: dict, materiality: dict) -> str:
-    """构造注入 prompt 的科创50 映射与重大性判定（自研规则前置结果）。
+def _build_star50_context(materiality: dict) -> str:
+    """构造注入 prompt 的科创50 重大性判定（自研规则前置结果）。
 
-    只给 LLM 它需要的：命中清单、口径说明、门槛结论与要不要给幅度的指令。
+    不做个股映射：只给指数口径、门槛结论与要不要给幅度的指令，不给成分股清单。
     """
-    from financial_rag.services.judgment import load_star50, MATERIALITY_THRESHOLD
+    from financial_rag.services.judgment import (
+        load_star50, MATERIALITY_THRESHOLD, transmission_factor)
 
     meta = load_star50()["meta"]
+    factor = transmission_factor(materiality.get("event_type", "other"), materiality)
     lines = [
         f"指数：{meta.get('index_name', '科创50')}（{meta.get('index_code', '000688.SH')}）",
-        f"清单口径：{meta.get('membership_note', '本地手工维护近似清单')}",
-        f"权重口径：{meta.get('weight_note', '等权近似')}",
-    ]
-    members = exposure.get("members") or []
-    if members:
-        lines.append("本条新闻直接命中的成分股：" + "、".join(
-            f"{m['name']}({m['ts_code']}，{m.get('industry', '')}，等权 {m['weight_pct']}%)"
-            for m in members[:8]))
-    else:
-        lines.append("本条新闻未直接命中清单内成分股")
-    if exposure.get("industries"):
-        lines.append("命中板块：" + "、".join(exposure["industries"][:5]))
-    lines.append(
+        "口径：只看指数这一个指标，不做个股映射（不列成分股、不给个股权重与幅度）",
+        f"传导分档：{factor}（板块级事件 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5）",
         f"重大性判定：{materiality['score']} 分（门槛 {MATERIALITY_THRESHOLD}），"
         f"事件类型「{materiality['event_label']}」→ "
         + ("已达重大门槛，请给出 star50_impact 幅度区间"
            if materiality["is_material"] else
-           "未达重大门槛，star50_impact 请输出 null，只做方向与简析"))
+           "未达重大门槛，star50_impact 请输出 null，只做方向与简析"),
+        "无论是否重大，都要给 next_node（下一个重要节点，只给相对窗口，禁止绝对日期）",
+    ]
     return "\n".join(lines)
 
 
@@ -704,6 +701,73 @@ def _normalize_verification(data: dict, source_text: str, warns: list) -> None:
     v["source"] = "llm"
 
 
+# 绝对日期（年月日 / ISO）：next_node 契约只允许相对窗口，系统不查日历
+_ABS_DATE_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{2}-\d{2}")
+
+
+def _fallback_next_node(verification: dict) -> dict:
+    """LLM 未给节点时的诚实兜底：用验证窗口本身，不编造事件与日期。
+
+    source=fallback 供前端提示“系统兜底节点”，不假装是模型判断。
+    """
+    v = verification or {}
+    days = v.get("horizon_days")
+    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 60:
+        days = _VERIFICATION_DEFAULT_DAYS
+    htype = v.get("horizon_type")
+    if htype not in _HORIZON_TYPE_ENUM:
+        htype = "trading"
+    return {
+        "in_days": days,
+        "horizon_type": htype,
+        "event": "验证窗口到期",
+        "criteria": (v.get("criteria") or "").strip()[:200],
+        "source": "fallback",
+    }
+
+
+def _normalize_next_node(data: dict, warns: list) -> None:
+    """校验并规范化 next_node（全软错：clamp/回落 + 警告，不触发重试）。
+
+    只给相对窗口；LLM 写了绝对日期也不静默吞掉，留警告告知未经日历核实。
+    """
+    n = data.get("next_node")
+    if not isinstance(n, dict) or not n:
+        data["next_node"] = _fallback_next_node(data.get("verification"))
+        warns.append("next_node 缺失，已回落为验证窗口到期节点")
+        return
+
+    days = n.get("in_days")
+    if not isinstance(days, int) or isinstance(days, bool):
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            days = _VERIFICATION_DEFAULT_DAYS
+        warns.append(f"next_node.in_days 非整数: {n.get('in_days')!r}，已回落默认值")
+    if not 1 <= days <= 60:
+        warns.append(f"next_node.in_days 越界: {days}（契约 1-60），已 clamp")
+        days = max(1, min(60, days))
+    n["in_days"] = days
+
+    htype = n.get("horizon_type")
+    if htype not in _HORIZON_TYPE_ENUM:
+        warns.append(f"next_node.horizon_type 非法: {htype!r}，已回落 trading")
+        htype = "trading"
+    n["horizon_type"] = htype
+
+    event = (n.get("event") or "").strip()
+    if not event:
+        warns.append("next_node.event 为空，节点事件待人工补充")
+    criteria = (n.get("criteria") or "").strip()
+    if not criteria:
+        warns.append("next_node.criteria 为空，届时判据待人工补充")
+    if _ABS_DATE_RE.search(event + " " + criteria):
+        warns.append("next_node 写了绝对日期（契约只允许相对窗口），该日期未经日历核实")
+    n["event"] = event[:100]
+    n["criteria"] = criteria[:200]
+    n["source"] = "llm"
+
+
 def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tuple:
     """研判输出程序化校验（rubric 一致性不再只靠 prompt 自觉）。
 
@@ -740,6 +804,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
                 warns.append(f"key_signals[{i}] severity 越界: {sev!r}（契约 1-5 整数）")
         _check_evidence(sigs, "key_signals")
         _normalize_verification(data, source_text, warns)
+        _normalize_next_node(data, warns)
         _check_star50_impact(data, warns)
     else:
         subs = data.get("sub_topics") or []

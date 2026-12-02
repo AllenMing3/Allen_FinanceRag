@@ -236,10 +236,11 @@ class AnalysisAgent(BaseAgent):
                 "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
                 "kb_search_info": result.get("kb_search_info", {}),
                 "analysis_path": result.get("analysis_path", ""),
-                # 自研评判机制：重大性 / 科创50 温度 / 融合明细
+                # 自研评判机制：重大性 / 科创50 温度 / 融合明细 / 下一个节点
                 "materiality": result.get("materiality"),
                 "star50_impact": result.get("star50_impact"),
                 "judgment_trace": result.get("judgment_trace"),
+                "next_node": result.get("next_node"),
             },
             context_updates={
                 "final_answer": markdown,
@@ -623,9 +624,10 @@ class AnalysisAgent(BaseAgent):
         """将深度新闻分析结构化数据渲染为 Markdown"""
         lines = []
         verdict = structured.get("verdict", "N/A")
-        confidence = structured.get("confidence", "N/A")
         v_icon = {"bullish": "📈", "bearish": "📉", "neutral": "➡️"}.get(verdict, "❓")
-        lines.append(f"## 综合研判: {v_icon} {verdict} (置信度: {confidence})\n")
+        # 置信度不写进报告（2026-12 用户拍板隐藏：重大新闻 KB 无佐证 → 结构性偏低，误导）
+        # 后端仍计算 confidence 并写入台账，只是不向用户展示
+        lines.append(f"## 综合研判: {v_icon} {verdict}\n")
 
         # 科创50 温度：只对通过重大性门槛的新闻给幅度，未达门槛明说不做预测
         star50 = structured.get("star50_impact") or {}
@@ -638,10 +640,7 @@ class AnalysisAgent(BaseAgent):
                     else f"{abs(lo):.2f}% ~ {abs(hi):.2f}%")
             lines.append("### 科创50 影响温度\n")
             lines.append(f"- **{star50.get('index_name', '科创50')}**: 预期{move} {band}"
-                         f"（{star50.get('horizon_days') or '?'} {unit}内，"
-                         f"置信度 {star50.get('confidence', 'N/A')}）")
-            if star50.get("exposed_names"):
-                lines.append(f"- 暴露成分股: {'、'.join(star50['exposed_names'][:6])}")
+                         f"（{star50.get('horizon_days') or '?'} {unit}内）")
             if star50.get("transmission"):
                 lines.append(f"- 传导: {star50['transmission']}")
             if star50.get("degraded"):
@@ -650,6 +649,18 @@ class AnalysisAgent(BaseAgent):
         elif structured.get("event_type"):
             lines.append("### 科创50 影响温度\n")
             lines.append("- 未达重大性门槛，不做指数幅度预测（只给方向与简析）\n")
+
+        # 下一个重要节点：判断完成后明确告知该盯什么、多久之后盯
+        node = structured.get("next_node") or {}
+        if node.get("in_days"):
+            n_unit = "自然日" if node.get("horizon_type") == "calendar" else "交易日"
+            lines.append("### 下一个重要节点\n")
+            lines.append(f"- **{node['in_days']} {n_unit}后**: {node.get('event') or '待补充'}")
+            if node.get("criteria"):
+                lines.append(f"- 届时看: {node['criteria']}")
+            if node.get("source") == "fallback":
+                lines.append("- （系统兜底节点：沿用验证窗口，未给出更值得盯的事件）")
+            lines.append("")
 
         # 多维影响
         impact = structured.get("impact", {})
@@ -699,10 +710,9 @@ class AnalysisAgent(BaseAgent):
         """将深度话题调研结构化数据渲染为 Markdown"""
         lines = []
         verdict = structured.get("verdict", "N/A")
-        confidence = structured.get("confidence", "N/A")
         trend = structured.get("sentiment_trend", "unknown")
         trend_icon = {"improving": "📈", "deteriorating": "📉", "stable": "➡️", "mixed": "↕️"}.get(trend, "❓")
-        lines.append(f"## 话题调研: {verdict} (置信度: {confidence}, 情绪趋势: {trend_icon} {trend})\n")
+        lines.append(f"## 话题调研: {verdict} (情绪趋势: {trend_icon} {trend})\n")
 
         # 子话题
         subs = structured.get("sub_topics", [])

@@ -7,7 +7,7 @@ import { renderHealthBanners, loadOverviewStats, refreshKBStatus } from './modul
 import { refreshKBManager, buildKB, clearKB, searchKBKeyword, deleteKBKeyword, renderDocList } from './modules/kb.js';
 import { loadDirBrowser, browseCustomDir, ingestCustomDir, ingestNews, initUploadZone } from './modules/ingest.js';
 import { runKBQuery, runKlineTool, switchQueryMode, dispatchQuery, runPipelineQuery } from './modules/query.js';
-import { analyzeNews, analyzeTopic, refreshLearningHistory, loadStar50Members } from './modules/analyze.js';
+import { analyzeNews, analyzeTopic, refreshLearningHistory } from './modules/analyze.js';
 import { loadChatSessions, sendFollowup } from './modules/chat.js';
 import { loadDataLayer } from './modules/data_layer.js';
 import { loadEvalPanel } from './modules/eval_panel.js';
@@ -35,7 +35,6 @@ window._runPipelineQuery = runPipelineQuery;
 window._analyzeNews = analyzeNews;
 window._analyzeTopic = analyzeTopic;
 window._refreshLearningHistory = refreshLearningHistory;
-window._loadStar50Members = loadStar50Members;
 window._loadChatSessions = loadChatSessions;
 window._sendFollowup = sendFollowup;
 window._loadDataLayer = loadDataLayer;
@@ -64,7 +63,7 @@ document.querySelectorAll('.nav-item').forEach(el => {
     const panel = document.getElementById('panel-' + el.dataset.panel);
     if (panel) panel.classList.add('active');
     // Auto-refresh on panel switch
-    if (el.dataset.panel === 'analyze') { refreshLearningHistory(); loadStar50Members(); }
+    if (el.dataset.panel === 'analyze') { refreshLearningHistory(); }
     if (el.dataset.panel === 'overview') loadOverviewStats();
     if (el.dataset.panel === 'datalayer') loadDataLayer();
     if (el.dataset.panel === 'eval') loadEvalPanel();

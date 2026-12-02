@@ -383,7 +383,7 @@
 
       <div class="card" data-collapsible>
         <h3><span class="card-icon">📰</span> 新闻解读 <span class="tag tag-info" style="font-size:10px">全文 → 重大性门槛 → 利好利空 + 科创50 温度</span></h3>
-        <p class="card-desc">粘贴新闻全文：抽取指标实体 → 映射科创50 成分股 → 重大性硬门槛。达标才给指数预期幅度（知识库佐证 50% + 自研规则/LLM 50%）；小新闻只给方向与简析，不建档</p>
+        <p class="card-desc">粘贴新闻全文：抽取指标实体 → 重大性硬门槛（不做个股映射，只看科创50 指数）。达标才给指数预期幅度（知识库佐证 50% + 自研规则/LLM 50%）与下一个重要节点；小新闻只给方向与简析，不建档</p>
         <textarea class="input" id="analyze-news-text" rows="5" placeholder="粘贴新闻全文..." style="width:100%;min-height:100px"></textarea>
         <div class="form-row" style="margin-top:10px">
           <input class="input" id="analyze-news-q" placeholder="补充说明（可选）" />
@@ -403,12 +403,6 @@
         </div>
         <div class="loading" id="analyze-topic-loading"><div class="spinner"></div><p>正在抓取新闻并综合研判...</p></div>
         <div id="analyze-topic-result"></div>
-      </div>
-
-      <div class="card" data-collapsible>
-        <div class="card-header"><h3 style="margin:0"><span class="card-icon">🌡</span> 科创50 映射清单 <span class="tag tag-info" style="font-size:10px">本地近似 · 等权</span></h3><button class="btn btn-secondary btn-xs" onclick="window._loadStar50Members()">刷新</button></div>
-        <p class="card-desc">利好利空只映射到科创50（000688.SH）。清单与权重为本地近似资产，非交易所官方最新；幅度为经验推算，非实测。</p>
-        <div id="star50MembersBox"></div>
       </div>
 
       <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">开卷检索新证据 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>

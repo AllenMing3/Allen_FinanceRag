@@ -94,6 +94,11 @@ function renderCard(e) {
     h += ` · 重大性 <strong>${e.materiality.score}/${e.materiality.threshold}</strong>`;
     if (e.materiality.event_label) h += `（${escHtml(e.materiality.event_label)}）`;
   }
+  if (e.next_node && e.next_node.in_days) {
+    const nu = e.next_node.horizon_type === 'calendar' ? '自然日' : '交易日';
+    h += ` · 下一节点 <strong>${e.next_node.in_days} ${nu}后</strong>`;
+    if (e.next_node.event) h += `（${escHtml(e.next_node.event)}）`;
+  }
   h += '</div>';
 
   // 验证口径：到期看什么才算兑现

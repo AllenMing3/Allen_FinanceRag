@@ -284,9 +284,10 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "price_ref": None,
         "review": None,
         "window_edited": False,
-        # 自研评判：指数温度（非实测，等权近似）+ 重大性得分
+        # 自研评判：指数温度（非实测，影响面分档）+ 重大性得分 + 下一个节点
         "star50_impact": structured.get("star50_impact"),
         "materiality": materiality or None,
+        "next_node": structured.get("next_node"),
     }
 
     with _lock:
