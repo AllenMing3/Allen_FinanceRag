@@ -129,20 +129,24 @@ POST /api/analyze/news (analysis_router.py)
       → AnalysisAgent._run_deep_news_chain → call_tool("analyze_news_deep")
         (services/analysis.analyze_news_text:
          1  抽取 metrics/entities
-         1b 自研评判前置 judgment.classify_event + score_materiality（不做个股映射）
+         1b 自研评判前置 judgment.classify_event + score_materiality（中英双语规则表，
+            数值型抽取指标也计硬数据；不做个股映射）
             → _build_star50_context（指数口径/传导分档/重大性得分/要不要给幅度）
          2  KB 自主检索 grounding（kb_sources + kb_search_info 供佐证打分）
          3  LLM 结构化分析（star50_context 注入 USER）→ verdict/key_signals/impact/
             risks/watch_next + verdict_reasoning/confidence_reasoning/原文 evidence
             + event_type + star50_impact{magnitude_pct,basis,transmission}
             + verification{horizon_days,horizon_type,criteria,target}
-            + next_node{in_days,horizon_type,event,criteria}（只给相对窗口）
+            + next_node{in_days,horizon_type,event,criteria} 或 null（只给相对窗口，无真实事件给 null）
          4  judgment.synthesize 融合：KB 佐证 50% + (规则质量 50% + LLM 置信 50%) 50%
             → 置信度标签；幅度 = 规则基线×强度×影响面分档 → KB 校准 → 与 LLM 预期各半融合
             → 覆盖 structured.star50_impact；未达门槛则删除该字段（不伪造幅度）
-         4b next_node 兜底：LLM 未给则回落验证窗口到期节点（source=fallback，规则路径也有）
-         5  软校验 _validate_assessment（_normalize_next_node：越界 clamp/绝对日期告警；
-            _check_star50_impact：非法幅度丢弃并告警）
+         4b next_node 兜底：LLM 未给则优先提升 watch_next 首条观察点，否则回落验证窗口到期节点
+            （source=fallback，规则路径也有）
+         5  软校验 _validate_assessment（_normalize_next_node：越界 clamp/绝对日期告警/
+            空转节点判无效——窗口到期类措辞或与验证窗口同窗同型且判据雷同；
+            _check_star50_impact：非法幅度丢弃并告警）；前后置重大性结论翻转
+            → judgment_trace.gate_mismatch 留痕 + validation_warnings 透出
       → ScoringAgent → evaluate_pipeline_quality ‖ check_hallucination → generate_score_report
   → 链失败 fallback: services/analysis.analyze_news_text + 独立 guard 校验
   → 后处理: 创建会话(conversation_manager) + 分析结论存入 KB
@@ -277,13 +281,16 @@ verdict_tools 无 LLM 依赖，不需注入）。
   QueryPlanner(LLM 拆解复杂查询)；TextChunker 按 doc_type 选策略
   (news 不切/长文按段落)；metadata.py 定义 DocMetadata schema + Chroma 白名单。
 - **llm/**：DashScopeLLM + LLMCaller(重试/缓存/JSON 平衡括号解析) + ModelRouter(4 档模型)。
+  主模型 qwen3.8-flash（2026-12 用户指定，LLM_MODEL 环境变量可覆盖；主链路走 cfg.llm.model，不经 ModelRouter）。
 - **services/**：analysis(新闻/话题分析 fallback 实现)、conversation(会话管理)、persistence(KB 持久化)、
   verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
-  **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单 / 重大性硬门槛
-  (MATERIALITY_THRESHOLD=40：板块级事件裸命中即过，其他白名单事件需量化数据或行业级措辞)
+  **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单（中英双语关键词，英文词带字母边界防误命中）
+  / 重大性硬门槛
+  (MATERIALITY_THRESHOLD=40：板块级事件裸命中即过，其他白名单事件需量化数据或行业级措辞；
+  量化识别中英双语，抽取到的数值型指标也计硬数据，非数值 value 不计分)
   / 影响面传导分档 transmission_factor(板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5)
   / KB 佐证分 / 规则质量分 / 50-50 置信度与幅度融合
-  (MAGNITUDE_CAP=20%，非法幅度丢弃不截断)；零 LLM、零网络。
+  (MAGNITUDE_CAP=20%，非法幅度丢弃不截断)；前后置重大性结论翻转留痕 gate_mismatch；零 LLM、零网络。
   **不做个股映射**：清单资产只用于指数元信息与词典注入，不参与计分与传导。
 - **eval/**（离线质量尺子，不进运行时路径）：L1 检索 IR 评估(runner.py，分通道+基线回归锁) +
   L2 输出规则指标(output_runner.py，多模板 golden+区分度+关键用例锁) + L3 RAGAS judge(ragas_judge.py，辅助观测) +

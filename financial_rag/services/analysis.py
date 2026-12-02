@@ -70,8 +70,7 @@ def analyze_news_text(
     #     门槛决定要不要向 LLM 要幅度（小新闻不追求准确率，不做温度）
     from financial_rag.services import judgment
     pre_event, _ = judgment.classify_event(text)
-    pre_materiality = judgment.score_materiality(
-        text, metrics_clean, entities_clean, pre_event)
+    pre_materiality = judgment.score_materiality(text, metrics_clean, pre_event)
     star50_context = _build_star50_context(pre_materiality)
     logger.info(f"[analyze_news] 重大性前置: {pre_materiality['score']}分 "
                 f"material={pre_materiality['is_material']} 事件={pre_event} "
@@ -118,6 +117,14 @@ def analyze_news_text(
         text, structured, assessment, confidence,
         metrics=metrics_clean, entities=entities_clean,
         kb_sources=kb_sources, kb_search_info=kb_search_info)
+    # 前后置门槛口径翻转（前置规则分类 vs 后置采纳 LLM 事件）→ 透出告警，不静默
+    mismatch = judged["judgment_trace"].get("gate_mismatch")
+    if mismatch:
+        assessment_stats["validation_warnings"].append(
+            f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
+            f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
+            f"后置采纳 LLM 事件「{mismatch['final_event']}」{mismatch['final_score']}分"
+            f"(material={mismatch['final_material']})；幅度与建档以后置为准")
     structured["event_type"] = judged["materiality"]["event_type"]
     if judged["star50_impact"]:
         # 融合后的温度覆盖 LLM 原始估计（原始值留在 judgment_trace.magnitude.llm_range）
@@ -126,9 +133,10 @@ def analyze_news_text(
         structured.pop("star50_impact", None)
     confidence = judged["confidence_fused"] or confidence
 
-    # 4b. 下一个重要节点：LLM 未给则回落验证窗口（规则路径也保证有节点）
+    # 4b. 下一个重要节点：LLM 未给则回落（优先从 watch_next 提升观察点，否则用验证窗口）
     if not isinstance(structured.get("next_node"), dict) or not structured.get("next_node"):
-        structured["next_node"] = _fallback_next_node(structured.get("verification"))
+        structured["next_node"] = _fallback_next_node(
+            structured.get("verification"), structured.get("watch_next"))
 
     logger.info(f"[analyze_news] 完成: assessment={assessment}, confidence={confidence}, analysis_len={len(analysis_text)}")
     return {
@@ -622,7 +630,8 @@ def _build_star50_context(materiality: dict) -> str:
         + ("已达重大门槛，请给出 star50_impact 幅度区间"
            if materiality["is_material"] else
            "未达重大门槛，star50_impact 请输出 null，只做方向与简析"),
-        "无论是否重大，都要给 next_node（下一个重要节点，只给相对窗口，禁止绝对日期）",
+        "无论是否重大，有真实可期的事件才给 next_node（只给相对窗口，禁止绝对日期）；"
+        "没有则输出 null，禁止把验证窗口包装成节点事件",
     ]
     return "\n".join(lines)
 
@@ -703,12 +712,15 @@ def _normalize_verification(data: dict, source_text: str, warns: list) -> None:
 
 # 绝对日期（年月日 / ISO）：next_node 契约只允许相对窗口，系统不查日历
 _ABS_DATE_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{2}-\d{2}")
+# 空转节点识别：把验证窗口本身包装成「事件」不是节点，是计时器（2026-12 修复）
+_SPIN_NODE_RE = re.compile(r"窗口到期|验证窗口|窗口结束|window expir|verification window", re.IGNORECASE)
 
 
-def _fallback_next_node(verification: dict) -> dict:
-    """LLM 未给节点时的诚实兜底：用验证窗口本身，不编造事件与日期。
+def _fallback_next_node(verification: dict, watch_next: list = None) -> dict:
+    """LLM 未给节点时的诚实兜底，不编造事件与日期。
 
-    source=fallback 供前端提示“系统兜底节点”，不假装是模型判断。
+    优先从 watch_next 提升第一条观察点为节点事件（窗口沿用验证窗口，时间非模型判断）；
+    无观察点则用验证窗口本身。source=fallback 供前端提示“系统兜底节点”。
     """
     v = verification or {}
     days = v.get("horizon_days")
@@ -717,10 +729,12 @@ def _fallback_next_node(verification: dict) -> dict:
     htype = v.get("horizon_type")
     if htype not in _HORIZON_TYPE_ENUM:
         htype = "trading"
+    wn = [w.strip() for w in (watch_next or [])
+          if isinstance(w, str) and w.strip() and not _SPIN_NODE_RE.search(w)]
     return {
         "in_days": days,
         "horizon_type": htype,
-        "event": "验证窗口到期",
+        "event": wn[0][:100] if wn else "验证窗口到期",
         "criteria": (v.get("criteria") or "").strip()[:200],
         "source": "fallback",
     }
@@ -733,8 +747,9 @@ def _normalize_next_node(data: dict, warns: list) -> None:
     """
     n = data.get("next_node")
     if not isinstance(n, dict) or not n:
-        data["next_node"] = _fallback_next_node(data.get("verification"))
-        warns.append("next_node 缺失，已回落为验证窗口到期节点")
+        data["next_node"] = _fallback_next_node(
+            data.get("verification"), data.get("watch_next"))
+        warns.append("next_node 缺失，已回落系统兜底节点")
         return
 
     days = n.get("in_days")
@@ -763,6 +778,16 @@ def _normalize_next_node(data: dict, warns: list) -> None:
         warns.append("next_node.criteria 为空，届时判据待人工补充")
     if _ABS_DATE_RE.search(event + " " + criteria):
         warns.append("next_node 写了绝对日期（契约只允许相对窗口），该日期未经日历核实")
+    # 内容校验（2026-12 修复）：格式合法不等于内容有效。
+    # 空转词（窗口到期类）或与验证窗口同窗同型且判据雷同 → 判无效，回落系统兜底。
+    v = data.get("verification") or {}
+    spin = bool(_SPIN_NODE_RE.search(event))
+    same_window = (days == v.get("horizon_days") and htype == v.get("horizon_type")
+                   and (spin or criteria == (v.get("criteria") or "").strip()))
+    if spin or same_window:
+        warns.append("next_node 只是验证窗口的包装（空转节点），已回落系统兜底")
+        data["next_node"] = _fallback_next_node(v, data.get("watch_next"))
+        return
     n["event"] = event[:100]
     n["criteria"] = criteria[:200]
     n["source"] = "llm"
@@ -1053,7 +1078,7 @@ def _heuristic_assessment(text: str, doc_type: str, metrics: dict, entities: dic
         "key_signals": signal_list,
         "analysis": "\n".join(lines) + f"\n\n基础研判: {'利好' if assessment == 'bullish' else '利空' if assessment == 'bearish' else '中性'}\n(注: 无 LLM 时仅提供规则分析，配置 API Key 可获得多维深度分析)",
         "risks": ["无 LLM 时分析深度有限"],
-        "watch_next": ["配置 DASHSCOPE_API_KEY 获取深度分析"],
+        # 规则路径无真实观察点，不填套话（避免被提升为 next_node 节点事件）
         "verification": _default_verification(),
     }
     return assessment, structured

@@ -89,7 +89,7 @@ FINANCIAL_METRICS_EXTRACTION_SYSTEM = """你是一位专业的 AI/科技行业�
 
 <chain_of_thought>
 按以下步骤执行：
-Step 1: 识别文档所属期间（如"2024年度"、"2025Q1"），这是所有指标的 period 字段
+Step 1: 识别文档所属期间（如"2024年度"、"2025Q1"），这是所有指标的 period 字段；原文未提及任何期间则 period 留空字符串，绝不推测
 Step 2: 逐个扫描四大类指标（财务 → 算力 → 模型 → 商业），遇到则提取
 Step 3: 对每个指标提取四要素：数值(value)、单位(unit)、同比增长率(yoy_growth)、所属期间(period)
 Step 4: 交叉检查 — 确认提取的数值与原文一致，没有误读"亿"为"万"、"%"为"个百分点"等
@@ -101,6 +101,8 @@ Step 4: 交叉检查 — 确认提取的数值与原文一致，没有误读"亿
 3. 文本说"营收约50亿" → value 填 50，unit 填"亿元（约）"，保留模糊修饰词
 4. 同时出现同比和环比 → yoy_growth 填同比，环比数据不放入 yoy_growth
 5. 数字保留原始精度：文本说"50.3亿"就填 50.3，不要四舍五入为 50
+6. value 必须是纯数字：原文只给了型号/名称/描述（如"NVIDIA SM100 GPUs"、"not specified"）→ 不提取该指标，禁止把原文片段当数值
+7. period 只填原文明确出现的期间；原文没有任何期间信息 → 留空字符串，禁止编造"2024年度"这类期间
 </anti_hallucination>
 
 <edge_cases>
@@ -157,10 +159,10 @@ FINANCIAL_METRICS_EXTRACTION_PROMPT = """请从以下文本中提取所有可识
 <output_format>
 对于每个指标，格式为：
 {{
-  "value": 数值(数字或字符串如"70B"),
+  "value": 纯数字(如50.3；"70B"填70并把B放进unit；禁止填原文片段/型号/描述),
   "unit": "单位(如亿元、%、万次、token、卡)",
   "yoy_growth": "同比增长率(字符串，如+15.66%；无同比则填'无'；文本未提及则留空)",
-  "period": "所属期间"
+  "period": "所属期间(原文未提及则留空字符串，禁止编造)"
 }}
 </output_format>
 
@@ -726,9 +728,9 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
   "next_node": {
     "in_days": 1到60的整数,
     "horizon_type": "trading 或 calendar",
-    "event": "1句：届时会发生什么具体事件（财报披露/政策细则落地/解禁/验证窗口到期等）",
+    "event": "1句：届时会发生什么具体事件（财报披露/政策细则落地/解禁/产品发布等真实事件）",
     "criteria": "1句：到那个节点看什么才算数（具体指标/阈值/价格反应）"
-  },
+  } 或 null（没有真实可期的事件时）,
   "event_type": "policy_regulation/sanction_restrict/earnings/order_contract/capacity_production/tech_breakthrough/product_launch/ma_restructure/accident_litigation/shareholding/price_change/other 十二选一",
   "star50_impact": {
     "magnitude_pct": [下限, 上限],
@@ -746,7 +748,9 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
 - next_node 只给相对窗口（in_days + horizon_type），禁止输出任何绝对日期（年月日/具体日历日）；
   系统不查交易日历与公告日历，编造日期视为幻觉
 - next_node.event 必须是具体事件，禁止写"持续关注""观察后续进展"；criteria 必须可核对
-- 若没有比验证窗口更值得盯的事件，next_node 就填验证窗口本身（in_days=horizon_days，event="验证窗口到期"）
+- 若没有真实可期的事件（只有验证窗口本身），next_node 输出 null，系统会诚实兜底；
+  禁止把验证窗口包装成节点事件（如"XX窗口到期"），也禁止编造不存在的事件窗口
+- 可从 watch_next 中选最有价值的一条升格为 next_node（给相对窗口与可核对判据）
 - event_type 选最贴切的一类，无法归类填 other
 - star50_impact 是本条新闻对科创50指数（000688.SH）的预期影响幅度，单位 %，区间形式 [下限, 上限]
 - 只有当下方「科创50 重大性判定」告知本条已达重大门槛时才给幅度；未达门槛时 star50_impact 输出 null，禁止硬凑数字

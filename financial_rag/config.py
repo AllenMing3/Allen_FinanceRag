@@ -19,8 +19,8 @@ class LLMConfig:
     api_key: str = field(default_factory=lambda: os.getenv("DASHSCOPE_API_KEY", ""))
     provider: str = "dashscope"                                   # dashscope | openai（兼容）
 
-    # 模型选择
-    model: str = "qwen-plus"                                      # qwen-turbo / qwen-plus / qwen-max
+    # 模型选择（2026-12 用户指定 qwen3.8-flash；可用 LLM_MODEL 环境变量覆盖）
+    model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "qwen3.8-flash"))
     embedding_model: str = "text-embedding-v3"                    # 1024 维
     rerank_model: str = "qwen3-rerank"                             # 重排序模型
 

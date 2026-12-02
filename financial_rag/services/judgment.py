@@ -46,48 +46,93 @@ W_RULE_IN_SELF = 0.5
 
 # 事件类型 → (中文名, 识别关键词, 指数幅度经验基线绝对值区间 %)
 # 基线是自研评判资产（经验值，非实测），符号由 LLM verdict 决定
+# 关键词中英双语（2026-12 修复：AI 板块一手信息大量是英文，纯中文表对英文重大新闻系统性失明）
 EVENT_TYPES = {
     "policy_regulation": ("政策/监管", ["政策", "新政", "监管", "工信部", "发改委", "国务院",
-                                      "补贴", "试点", "规划", "立法", "新规", "指导意见"], (0.8, 2.5)),
+                                      "补贴", "试点", "规划", "立法", "新规", "指导意见",
+                                      "policy", "regulation", "regulatory", "subsidy", "subsidies",
+                                      "ministry", "MIIT", "NDRC", "State Council", "legislation"], (0.8, 2.5)),
     "sanction_restrict": ("制裁/管制", ["制裁", "管制", "禁售", "禁令", "实体清单", "出口限制",
-                                       "断供", "封锁", "加征关税"], (0.6, 2.5)),
+                                       "断供", "封锁", "加征关税",
+                                       "sanction", "entity list", "export ban", "export control",
+                                       "export restriction", "embargo", "blacklist", "tariff"], (0.6, 2.5)),
     "earnings": ("财报/业绩", ["财报", "业绩", "营收", "净利润", "毛利", "季报", "年报",
-                              "业绩预告", "超预期", "低于预期", "扭亏", "亏损"], (0.3, 1.2)),
+                              "业绩预告", "超预期", "低于预期", "扭亏", "亏损",
+                              "earnings", "revenue", "net income", "net profit", "gross margin",
+                              "quarterly results", "annual results", "beat estimates",
+                              "miss estimates", "profit warning", "losses"], (0.3, 1.2)),
     "order_contract": ("订单/中标", ["订单", "中标", "签约", "合同", "采购", "供货",
-                                    "框架协议", "协议", "大客户", "定点"], (0.2, 0.9)),
+                                    "框架协议", "协议", "大客户", "定点",
+                                    "order", "contract", "procurement", "supply agreement",
+                                    "framework agreement", "purchase agreement"], (0.2, 0.9)),
     "capacity_production": ("产能/量产", ["产能", "量产", "投产", "扩产", "产线", "良率",
-                                        "出货", "交付", "满产", "爬坡"], (0.2, 0.9)),
+                                        "出货", "交付", "满产", "爬坡",
+                                        "capacity", "mass production", "yield", "wafer",
+                                        "shipment", "production line", "ramp"], (0.2, 0.9)),
     "tech_breakthrough": ("技术突破", ["突破", "研发成功", "流片", "首发", "全球首个", "国内首个",
-                                      "专利", "制程", "性能提升", "迭代"], (0.3, 1.5)),
+                                      "专利", "制程", "性能提升", "迭代",
+                                      "breakthrough", "tape-out", "tape out", "world first",
+                                      "patent", "process node", "performance gain"], (0.3, 1.5)),
     "product_launch": ("产品/发布会", ["发布", "发布会", "新品", "上市", "推出", "上线",
-                                      "开源", "商用"], (0.2, 1.0)),
+                                      "开源", "商用",
+                                      "launch", "release", "unveil", "debut",
+                                      "open-source", "open source"], (0.2, 1.0)),
     "ma_restructure": ("并购/重组", ["并购", "收购", "重组", "合并", "增资", "入股",
-                                    "借壳", "分拆", "股权转让"], (0.3, 1.5)),
+                                    "借壳", "分拆", "股权转让",
+                                    "acquisition", "acquire", "merger", "restructuring",
+                                    "spin-off", "buyout"], (0.3, 1.5)),
     "accident_litigation": ("事故/诉讼", ["事故", "诉讼", "起诉", "处罚", "罚款", "违规",
-                                        "立案", "召回", "爆炸", "停产", "调查"], (0.4, 1.8)),
+                                        "立案", "召回", "爆炸", "停产", "调查",
+                                        "lawsuit", "litigation", "fine", "penalty", "recall",
+                                        "explosion", "investigation", "probe"], (0.4, 1.8)),
     "shareholding": ("减持/解禁", ["减持", "解禁", "增持", "回购", "质押", "平仓",
-                                  "股东", "套现"], (0.2, 1.0)),
+                                  "股东", "套现",
+                                  "buyback", "share repurchase", "insider selling",
+                                  "lock-up expiry", "pledge", "shareholder"], (0.2, 1.0)),
     "price_change": ("价格/价格战", ["降价", "涨价", "价格战", "调价", "提价", "杀价",
-                                    "毛利率下滑"], (0.3, 1.2)),
+                                    "毛利率下滑",
+                                    "price cut", "price hike", "price war", "pricing pressure"], (0.3, 1.2)),
     "other": ("其他", [], (0.1, 0.5)),
 }
 
 # 板块级事件：影响整个板块而非单一公司，重大性额外加分、传导按满档计
 _SECTOR_LEVEL = {"policy_regulation", "sanction_restrict", "price_change"}
 
-# 行业级措辞：替代旧的「清单行业关键词命中」，不依赖成分股资产
+# 行业级措辞：替代旧的「清单行业关键词命中」，不依赖成分股资产（中英双语）
 _SECTOR_WORDING_RE = re.compile(
-    r"行业|产业链|全行业|国产|自主可控|板块|供应链|国产化")
+    r"行业|产业链|全行业|国产|自主可控|板块|供应链|国产化"
+    r"|(?<![A-Za-z])(?:industry|sector|supply[\s-]chain|domestic|self-sufficiency|chipmakers)(?![A-Za-z])",
+    re.IGNORECASE)
+
+
+def _kw_pattern(words: list) -> re.Pattern:
+    """关键词 → 正则：英文词加字母边界防子串误命中（order 不误中 border），忽略大小写。"""
+    parts = []
+    for w in words:
+        esc = re.escape(w)
+        if re.search(r"[A-Za-z]", w):
+            parts.append(r"(?<![A-Za-z])" + esc + r"(?![A-Za-z])")
+        else:
+            parts.append(esc)
+    return re.compile("|".join(parts), re.IGNORECASE)
+
 
 _EVENT_PATTERNS = {
-    k: re.compile("|".join(re.escape(w) for w in v[1]))
+    k: _kw_pattern(v[1])
     for k, v in EVENT_TYPES.items() if v[1]
 }
 
-# 量化数据识别（金额 / 比例 / 倍数与产能）
-_AMOUNT_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:亿元|亿|万元|万|亿美元|百万|千万)")
-_RATIO_RE = re.compile(r"\d+(?:\.\d+)?\s*%|百分之\d+")
-_MULTIPLE_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:倍|纳米|nm|GW|MW|万片|万台|万套|颗|PFLOPS|TOPS)")
+# 量化数据识别（金额 / 比例 / 倍数与产能，中英双语：$35.1 billion / 5 billion yuan / 30,000 wafers 等）
+_AMOUNT_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:亿元|亿|万元|万|亿美元|百万|千万)"
+    r"|[$¥￥]\s*\d+(?:\.\d+)?(?:\s*(?:billion|million|trillion|bn|mn|[BMT]))?"
+    r"|\d+(?:\.\d+)?\s*(?:billion|million|trillion|bn|mn|yuan|RMB)",
+    re.IGNORECASE)
+_RATIO_RE = re.compile(r"\d+(?:\.\d+)?\s*%|百分之\d+|\d+(?:\.\d+)?\s*percent", re.IGNORECASE)
+_MULTIPLE_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:倍|纳米|nm|GW|MW|万片|万台|万套|颗|PFLOPS|TOPS"
+    r"|wafers?|TFLOPS|GHz|MHz|fold|times|x)",
+    re.IGNORECASE)
 _FIRST_HAND_RE = re.compile(r"营收|净利|毛利|出货|产能|订单|研发|财报|同比|环比")
 _NUM_RE = re.compile(r"\d")
 
@@ -166,13 +211,16 @@ def classify_event(text: str) -> tuple:
     return best, matched
 
 
-def score_materiality(text: str, metrics: dict = None, entities: dict = None,
+def score_materiality(text: str, metrics: dict = None,
                       event_type: str = "other") -> dict:
     """重大性硬门槛（自研规则，不交给 LLM 主观判断，也不依赖成分股清单）。
 
     计分：白名单事件 +30；板块级事件 +15；行业级措辞 +10；
-          量化数据最高 +30；短文 -20（仅非板块级且无量化时）。
+          量化数据最高 +30（正文正则 + 抽取到的数值型指标）；
+          短文 -20（仅非板块级且无量化时）。
     门槛 40：板块级事件裸命中即过，其他白名单事件需至少一个硬信号。
+    2026-12 修复：metrics 此前是死参数（收了不用），现在数值型指标真参与计分；
+    非数值 value（原文片段/型号）不计分；entities 死参数已删。
     """
     text = text or ""
     reasons, score = [], 0
@@ -203,6 +251,24 @@ def score_materiality(text: str, metrics: dict = None, entities: dict = None,
     if _MULTIPLE_RE.search(text):
         quant += 10
         reasons.append("含倍数/产能/制程等硬指标 +10")
+    # 抽取到的数值型指标也算硬数据（只认纯数字 value，非数值片段不计分）
+    numeric_metrics = 0
+    for v in (metrics or {}).values():
+        val = v.get("value") if isinstance(v, dict) else v
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, (int, float)):
+            numeric_metrics += 1
+        elif isinstance(val, str):
+            try:
+                float(val)
+                numeric_metrics += 1
+            except ValueError:
+                pass
+    if numeric_metrics and quant < 30:
+        bonus = min(10, 30 - quant)
+        quant += bonus
+        reasons.append(f"抽取到 {numeric_metrics} 项数值型指标 +{bonus}")
     quant = min(30, quant)
     score += quant
     if not quant:
@@ -460,12 +526,30 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     star50_impact 为 None 表示未达重大门槛（诚实：不给幅度）。
     """
     structured = structured or {}
-    event_type, matched = classify_event(text)
+    rule_event, matched = classify_event(text)
+    event_type = rule_event
     # LLM 给的 event_type 优先（它读得懂语义），但必须在白名单内
     llm_event = (structured.get("event_type") or "").strip()
     if llm_event in EVENT_TYPES:
         event_type = llm_event
-    materiality = score_materiality(text, metrics, entities, event_type)
+    materiality = score_materiality(text, metrics, event_type)
+
+    # 前后置口径一致性（2026-12 修复）：前置门槛（注入 prompt 的那份）用规则分类，
+    # 后置采纳 LLM 事件类型；两者重大性结论翻转时留痕告警，不再静默不一致。
+    gate_mismatch = None
+    if event_type != rule_event:
+        rule_only = score_materiality(text, metrics, rule_event)
+        if rule_only["is_material"] != materiality["is_material"]:
+            gate_mismatch = {
+                "rule_event": rule_event, "rule_score": rule_only["score"],
+                "rule_material": rule_only["is_material"],
+                "final_event": event_type, "final_score": materiality["score"],
+                "final_material": materiality["is_material"],
+            }
+            logger.warning(
+                f"[Judgment] 重大性前后置口径不一致: 规则「{rule_event}」"
+                f"{rule_only['score']}分(material={rule_only['is_material']}) → "
+                f"LLM「{event_type}」{materiality['score']}分(material={materiality['is_material']})")
 
     kb_support = score_kb_support(kb_sources, kb_search_info)
     rule_quality = score_rule_quality(text, metrics, structured)
@@ -493,7 +577,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "llm": {"confidence_input": confidence, "score": llm_conf,
                 "weight": W_SELF * (1 - W_RULE_IN_SELF)},
         "event": {"type": event_type, "label": EVENT_TYPES.get(event_type, ("其他",))[0],
-                  "matched_keywords": matched, "source": "llm" if llm_event in EVENT_TYPES else "rule"},
+                  "matched_keywords": matched, "source": "llm" if llm_event in EVENT_TYPES else "rule",
+                  "rule_type": rule_event},
+        "gate_mismatch": gate_mismatch,
         "contradiction": contradiction,
         "confidence_score": conf_score,
         "confidence_fused": confidence_label(conf_score),
