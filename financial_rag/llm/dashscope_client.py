@@ -15,6 +15,8 @@ from typing import List, Dict, Optional, Union
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
+
 # 可观测性埋点（默认关闭时 observe_span 透传，零副作用）
 from financial_rag.observability import observe_span, set_attrs
 from financial_rag.observability.tracing import (
@@ -27,6 +29,13 @@ from financial_rag.observability.tracing import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Chat 统一走 OpenAI 兼容端点：qwen3.8-flash 等新多模态模型不在原生文本
+# Generation 端点提供服务（400 InvalidParameter "url error"），兼容端点
+# 新旧模型全支持（qwen-plus-latest 已实测 200）。Embedding/Rerank/图片理解
+# 仍走原生 SDK 端点，不受影响。
+_COMPAT_CHAT_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+_CHAT_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 
 # 可选依赖 — 首次调用时自动安装提示
 try:
@@ -97,6 +106,46 @@ class DashScopeLLM:
                 "请安装 dashscope: pip install dashscope"
             )
 
+    # ---------- OpenAI 兼容端点传输 ----------
+
+    def _chat_payload(self, msgs: List[Dict], **kwargs) -> Dict:
+        """构造兼容端点请求体。enable_thinking 默认关闭：qwen3.8-flash 等
+        思考模型默认开推理，reasoning 会吃掉 max_tokens 导致 JSON 截断/空输出；
+        需要深思考时调用方可显式传 enable_thinking=True。"""
+        return {
+            "model": self.model,
+            "messages": msgs,
+            "temperature": kwargs.get("temperature", self.temperature),
+            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "top_p": kwargs.get("top_p", self.top_p),
+            "enable_thinking": kwargs.get("enable_thinking", False),
+        }
+
+    def _post_chat(self, payload: Dict) -> Dict:
+        """非流式调用兼容端点，返回响应 JSON。
+
+        非 200 / 网络异常统一抛 RuntimeError（保持原错误文案格式，
+        LLMCaller 的重试契约只捕获 RuntimeError）。
+        """
+        try:
+            r = httpx.post(
+                _COMPAT_CHAT_URL,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json=payload,
+                timeout=_CHAT_TIMEOUT,
+            )
+        except httpx.HTTPError as e:
+            raise RuntimeError(f"DashScope LLM error: {e}") from e
+        if r.status_code != 200:
+            try:
+                msg = (r.json().get("error") or {}).get("message") or r.text[:200]
+            except ValueError:
+                msg = r.text[:200]
+            raise RuntimeError(
+                f"DashScope LLM error: code={r.status_code}, message={msg}"
+            )
+        return r.json()
+
     # ---------- 单轮 ----------
 
     def chat(
@@ -114,28 +163,15 @@ class DashScopeLLM:
         else:
             msgs = list(messages)
 
-        resp = dashscope.Generation.call(
-            api_key=self.api_key,
+        data = self._post_chat(self._chat_payload(msgs, **kwargs))
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        return LLMResponse(
+            content=msg.get("content") or "",
             model=self.model,
-            messages=msgs,
-            temperature=kwargs.get("temperature", self.temperature),
-            max_tokens=kwargs.get("max_tokens", self.max_tokens),
-            top_p=kwargs.get("top_p", self.top_p),
-            result_format="message",
+            usage=data.get("usage") or {},
+            finish_reason=choice.get("finish_reason") or "",
         )
-
-        if resp.status_code == 200:
-            return LLMResponse(
-                content=resp.output.choices[0].message.content,
-                model=self.model,
-                usage=dict(resp.usage) if resp.usage else {},
-                finish_reason=resp.output.choices[0].finish_reason or "",
-            )
-        else:
-            raise RuntimeError(
-                f"DashScope LLM error: code={resp.status_code}, "
-                f"message={resp.message}"
-            )
 
     # ---------- Function Calling ----------
 
@@ -159,45 +195,21 @@ class DashScopeLLM:
         Returns:
             LLMResponse，其中 tool_calls 包含 LLM 选择的工具调用
         """
-        resp = dashscope.Generation.call(
-            api_key=self.api_key,
+        payload = self._chat_payload(messages, **kwargs)
+        payload["tools"] = tools
+        payload["tool_choice"] = tool_choice
+        data = self._post_chat(payload)
+        choice = (data.get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        # 兼容端点返回的 tool_calls 已是标准 OpenAI JSON dict 格式
+        tool_calls = [dict(tc) for tc in (msg.get("tool_calls") or [])]
+        return LLMResponse(
+            content=msg.get("content") or "",
             model=self.model,
-            messages=messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            temperature=kwargs.get("temperature", self.temperature),
-            max_tokens=kwargs.get("max_tokens", self.max_tokens),
-            top_p=kwargs.get("top_p", self.top_p),
-            result_format="message",
+            usage=data.get("usage") or {},
+            finish_reason=choice.get("finish_reason") or "",
+            tool_calls=tool_calls,
         )
-
-        if resp.status_code == 200:
-            choice = resp.output.choices[0]
-            msg = choice.message
-            # 提取 tool_calls（可能为 None）
-            tool_calls_raw = getattr(msg, "tool_calls", None) or []
-            # 标准化格式
-            tool_calls = []
-            for tc in tool_calls_raw:
-                if hasattr(tc, '__dict__'):
-                    tc = tc.__dict__
-                tc = dict(tc)
-                if "function" in tc and hasattr(tc["function"], '__dict__'):
-                    tc["function"] = tc["function"].__dict__
-                tool_calls.append(tc)
-
-            return LLMResponse(
-                content=msg.content or "",
-                model=self.model,
-                usage=dict(resp.usage) if resp.usage else {},
-                finish_reason=choice.finish_reason or "",
-                tool_calls=tool_calls,
-            )
-        else:
-            raise RuntimeError(
-                f"DashScope LLM error: code={resp.status_code}, "
-                f"message={resp.message}"
-            )
 
     # ---------- 多模态 (图片理解) ----------
 
@@ -275,25 +287,33 @@ class DashScopeLLM:
         else:
             msgs = list(messages)
 
-        resp = dashscope.Generation.call(
-            api_key=self.api_key,
-            model=self.model,
-            messages=msgs,
-            temperature=kwargs.get("temperature", self.temperature),
-            max_tokens=kwargs.get("max_tokens", self.max_tokens),
-            top_p=kwargs.get("top_p", self.top_p),
-            result_format="message",
-            stream=True,
-            incremental_output=True,
-        )
-
-        for chunk in resp:
-            if chunk.status_code == 200:
-                delta = chunk.output.choices[0].message.content
-                finish = chunk.output.choices[0].finish_reason
-                yield delta, finish
-            else:
-                raise RuntimeError(f"DashScope stream error: {chunk.message}")
+        payload = self._chat_payload(msgs, **kwargs)
+        payload["stream"] = True
+        try:
+            with httpx.stream(
+                "POST", _COMPAT_CHAT_URL,
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json=payload,
+                timeout=_CHAT_TIMEOUT,
+            ) as r:
+                if r.status_code != 200:
+                    r.read()
+                    raise RuntimeError(f"DashScope stream error: {r.text[:200]}")
+                for line in r.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    chunk = json.loads(data_str)
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue  # 尾部 usage-only chunk
+                    delta = (choices[0].get("delta") or {}).get("content") or ""
+                    finish = choices[0].get("finish_reason") or ""
+                    yield delta, finish
+        except httpx.HTTPError as e:
+            raise RuntimeError(f"DashScope stream error: {e}") from e
 
 
 # ===================== Embedding 客户端 =====================

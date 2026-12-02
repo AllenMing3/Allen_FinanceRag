@@ -221,44 +221,31 @@ class TestEndToEndStats:
 
 
 # ======================================================================
-# ④ 回归锁定：SDK usage 是 __slots__ 对象，__dict__ 永远为空
+# ④ 回归锁定：传输层 usage/finish_reason 完整透传
 # ======================================================================
 
 class TestUsageConversionRegression:
-    """病根：dashscope 2.x 的 GenerationUsage 用 __slots__ 存数据，
-    resp.usage.__dict__ 拿到空 dict → token 统计永远为 0。
-    修复：dict(resp.usage)。本锁防止改回 __dict__ 写法。
-    """
+    """旧病根：dashscope SDK 的 GenerationUsage 用 __slots__，__dict__ 永远为空
+    → token 统计永远为 0。传输层已切换到 OpenAI 兼容端点（httpx），
+    usage 是 JSON  plain dict，__slots__ 问题不复存在。
+    本锁改为锁定新契约：chat 必须完整透传 usage/finish_reason/content，
+    防止 token 统计再次被丢。"""
     pytestmark = pytest.mark.unit
 
-    def test_slots_usage_survives_chat(self, monkeypatch):
-        import dashscope
+    def test_usage_passthrough_chat(self, monkeypatch):
+        import httpx
         from financial_rag.llm.dashscope_client import DashScopeLLM
 
-        class SlotsUsage:
-            # 模拟真实 GenerationUsage：无 __dict__，仅支持 dict() 协议
-            __slots__ = ("_data",)
-
-            def __init__(self, data):
-                self._data = data
-
-            def keys(self):
-                return self._data.keys()
-
-            def __getitem__(self, key):
-                return self._data[key]
-
-        fake_resp = SimpleNamespace(
-            status_code=200,
-            usage=SlotsUsage({"input_tokens": 9, "output_tokens": 5, "total_tokens": 14}),
-            output=SimpleNamespace(choices=[SimpleNamespace(
-                message=SimpleNamespace(content="ok"), finish_reason="stop")]),
-        )
-        monkeypatch.setattr(dashscope.Generation, "call",
-                            staticmethod(lambda **kw: fake_resp))
+        payload = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 5, "total_tokens": 14},
+        }
+        fake_resp = SimpleNamespace(status_code=200, json=lambda: payload)
+        monkeypatch.setattr(httpx, "post", lambda *a, **kw: fake_resp)
         llm = DashScopeLLM(api_key="test-key")
         resp = llm.chat("hi")
-        assert resp.usage["input_tokens"] == 9
-        assert resp.usage["output_tokens"] == 5
+        assert resp.usage["prompt_tokens"] == 9
+        assert resp.usage["completion_tokens"] == 5
         assert resp.usage["total_tokens"] == 14
         assert resp.finish_reason == "stop"
+        assert resp.content == "ok"

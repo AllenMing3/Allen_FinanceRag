@@ -282,6 +282,10 @@ verdict_tools 无 LLM 依赖，不需注入）。
   (news 不切/长文按段落)；metadata.py 定义 DocMetadata schema + Chroma 白名单。
 - **llm/**：DashScopeLLM + LLMCaller(重试/缓存/JSON 平衡括号解析) + ModelRouter(4 档模型)。
   主模型 qwen3.8-flash（2026-12 用户指定，LLM_MODEL 环境变量可覆盖；主链路走 cfg.llm.model，不经 ModelRouter）。
+  Chat 传输（chat/chat_with_tools/chat_stream）走 OpenAI 兼容端点（httpx，enable_thinking 默认关，
+  防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）：qwen3.8-flash 等新多模态模型不在原生文本
+  Generation 端点提供服务（400 "url error"），兼容端点新旧模型全支持。
+  Embedding/Rerank/图片理解仍走原生 SDK 端点。
 - **services/**：analysis(新闻/话题分析 fallback 实现)、conversation(会话管理)、persistence(KB 持久化)、
   verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
   **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单（中英双语关键词，英文词带字母边界防误命中）
