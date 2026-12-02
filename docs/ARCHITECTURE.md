@@ -289,13 +289,19 @@ verdict_tools 无 LLM 依赖，不需注入）。
 - **services/**：analysis(新闻/话题分析 fallback 实现)、conversation(会话管理)、persistence(KB 持久化)、
   verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
   **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单（中英双语关键词，英文词带字母边界防误命中）
+  / 事件分类 classify_event（标题/导语命中 ×3 + 正文命中边际递减封顶 3，重复刷词不劫持分类）
   / 重大性硬门槛
   (MATERIALITY_THRESHOLD=40：板块级事件裸命中即过，其他白名单事件需量化数据或行业级措辞；
-  量化识别中英双语，抽取到的数值型指标也计硬数据，非数值 value 不计分)
+  量化识别中英双语，抽取到的数值型指标也计硬数据，非数值 value 不计分；
+  澄清/否认/传闻语境 −25，未经证实不等于事件落地)
   / 影响面传导分档 transmission_factor(板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5)
   / KB 佐证分 / 规则质量分 / 50-50 置信度与幅度融合
-  (MAGNITUDE_CAP=20%，非法幅度丢弃不截断)；前后置重大性结论翻转留痕 gate_mismatch；零 LLM、零网络。
+  (MAGNITUDE_CAP=20%，非法幅度丢弃不截断；幅度区间宽度随不确定度自适应：
+  重大性裕度小/无硬数据/LLM 缺幅度 → 诚实放宽，u=0 等价旧 [0.6c,1.4c] 口径)；
+  前后置重大性结论翻转留痕 gate_mismatch；零 LLM、零网络。
   **不做个股映射**：清单资产只用于指数元信息与词典注入，不参与计分与传导。
+  尚未接入（数据到位后深化）：实时市场波动状态调节（Tushare 指数/ETF 接口无权限）、
+  台账实证自校准（命中率样本积累中）。
 - **eval/**（离线质量尺子，不进运行时路径）：L1 检索 IR 评估(runner.py，分通道+基线回归锁) +
   L2 输出规则指标(output_runner.py，多模板 golden+区分度+关键用例锁) + L3 RAGAS judge(ragas_judge.py，辅助观测) +
   **AI 预分析(ai_analysis.py，2026-11 新增)**：两个评估 CLI 加 `--ai-analysis` 后，digest 纯函数压缩报告

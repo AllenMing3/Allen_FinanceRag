@@ -14,8 +14,12 @@ Financial RAG — 自研评判机制（重大新闻 → 科创50 影响量化）
 
 诚实边界（不可美化）：
   - 幅度 = 经验基线 × 强度 × 影响面分档，经 KB 佐证校准与 LLM 预期融合，非实测
+  - 幅度区间宽度随不确定度自适应（重大性裕度/硬数据/LLM 缺失），宽度传达确定程度
   - 影响面分档是粗粒度近似（板块级/硬数据/行业级措辞/弱），不区分龙头与尾部公司
+  - 澄清/否认/传闻语境降重大性（未经证实不等于事件落地）；分类对标题/导语加权
   - LLM 没给幅度 → 只用规则侧并标 degraded；不编造精确数字
+  - 尚未接入：实时市场波动状态调节（Tushare 指数/ETF 接口无权限）、
+    台账实证自校准（命中率样本积累中），数据到位后再深化
 """
 import os
 import re
@@ -136,6 +140,13 @@ _MULTIPLE_RE = re.compile(
 _FIRST_HAND_RE = re.compile(r"营收|净利|毛利|出货|产能|订单|研发|财报|同比|环比")
 _NUM_RE = re.compile(r"\d")
 
+# 澄清/否认/传闻语境：事件未经证实，重大性应降级
+# （"公司澄清被制裁传闻" ≠ 制裁落地）。中英双语，英文词带字母边界。
+_CLARIFICATION_RE = re.compile(
+    r"澄清|否认|辟谣|谣言|不实|误传|传闻|假消息|子虚乌有|尚未证实|未经证实"
+    r"|(?<![A-Za-z])(?:denies|denied|rumor|rumour|debunk|clarif\w*|unfounded|hoax|false report)(?![A-Za-z])",
+    re.IGNORECASE)
+
 _STAR50_CACHE: dict = {}
 
 
@@ -200,14 +211,21 @@ def load_star50(path: str = STAR50_PATH) -> dict:
 # 事件分类与重大性硬门槛
 # ---------------------------------------------------------------------------
 
-def classify_event(text: str) -> tuple:
-    """事件类型识别：命中关键词最多的白名单类型胜出，无命中 → other。"""
+def classify_event(text: str, title: str = None) -> tuple:
+    """事件类型识别：白名单关键词加权计分，最高者胜出，无命中 → other。
+
+    计分原则（比纯命中计数更深）：
+    - 标题/导语（title 或正文前 60 字）命中 ×3——编辑提炼的要点最能代表事件性质
+    - 正文命中边际递减（封顶 3）——重复刷词不代表重要，正文顺带提"订单"不该劫持分类
+    """
     text = text or ""
-    best, best_hits, matched = "other", 0, []
+    lead = title if title else text[:60]
+    best, best_score, matched = "other", 0, []
     for etype, pattern in _EVENT_PATTERNS.items():
         hits = pattern.findall(text)
-        if len(hits) > best_hits:
-            best, best_hits, matched = etype, len(hits), sorted(set(hits))[:6]
+        score = 3 * len(pattern.findall(lead)) + min(len(hits), 3)
+        if score > best_score:
+            best, best_score, matched = etype, score, sorted(set(hits))[:6]
     return best, matched
 
 
@@ -280,6 +298,13 @@ def score_materiality(text: str, metrics: dict = None,
         score -= 20
         reasons.append("正文不足 80 字且无量化数据，信息量不够 -20")
 
+    # 澄清/否认/传闻语境：事件未经证实，不能凭关键词判重大
+    # （"公司澄清被制裁传闻" ≠ 制裁落地）。LLM 语义覆盖 + gate_mismatch 兜底 nuanced 翻转。
+    clarification = bool(_CLARIFICATION_RE.search(text))
+    if clarification and event_type != "other":
+        score -= 25
+        reasons.append("事件处于澄清/否认/传闻语境，未经证实 -25")
+
     score = max(0, min(100, score))
     is_material = event_type != "other" and score >= MATERIALITY_THRESHOLD
     if not is_material:
@@ -292,6 +317,7 @@ def score_materiality(text: str, metrics: dict = None,
         "event_label": label,
         "quant_score": quant,
         "sector_wording": sector_wording,
+        "clarification": clarification,
         "reasons": reasons,
     }
 
@@ -451,18 +477,27 @@ def _sign(verdict: str) -> int:
     return 1 if verdict == "bullish" else (-1 if verdict == "bearish" else 0)
 
 
-def rule_magnitude(event_type: str, verdict: str, materiality: dict) -> list:
-    """自研规则幅度：经验基线 × 强度系数 × 影响面传导系数，符号取自 verdict。"""
+def rule_magnitude(event_type: str, verdict: str, materiality: dict,
+                   uncertainty: float = 0.0) -> list:
+    """自研规则幅度：经验基线 × 强度系数 × 影响面传导系数，符号取自 verdict。
+
+    区间宽度随不确定度自适应：uncertainty=0 → [0.6c, 1.4c]（旧口径）；
+    uncertainty=1 → [0.2c, 1.8c]（证据弱/重大性裕度小/LLM 缺幅度时诚实放宽）。
+    温度是区间不是点估计，宽度本身传达"我们有多确定"。
+    """
     lo, hi = EVENT_TYPES.get(event_type, EVENT_TYPES["other"])[2]
     mid = (lo + hi) / 2.0
     intensity = 0.6 + 0.7 * (materiality.get("score", 0) / 100.0)
     factor = transmission_factor(event_type, materiality)
+    u = max(0.0, min(1.0, uncertainty))
     s = _sign(verdict)
     if s == 0:
-        return [-0.3, 0.3]
+        w = 0.3 * (1 + u)
+        return [round(-w, 2), round(w, 2)]
     center = mid * intensity * factor * s
-    # 负方向时 center*1.4 更小，必须排序保证 [下限, 上限] 语义
-    return sorted([round(center * 0.6, 2), round(center * 1.4, 2)])
+    half = abs(center) * 0.4 * (1 + u)
+    # 负方向时 center-half 可能大于 center+half，排序保证 [下限, 上限] 语义
+    return sorted([round(center - half, 2), round(center + half, 2)])
 
 
 def kb_magnitude(rule_range: list, kb_support: dict) -> list:
@@ -578,7 +613,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                 "weight": W_SELF * (1 - W_RULE_IN_SELF)},
         "event": {"type": event_type, "label": EVENT_TYPES.get(event_type, ("其他",))[0],
                   "matched_keywords": matched, "source": "llm" if llm_event in EVENT_TYPES else "rule",
-                  "rule_type": rule_event},
+                  "rule_type": rule_event, "clarification": materiality.get("clarification", False)},
         "gate_mismatch": gate_mismatch,
         "contradiction": contradiction,
         "confidence_score": conf_score,
@@ -593,7 +628,14 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                 "star50_impact": None, "judgment_trace": trace,
                 "confidence_fused": confidence_label(conf_score)}
 
-    r_range = rule_magnitude(event_type, verdict, materiality)
+    # 不确定度（0~1）：重大性裕度小 + 无硬数据 + LLM 缺幅度 → 区间诚实放宽
+    # KB 佐证弱由 kb_magnitude 单独校准，不在此重复计入
+    margin_u = 1 - max(0.0, min(1.0, (materiality["score"] - MATERIALITY_THRESHOLD) / 40.0))
+    quant_u = 1 - min(1.0, (materiality.get("quant_score", 0) or 0) / 30.0)
+    llm_u = 1.0 if l_range is None else 0.0
+    uncertainty = round(0.5 * margin_u + 0.2 * quant_u + 0.3 * llm_u, 3)
+
+    r_range = rule_magnitude(event_type, verdict, materiality, uncertainty)
     k_range = kb_magnitude(r_range, kb_support)
 
     degraded = l_range is None
@@ -630,6 +672,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "magnitude_basis": (
             f"经验基线×强度×影响面分档（规则侧 {r_range}）经 KB 佐证校准（{k_range}），"
             f"与 LLM 预期（{l_range if l_range else '缺失，仅用规则侧'}）各半融合；"
+            f"区间宽度随不确定度自适应（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失）；"
             "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),
         "warnings": mag_warns,
@@ -640,6 +683,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "intensity_factor": round(0.6 + 0.7 * (materiality["score"] / 100.0), 4),
         "transmission_factor": transmission_factor(event_type, materiality),
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
+        "uncertainty": uncertainty,
         "degraded": degraded, "warnings": mag_warns,
     }
     logger.info(f"[Judgment] 重大性={materiality['score']}({materiality['is_material']}) "
