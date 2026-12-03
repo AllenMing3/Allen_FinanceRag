@@ -1,9 +1,8 @@
-// FinRAG — eval_panel.js | 质量评估页签：离线体检 + AI 预分析
+// FinRAG — eval_panel.js | 质量评估页签：离线体检 + AI 预分析 (Vue)
 //
 // 当前为 mock 阶段：数据源是内置示例（取自真实评估跑出的数值形态），
-// 渲染器与数据源解耦——后续接真实后端时只换 loadEvalInsights 的取数逻辑，
-// renderEvalCard / renderEvalPanel 不动。
-import { escHtml } from './ui.js';
+// 渲染器与数据源解耦——后续接真实后端时只换 loadEvalInsights 的取数逻辑。
+const { ref, reactive, onActivated } = Vue;
 
 // ── 示例数据（mock）──
 // 数值形态与真实评估一致：L2 区分度偏弱 + 编造数字短板；L1 无回归但长尾低召回。
@@ -65,73 +64,81 @@ async function loadEvalInsights() {
   return MOCK_INSIGHTS;
 }
 
-// ── 渲染 ──
-
 const OVERALL_META = {
-  ok: ['✅ 正常', 'var(--ok)'],
-  watch: ['⚠️ 需关注', 'var(--warn)'],
-  regressed: ['🚨 存在回归', 'var(--danger)'],
+  ok: ['✅ 正常', '#6bcb77'],
+  watch: ['⚠️ 需关注', '#ffd93d'],
+  regressed: ['🚨 存在回归', '#ff6b6b'],
 };
 const SEVERITY_META = {
-  high: ['高', 'var(--danger)'],
-  medium: ['中', 'var(--warn)'],
-  low: ['低', 'var(--text3)'],
+  high: ['高', '#ff6b6b'],
+  medium: ['中', '#ffd93d'],
+  low: ['低', '#5d6180'],
 };
 
-function renderFindings(findings) {
-  if (!findings || !findings.length) return '';
-  let h = '<div class="fuq-section-title">🔎 关键发现</div>';
-  findings.forEach(f => {
-    const [label, color] = SEVERITY_META[f.severity] || ['?', 'var(--text3)'];
-    h += `<div style="margin-bottom:8px">
-      <div style="font-size:12px;color:var(--text1)">
-        <span class="fuq-badge fuq-badge-sm" style="color:${color};border-color:${color}44;background:${color}14;margin-right:6px">${label}</span>${escHtml(f.finding)}
+export const EvalPanel = {
+  setup() {
+    const insights = ref([]);
+    const openMap = reactive({});
+
+    async function load() {
+      insights.value = await loadEvalInsights();
+    }
+    onActivated(load);
+
+    const overallMeta = (o) => OVERALL_META[o] || ['—', '#5d6180'];
+    const severityMeta = (s) => SEVERITY_META[s] || ['?', '#5d6180'];
+    const brief = (s) => ((s || '').split('。')[0]) + '…';
+
+    return { insights, openMap, load, overallMeta, severityMeta, brief };
+  },
+  template: `
+  <div class="panel active">
+    <div class="panel-header">
+      <h2>质量评估 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
+      <p>离线体检结果 + AI 预分析：不用自己啃指标表格，AI 先给出结论、证据与修复线索</p>
+    </div>
+    <div class="card" style="margin-bottom:14px;padding:10px 14px;font-size:12px;color:var(--warn)">
+      ⚠️ 当前为示例数据（mock）：展示 AI 预分析的交互形态，数值取自真实评估跑出的结果形态；接入实时后端为后续迭代。
+    </div>
+    <div class="section-divider"><span class="sd-icon">🤖</span><span class="sd-title">AI 预分析</span><span class="sd-desc">总体判断 → 关键发现（带证据）→ 可能根因 → 建议下一步 · 点击卡片展开</span></div>
+
+    <div v-for="ins in insights" :key="ins.kind" class="card" style="margin-bottom:14px;padding:0;overflow:hidden">
+      <div class="collapsible-header" :class="{ open: openMap[ins.kind] }" style="padding:12px 16px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--surface2)" @click="openMap[ins.kind] = !openMap[ins.kind]">
+        <span style="font-size:13px;font-weight:600">{{ ins.icon || '📊' }} {{ ins.title }}
+          <span class="fuq-badge" :style="{ color: overallMeta(ins.overall)[1], borderColor: overallMeta(ins.overall)[1] + '44', background: overallMeta(ins.overall)[1] + '14', marginLeft: '8px' }">{{ overallMeta(ins.overall)[0] }}</span>
+          <span style="font-size:11px;color:var(--text3);font-weight:400;margin-left:8px">{{ ins.timestamp || '' }}</span>
+          <div style="font-size:11px;color:var(--text3);font-weight:400;margin-top:3px">{{ brief(ins.summary) }}</div>
+        </span>
+        <span class="collapse-arrow">{{ openMap[ins.kind] ? '▼' : '▶' }}</span>
       </div>
-      ${f.evidence ? `<div style="font-size:11px;color:var(--text3);margin:2px 0 0 4px">证据: <code>${escHtml(f.evidence)}</code></div>` : ''}
-    </div>`;
-  });
-  return h;
-}
+      <div v-show="openMap[ins.kind]" class="collapsible-body" style="padding:12px 16px">
+        <div style="font-size:12px;color:var(--text2);margin-bottom:6px">{{ ins.desc || '' }}</div>
+        <div style="font-size:12px;color:var(--text1);background:var(--surface2);border-left:3px solid;padding:8px 10px;border-radius:4px;margin-bottom:10px" :style="{ borderLeftColor: overallMeta(ins.overall)[1] }">{{ ins.summary || '' }}</div>
 
-function renderList(title, items) {
-  if (!items || !items.length) return '';
-  let h = `<div class="fuq-section-title">${title}</div><ul style="margin:0 0 4px 18px;padding:0">`;
-  items.forEach(it => { h += `<li style="font-size:12px;color:var(--text2);margin-bottom:4px">${escHtml(it)}</li>`; });
-  return h + '</ul>';
-}
+        <template v-if="(ins.findings || []).length">
+          <div class="fuq-section-title">🔎 关键发现</div>
+          <div v-for="(f, i) in ins.findings" :key="i" style="margin-bottom:8px">
+            <div style="font-size:12px;color:var(--text1)">
+              <span class="fuq-badge fuq-badge-sm" :style="{ color: severityMeta(f.severity)[1], borderColor: severityMeta(f.severity)[1] + '44', background: severityMeta(f.severity)[1] + '14', marginRight: '6px' }">{{ severityMeta(f.severity)[0] }}</span>{{ f.finding }}
+            </div>
+            <div v-if="f.evidence" style="font-size:11px;color:var(--text3);margin:2px 0 0 4px">证据: <code>{{ f.evidence }}</code></div>
+          </div>
+        </template>
 
-// 单份 AI 预分析卡片：折叠态一眼看到总体判断 + 摘要首句，展开看发现/根因/下一步。
-// 复用全局 .collapsible-header 点击委托（quality.js initQualityCollapsibles）。
-export function renderEvalCard(insight) {
-  const [label, color] = OVERALL_META[insight.overall] || ['—', 'var(--text3)'];
-  const brief = (insight.summary || '').split('。')[0];
-  let h = '<div class="card" data-collapsible="true" style="margin-bottom:14px;padding:0;overflow:hidden">';
-  h += '<div class="collapsible-header" style="padding:12px 16px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--surface2)">';
-  h += `<span style="font-size:13px;font-weight:600">${insight.icon || '📊'} ${escHtml(insight.title)}
-    <span class="fuq-badge" style="color:${color};border-color:${color}44;background:${color}14;margin-left:8px">${label}</span>
-    <span style="font-size:11px;color:var(--text3);font-weight:400;margin-left:8px">${escHtml(insight.timestamp || '')}</span>
-    <div style="font-size:11px;color:var(--text3);font-weight:400;margin-top:3px">${escHtml(brief)}…</div>
-  </span>`;
-  h += '<span class="collapse-arrow">▶</span></div>';
+        <template v-if="(ins.possible_causes || []).length">
+          <div class="fuq-section-title">🧭 可能根因（AI 推测，需人工确认）</div>
+          <ul style="margin:0 0 4px 18px;padding:0">
+            <li v-for="(it, i) in ins.possible_causes" :key="i" style="font-size:12px;color:var(--text2);margin-bottom:4px">{{ it }}</li>
+          </ul>
+        </template>
 
-  h += '<div class="collapsible-body" style="display:none;padding:12px 16px">';
-  h += `<div style="font-size:12px;color:var(--text2);margin-bottom:6px">${escHtml(insight.desc || '')}</div>`;
-  h += `<div style="font-size:12px;color:var(--text1);background:var(--surface2);border-left:3px solid ${color};padding:8px 10px;border-radius:4px;margin-bottom:10px">${escHtml(insight.summary || '')}</div>`;
-  h += renderFindings(insight.findings);
-  h += renderList('🧭 可能根因（AI 推测，需人工确认）', insight.possible_causes);
-  h += renderList('🛠️ 建议下一步', insight.next_steps);
-  h += '</div></div>';
-  return h;
-}
-
-export function renderEvalPanel(insights) {
-  const el = document.getElementById('evalCards');
-  if (!el) return;
-  el.innerHTML = insights.map(renderEvalCard).join('');
-}
-
-/** 加载质量评估面板（mock 阶段：内置示例数据，不发请求） */
-export async function loadEvalPanel() {
-  const insights = await loadEvalInsights();
-  renderEvalPanel(insights);
-}
+        <template v-if="(ins.next_steps || []).length">
+          <div class="fuq-section-title">🛠️ 建议下一步</div>
+          <ul style="margin:0 0 4px 18px;padding:0">
+            <li v-for="(it, i) in ins.next_steps" :key="i" style="font-size:12px;color:var(--text2);margin-bottom:4px">{{ it }}</li>
+          </ul>
+        </template>
+      </div>
+    </div>
+  </div>`,
+};

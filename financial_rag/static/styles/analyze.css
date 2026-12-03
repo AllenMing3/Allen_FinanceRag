@@ -1,0 +1,296 @@
+/* FinRAG — analyze.css | 深度分析页：输入控制台 + 结论 Hero + 分层结果区 */
+
+/* ── 输入控制台 ── */
+.az-console {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  margin-bottom: 18px;
+}
+.az-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface2);
+}
+.az-tab {
+  padding: 12px 24px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text2);
+  border-bottom: 2px solid transparent;
+  transition: all var(--transition);
+  user-select: none;
+}
+.az-tab:hover { color: var(--text); }
+.az-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  background: linear-gradient(180deg, rgba(108,140,255,.1), transparent);
+}
+.az-tab .az-tab-sub {
+  display: block;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text3);
+  margin-top: 2px;
+}
+.az-tab.active .az-tab-sub { color: var(--text2); }
+.az-input-body { padding: 18px 20px; }
+.az-input-body textarea.input {
+  width: 100%;
+  min-height: 128px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.az-run-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.az-run-btn { padding: 10px 28px; font-size: 14px; }
+.az-hint {
+  font-size: 11px;
+  color: var(--text3);
+  line-height: 1.7;
+  margin-top: 10px;
+}
+.az-hint strong { color: var(--text2); font-weight: 600; }
+
+/* ── 结果区入口 ── */
+.az-result { margin-top: 4px; scroll-margin-top: 12px; }
+@keyframes azRise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+.az-result > * { animation: azRise .35s ease backwards; }
+.az-result > *:nth-child(2) { animation-delay: .05s; }
+.az-result > *:nth-child(3) { animation-delay: .1s; }
+.az-result > *:nth-child(4) { animation-delay: .15s; }
+
+/* ── 结论 Hero：左结论 / 右行动 ── */
+.az-hero {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr;
+  gap: 16px;
+  padding: 22px 24px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+  position: relative;
+  overflow: hidden;
+}
+.az-hero.az-hero-single { grid-template-columns: 1fr; }
+.az-verdict-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.az-hero .verdict-badge { font-size: 18px; padding: 7px 26px; }
+.az-mag {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -.5px;
+  line-height: 1.25;
+}
+.az-mag-sub { font-size: 12px; color: var(--text2); margin-top: 6px; }
+.az-mag-sub code { color: var(--text3); }
+.az-basis { font-size: 12px; line-height: 1.7; margin-top: 10px; color: var(--text); }
+.az-trans { font-size: 11px; color: var(--text2); margin-top: 4px; line-height: 1.6; }
+.az-minor-note { font-size: 13px; color: var(--text2); line-height: 1.8; }
+.az-reasons { font-size: 11px; color: var(--text3); line-height: 1.7; margin-top: 8px; }
+.az-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.az-chip {
+  font-size: 10.5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(15,17,23,.45);
+  color: var(--text2);
+  white-space: nowrap;
+}
+.az-hero-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.az-side-card {
+  padding: 12px 14px;
+  background: rgba(15,17,23,.45);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.az-side-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text2);
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.az-side-event { font-size: 13px; font-weight: 600; line-height: 1.6; }
+.az-side-sub { font-size: 11px; color: var(--text2); margin-top: 4px; line-height: 1.6; }
+.az-side-note { font-size: 10px; color: var(--text3); margin-top: 6px; line-height: 1.5; }
+
+/* ── 元信息条（耗时/重试/入库，弱化但可见）── */
+.az-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--text3);
+  margin: 0 2px 16px;
+}
+
+/* ── 分节标题：标题 + 渐隐分隔线 ── */
+.az-block { margin-bottom: 18px; }
+.az-block-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.az-block-title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, var(--border), transparent);
+}
+
+/* ── 判定依据（引言式）── */
+.az-reasoning {
+  padding: 14px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+/* ── 多维影响：四列卡片，顶边按方向着色 ── */
+.az-impact-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.az-impact-card {
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--border);
+  border-radius: var(--radius);
+  transition: border-color var(--transition), transform var(--transition);
+}
+.az-impact-card:hover { transform: translateY(-2px); }
+.az-impact-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.az-impact-desc { font-size: 11.5px; color: var(--text2); line-height: 1.65; }
+
+/* ── 关键信号：独立卡片行 + 原文依据 ── */
+.az-signal {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 6px;
+}
+.az-signal-text { flex: 1; font-size: 12.5px; line-height: 1.65; }
+.az-signal-evidence { font-size: 11px; color: var(--text3); margin-top: 4px; line-height: 1.6; }
+.az-signal-arrow { font-size: 11px; font-weight: 700; flex-shrink: 0; padding-top: 2px; }
+
+/* ── 技术明细（折叠，弱化）── */
+.az-tech {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  background: rgba(35,38,54,.35);
+  margin-bottom: 14px;
+}
+.az-tech summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text3);
+  user-select: none;
+}
+.az-tech summary:hover { color: var(--text2); }
+.az-tech-body { font-size: 11px; color: var(--text2); line-height: 1.8; margin-top: 8px; }
+
+/* ── 警告条 ── */
+.az-warn {
+  font-size: 11px;
+  color: var(--warn);
+  line-height: 1.6;
+  margin-top: 6px;
+}
+.az-warn-box {
+  font-size: 11px;
+  color: var(--warn);
+  line-height: 1.7;
+  padding: 8px 12px;
+  background: rgba(255,217,61,.06);
+  border: 1px solid rgba(255,217,61,.18);
+  border-radius: var(--radius-sm);
+  margin-bottom: 14px;
+}
+
+/* ── 话题调研：子话题 / 玩家 / 观点框 ── */
+.az-subtopics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+.az-subtopic {
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: var(--radius);
+}
+.az-subtopic-name { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.az-subtopic-desc { font-size: 11px; color: var(--text2); line-height: 1.65; }
+.az-subtopic-evidence { font-size: 10px; color: var(--text3); margin-top: 5px; line-height: 1.5; }
+.az-player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.az-player-name { font-weight: 600; min-width: 90px; }
+.az-player-role { flex: 1; color: var(--text2); font-size: 11px; }
+.az-callout {
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  border: 1px solid;
+  margin-bottom: 12px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.az-callout-title { font-size: 12px; font-weight: 600; margin-bottom: 5px; }
+
+/* ── 响应式 ── */
+@media (max-width: 1200px) {
+  .az-impact-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 980px) {
+  .az-hero { grid-template-columns: 1fr; }
+  .az-mag { font-size: 24px; }
+}

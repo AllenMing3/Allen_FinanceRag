@@ -1,11 +1,16 @@
-// FinRAG — render.js | Markdown rendering + shared badge components
-import { escHtml } from './ui.js';
+// FinRAG — render.js | Markdown rendering + badge components (Vue)
+//
+// 纯展示助手：颜色/文案映射 + 小型徽章组件。模板插值天然转义，不再需要 escHtml。
+
+const { computed } = Vue;
 
 /**
- * Simple markdown → HTML
+ * Simple markdown → HTML（先整体转义再做标记替换，v-html 安全）
  */
 export function renderMarkdown(text) {
-  return escHtml(text)
+  const esc = (typeof text === 'string' ? text : String(text ?? ''))
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return esc
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
     .replace(/^### (.+)$/gm, '<h3>$1</h3>')
     .replace(/^## (.+)$/gm, '<h2>$1</h2>')
@@ -15,54 +20,37 @@ export function renderMarkdown(text) {
     .replace(/\n/g, '<br>');
 }
 
-// ── Badge components ──
+// ── 颜色/文案映射 ──
 
-const VERDICT_MAP = {
-  bullish:  ['利好', 'var(--ok)'],
-  bearish:  ['利空', 'var(--danger)'],
-  neutral:  ['中性', 'var(--text2)'],
-  unknown:  ['分析失败', '#f59e0b'],
+// 徽章类映射用真实 hex（模板里要拼 alpha 后缀，var() 无法参与拼接）
+export const VERDICT_MAP = {
+  bullish: ['利好', '#6bcb77'],
+  bearish: ['利空', '#ff6b6b'],
+  neutral: ['中性', '#8b8fa3'],
+  unknown: ['分析失败', '#f59e0b'],
 };
 
-export function verdictBadge(v) {
-  const [label, color] = VERDICT_MAP[v] || VERDICT_MAP.neutral;
-  return `<span class="verdict-badge" style="background:${color}18;color:${color};border-color:${color}44">${label}</span>`;
-}
+export const CONFIDENCE_MAP = {
+  high: ['高置信', '#6bcb77'], medium: ['中置信', '#f59e0b'], low: ['低置信', '#ff6b6b'],
+};
 
-export function confidenceBadge(c) {
-  if (!c) return '';
-  const map = { high: ['高置信', 'var(--ok)'], medium: ['中置信', '#f59e0b'], low: ['低置信', 'var(--danger)'] };
-  const [label, color] = map[c] || [];
-  if (!label) return '';
-  return `<span class="confidence-badge" style="background:${color}18;color:${color};border-color:${color}44">${label}</span>`;
-}
-
-const DIR_MAP = {
+export const DIR_MAP = {
   bullish: ['↑', 'var(--ok)'], bearish: ['↓', 'var(--danger)'], neutral: ['→', 'var(--text2)'],
   positive: ['↑', 'var(--ok)'], negative: ['↓', 'var(--danger)'],
   improving: ['↑', 'var(--ok)'], deteriorating: ['↓', 'var(--danger)'],
   stable: ['→', 'var(--text2)'], mixed: ['↔', '#f59e0b'],
 };
 
-export function directionArrow(dir) {
-  const [arrow, color] = DIR_MAP[dir] || ['→', 'var(--text2)'];
-  return `<span style="color:${color};font-weight:700">${arrow}</span>`;
+export const SENTIMENT_MAP = {
+  positive: ['积极', '#6bcb77'], negative: ['消极', '#ff6b6b'], neutral: ['中性', '#8b8fa3'],
+};
+
+export function scoreColor(s) {
+  return s >= 0.8 ? 'var(--ok)' : s >= 0.6 ? 'var(--warn)' : 'var(--danger)';
 }
 
-export function severityBar(level) {
-  const n = Math.min(5, Math.max(1, level || 1));
-  let bars = '';
-  for (let i = 1; i <= 5; i++) {
-    const color = i <= n ? (n >= 4 ? 'var(--danger)' : n >= 3 ? '#f59e0b' : 'var(--ok)') : 'var(--border)';
-    bars += `<span style="display:inline-block;width:3px;height:12px;background:${color};border-radius:2px;margin-right:2px"></span>`;
-  }
-  return bars;
-}
-
-export function sentimentPill(s) {
-  const map = { positive: ['积极', 'var(--ok)'], negative: ['消极', 'var(--danger)'], neutral: ['中性', 'var(--text2)'] };
-  const [label, color] = map[s] || map.neutral;
-  return `<span style="font-size:10px;padding:1px 6px;border-radius:8px;background:${color}18;color:${color}">${label}</span>`;
+export function rankClass(s) {
+  return s >= 0.7 ? 'rank-high' : s >= 0.4 ? 'rank-mid' : 'rank-low';
 }
 
 // ── 科创50 温度（指数预期幅度区间，只对重大新闻给）──
@@ -84,11 +72,66 @@ export function star50Magnitude(imp) {
   return { move, band, color, text: `预期${move} ${band}` };
 }
 
-/** 台账/列表用的紧凑温度 chip（无幅度时返回空串） */
-export function star50Chip(imp) {
-  const m = star50Magnitude(imp);
-  if (!m) return '';
-  const name = escHtml(imp.index_name || '科创50');
-  return `<span class="confidence-badge" style="margin-left:0;background:var(--surface2);color:${m.color};border-color:${m.color}"`
-    + ` title="${escHtml(imp.magnitude_basis || '')}">🌡 ${name} ${m.text}</span>`;
-}
+// ── 徽章组件（全局注册，模板里直接用）──
+
+export const VerdictBadge = {
+  props: { value: String },
+  setup(props) {
+    const meta = computed(() => VERDICT_MAP[props.value] || VERDICT_MAP.neutral);
+    return { meta };
+  },
+  template: `<span class="verdict-badge" :style="{ background: meta[1]+'18', color: meta[1], borderColor: meta[1]+'44' }">{{ meta[0] }}</span>`,
+};
+
+export const ConfidenceBadge = {
+  props: { value: String },
+  setup(props) {
+    const meta = computed(() => CONFIDENCE_MAP[props.value] || null);
+    return { meta };
+  },
+  template: `<span v-if="meta" class="confidence-badge" :style="{ background: meta[1]+'18', color: meta[1], borderColor: meta[1]+'44' }">{{ meta[0] }}</span>`,
+};
+
+export const DirectionArrow = {
+  props: { dir: String },
+  setup(props) {
+    const meta = computed(() => DIR_MAP[props.dir] || ['→', 'var(--text2)']);
+    return { meta };
+  },
+  template: `<span :style="{ color: meta[1], fontWeight: 700 }">{{ meta[0] }}</span>`,
+};
+
+export const SeverityBar = {
+  props: { level: Number },
+  setup(props) {
+    const bars = computed(() => {
+      const n = Math.min(5, Math.max(1, props.level || 1));
+      return Array.from({ length: 5 }, (_, i) => ({
+        color: i < n ? (n >= 4 ? 'var(--danger)' : n >= 3 ? '#f59e0b' : 'var(--ok)') : 'var(--border)',
+      }));
+    });
+    return { bars };
+  },
+  template: `<span style="display:inline-flex;gap:2px"><span v-for="(b, i) in bars" :key="i" style="display:inline-block;width:3px;height:12px;border-radius:2px" :style="{ background: b.color }"></span></span>`,
+};
+
+export const SentimentPill = {
+  props: { value: String },
+  setup(props) {
+    const meta = computed(() => SENTIMENT_MAP[props.value] || SENTIMENT_MAP.neutral);
+    return { meta };
+  },
+  template: `<span :style="{ fontSize: '10px', padding: '1px 6px', borderRadius: '8px', background: meta[1]+'18', color: meta[1] }">{{ meta[0] }}</span>`,
+};
+
+// 台账/列表用的紧凑温度 chip（无幅度时不渲染）
+export const Star50Chip = {
+  props: { imp: Object },
+  setup(props) {
+    const mag = computed(() => star50Magnitude(props.imp));
+    const name = computed(() => (props.imp && props.imp.index_name) || '科创50');
+    const basis = computed(() => (props.imp && props.imp.magnitude_basis) || '');
+    return { mag, name, basis };
+  },
+  template: `<span v-if="mag" class="confidence-badge" style="margin-left:0;background:var(--surface2)" :style="{ color: mag.color, borderColor: mag.color }" :title="basis">🌡 {{ name }} {{ mag.text }}</span>`,
+};

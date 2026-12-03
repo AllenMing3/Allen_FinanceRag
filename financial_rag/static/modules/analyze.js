@@ -1,393 +1,456 @@
-// FinRAG — analyze.js | News analysis + topic research + learning history
-import { api, apiGet, showLoading, hideLoading } from './api.js';
-import { toast, escHtml } from './ui.js';
-import { verdictBadge, directionArrow, severityBar, sentimentPill, star50Magnitude } from './render.js';
-import { renderKbSearchInfo, renderProvenance } from './quality.js';
+// FinRAG — analyze.js | News analysis + topic research + learning history (Vue)
+//
+// 布局：输入控制台（双 Tab）→ 结论 Hero（左结论/右行动）→ 分层结果区 → 追问 → 学习积累。
+// 技术噪声（融合明细/系数）收进折叠的「技术明细」，结论与依据永远第一屏可见。
+import { api, apiGet } from './api.js';
+import { store, toast, openChat, gotoPanel } from './store.js';
+import { star50Magnitude } from './render.js';
+
+const { ref, reactive, watch, onActivated, onUnmounted, nextTick } = Vue;
 
 // 可信度/置信度展示已隐藏（2026-12 用户拍板，仅新闻解读 + 话题调研）：
 // 重大新闻大概率不在知识库里 → KB 佐证 0 分 → 融合置信度结构性偏低，展示出来反而误导。
 // 后端仍照常计算并写入台账（研判复盘页保留），知识库问答/追问也保留，此处只是不渲染。
 
-// ── 判定依据（LLM 显式输出 reasoning；降级路径字段缺失时优雅降级）──
+const IMPACT_DIMS = [
+  { key: 'industry', icon: '🏢', label: '行业' }, { key: 'company', icon: '🏭', label: '公司' },
+  { key: 'tech', icon: '⚡', label: '技术' }, { key: 'market', icon: '📈', label: '市场' },
+];
 
-function renderVerdictBasis(s) {
-  if (!s || !s.verdict) return '';
-  let h = '';
-  if (s.degraded) {
-    h += '<div style="font-size:11px;color:var(--warn, #b45309);margin-bottom:8px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>';
-  }
-  if (!s.verdict_reasoning) {
-    return h + '<div style="font-size:11px;color:var(--text3);margin-bottom:10px">🧭 本次分析未提供结构化判定依据（降级路径）</div>';
-  }
-  h += '<div style="margin-bottom:12px;padding:8px 12px;background:var(--surface2);border-radius:var(--radius-sm);border-left:3px solid var(--accent);font-size:12px">';
-  h += '<div style="font-weight:600;margin-bottom:4px">🧭 判定依据</div>';
-  if (s.verdict_reasoning) h += `<div style="line-height:1.6">${escHtml(s.verdict_reasoning)}</div>`;
-  h += '</div>';
-  return h;
-}
+const TREND_LABELS = { improving: '回暖', deteriorating: '恶化', stable: '稳定', mixed: '分化' };
 
-// ── 研判消耗摘要（耗时/重试/截断/校验警告 — 只保留影响“准”的信号）──
+const NEWS_STEPS = ['① 抽取实体与指标...', '② 查询知识库...', '③ LLM 综合研判...', '④ 防幻觉校验...'];
+const TOPIC_STEPS = ['① 提取关键词...', '② 抓取新闻...', '③ 查询知识库...', '④ LLM 综合研判...'];
 
-function renderAssessmentStats(stats) {
-  if (!stats) return '';
-  let h = '<div style="text-align:center;font-size:11px;color:var(--text3);margin-bottom:8px">';
-  h += `⏱ ${((stats.elapsed_ms || 0) / 1000).toFixed(1)}s`;
-  if (stats.attempts > 1) h += ` · <span style="color:var(--warn, #b45309)">🔁 重试 ${stats.attempts - 1} 次</span>`;
-  if (stats.truncated) h += ' · <span style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>';
-  if (stats.input_truncated) h += ' · <span style="color:var(--warn, #b45309)">✂️ 输入超3000字已截断</span>';
-  h += '</div>';
-  const warns = stats.validation_warnings || [];
-  if (warns.length) {
-    h += '<div style="font-size:11px;color:var(--warn, #b45309);margin-bottom:8px;padding:6px 10px;background:var(--surface2);border-radius:var(--radius-sm)">';
-    h += `🔍 输出校验警告 (${warns.length})：`;
-    h += warns.map(w => `<div style="margin-top:2px">• ${escHtml(w)}</div>`).join('');
-    h += '</div>';
-  }
-  return h;
-}
+// Hero 底色按结论着色（var() 无法拼 alpha，这里用真实 hex）
+const VERDICT_HEX = { bullish: '#6bcb77', bearish: '#ff6b6b', neutral: '#8b8fa3', unknown: '#f59e0b' };
 
-// ── 科创50 影响温度（重大新闻才给指数幅度区间；非重大明说不做预测）──
+export const AnalyzePanel = {
+  setup() {
+    // ── 输入控制台 ──
+    const mode = ref('news');   // news | topic
 
-function renderStar50Impact(d) {
-  const m = d.materiality || null;
-  const imp = d.star50_impact || null;
-  const tr = d.judgment_trace || {};
-  if (!m && !imp) return '';
-  const mag = star50Magnitude(imp);
-  const accent = mag ? mag.color : 'var(--border)';
-  let h = `<div style="margin-bottom:12px;padding:10px 12px;background:var(--surface2);border-radius:var(--radius-sm);border-left:3px solid ${accent}">`;
+    // ── 新闻解读 ──
+    const newsText = ref('');
+    const newsQuery = ref('');
+    const newsLoading = ref(false);
+    const newsStep = ref(NEWS_STEPS[0]);
+    const newsResult = ref(null);
+    const newsError = ref('');
 
-  h += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">';
-  h += '<span style="font-weight:600;font-size:13px">🌡 科创50 影响温度</span>';
-  if (m && m.event_label) h += `<span style="font-size:10px;padding:1px 6px;border-radius:8px;background:var(--surface);border:1px solid var(--border);color:var(--accent)">${escHtml(m.event_label)}</span>`;
-  if (m) {
-    const mc = m.is_material ? 'var(--ok)' : 'var(--text3)';
-    h += `<span style="font-size:10px;padding:1px 6px;border-radius:8px;background:var(--surface);border:1px solid var(--border);color:${mc}">${m.is_material ? '重大节点' : '非重大'} ${m.score}/${m.threshold}</span>`;
-  }
-  h += '</div>';
+    // ── 话题调研 ──
+    const topicInput = ref('');
+    const topicCount = ref(20);
+    const topicLoading = ref(false);
+    const topicStep = ref(TOPIC_STEPS[0]);
+    const topicResult = ref(null);
+    const topicError = ref('');
 
-  if (!mag) {
-    h += '<div style="font-size:12px;color:var(--text2);line-height:1.6">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不追求准确率，也不进复盘台账）</div>';
-    h += renderMaterialityReasons(m);
-    h += '</div>';
-    return h;
-  }
+    // ── 学习历史 ──
+    const history = reactive({ count: 0, items: [] });
+    const historyError = ref('');
 
-  const unit = imp.horizon_type === 'calendar' ? '自然日' : '交易日';
-  h += '<div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">';
-  h += `<span style="font-size:20px;font-weight:700;color:${mag.color}">${mag.text}</span>`;
-  h += `<span style="font-size:11px;color:var(--text2)">${imp.horizon_days || '?'} ${unit}内 · ${escHtml(imp.index_name || '科创50')} <code>${escHtml(imp.index_code || '')}</code></span>`;
-  h += '</div>';
+    let stepTimer = null;
+    function startSteps(steps, stepRef, interval) {
+      let idx = 0;
+      stepRef.value = steps[0];
+      if (stepTimer) clearInterval(stepTimer);
+      stepTimer = setInterval(() => {
+        idx = Math.min(idx + 1, steps.length - 1);
+        stepRef.value = steps[idx];
+      }, interval);
+    }
+    function stopSteps() { if (stepTimer) { clearInterval(stepTimer); stepTimer = null; } }
 
-  if (imp.degraded) h += '<div style="font-size:11px;color:var(--warn, #b45309);margin-top:4px">⚠️ LLM 未给出可用幅度，仅用自研规则侧估算（降级）</div>';
-  if (imp.basis) h += `<div style="font-size:12px;line-height:1.6;margin-top:6px">幅度依据：${escHtml(imp.basis)}</div>`;
-  if (imp.transmission) h += `<div style="font-size:11px;color:var(--text2);margin-top:4px">传导：${escHtml(imp.transmission)}</div>`;
-
-  // 幅度融合明细：只留幅度链路（置信度合成与 KB 矛盾扣分已隐藏，见文件头说明）
-  const mg = tr.magnitude || {};
-  h += '<details style="margin-top:8px"><summary style="cursor:pointer;font-size:11px;color:var(--text3)">融合明细与重大性理由</summary>';
-  h += '<div style="font-size:11px;color:var(--text2);line-height:1.7;margin-top:6px">';
-  const fmt = r => Array.isArray(r) ? `${r[0]}% ~ ${r[1]}%` : '缺失';
-  h += `<div>规则基线 ${fmt(mg.rule_range)} → KB 校准 ${fmt(mg.kb_range)}；LLM 预期 ${fmt(mg.llm_range)} → 自研侧 ${fmt(mg.self_range)} → <strong>融合 ${fmt(mg.fused_range)}</strong></div>`;
-  h += `<div>系数：强度 ${mg.intensity_factor ?? '—'} · 影响面传导 ${mg.transmission_factor ?? '—'} · KB 佐证 ${mg.kb_factor ?? '—'}</div>`;
-  h += '</div>';
-  h += renderMaterialityReasons(m);
-  h += '</details>';
-
-  (imp.warnings || []).forEach(w => {
-    h += `<div style="font-size:11px;color:var(--warn, #b45309);margin-top:4px">🔍 ${escHtml(w)}</div>`;
-  });
-  if (imp.magnitude_basis) h += `<div style="font-size:10px;color:var(--text3);margin-top:6px;line-height:1.5">⚖️ ${escHtml(imp.magnitude_basis)}</div>`;
-  h += '</div>';
-  return h;
-}
-
-function renderMaterialityReasons(m) {
-  const reasons = (m && m.reasons) || [];
-  if (!reasons.length) return '';
-  let h = '<div style="font-size:11px;color:var(--text3);line-height:1.6;margin-top:6px">';
-  reasons.forEach(r => { h += `<div>• ${escHtml(r)}</div>`; });
-  return h + '</div>';
-}
-
-// ── 下一个重要节点（判断完成后该盯什么、多久之后盯；只给相对窗口）──
-
-function renderNextNode(d) {
-  const n = d.next_node || (d.structured || {}).next_node;
-  if (!n || !n.in_days) return '';
-  const unit = n.horizon_type === 'calendar' ? '自然日' : '交易日';
-  let h = '<div style="margin-bottom:12px;padding:10px 12px;background:var(--surface2);border-radius:var(--radius-sm);border-left:3px solid var(--accent)">';
-  h += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">';
-  h += '<span style="font-weight:600;font-size:13px">⏭ 下一个重要节点</span>';
-  h += `<span style="font-size:10px;padding:1px 6px;border-radius:8px;background:var(--surface);border:1px solid var(--border);color:var(--accent)">${n.in_days} ${unit}后</span>`;
-  if (n.source === 'fallback') h += '<span style="font-size:10px;color:var(--text3)">系统兜底（沿用验证窗口）</span>';
-  h += '</div>';
-  h += `<div style="font-size:13px;font-weight:600;line-height:1.6">${escHtml(n.event || '待补充')}</div>`;
-  if (n.criteria) h += `<div style="font-size:12px;color:var(--text2);line-height:1.6;margin-top:4px">届时看：${escHtml(n.criteria)}</div>`;
-  h += '<div style="font-size:10px;color:var(--text3);margin-top:6px">相对窗口，非公告日历日期；到期去「研判复盘」页裁决</div>';
-  h += '</div>';
-  return h;
-}
-
-// ── 研判闭环：建档提示 + 验证窗口（到期去复盘页裁决）──
-
-function renderVerdictRecord(d) {
-  if (!d.verdict_id) {
-    // 非重大新闻不建档：明说原因，不让用户以为闭环坏了
-    return d.verdict_skipped
-      ? `<div style="margin-bottom:12px;font-size:11px;color:var(--text3)">🎯 未进复盘台账：${escHtml(d.verdict_skipped)}</div>`
-      : '';
-  }
-  const v = d.verification || {};
-  const days = v.horizon_days || 5;
-  const unit = v.horizon_type === 'calendar' ? '自然日' : '交易日';
-  let h = '<div style="margin-bottom:12px;padding:8px 12px;background:var(--surface2);border-radius:var(--radius-sm);border-left:3px solid var(--warn, #f59e0b);font-size:12px">';
-  h += `<div style="font-weight:600;margin-bottom:4px">🎯 已建档复盘 · ${days} ${unit}后验证（到期 ${escHtml(d.verdict_due_at || '')}）</div>`;
-  h += v.criteria
-    ? `<div style="line-height:1.6;color:var(--text2)">到期看：${escHtml(v.criteria)}</div>`
-    : '<div style="color:var(--text3)">模型未给验证口径，可在复盘页补一句「到期看什么」</div>';
-  if (v.source === 'default') h += '<div style="font-size:11px;color:var(--warn, #b45309);margin-top:4px">验证窗口为系统默认，可手动调整</div>';
-  h += '<div style="margin-top:6px"><button class="vd-link" onclick="window._openVerdictPanel()">去研判复盘页裁决 →</button></div>';
-  h += '</div>';
-  return h;
-}
-
-// ── News analysis ──
-
-export async function analyzeNews() {
-  const text = document.getElementById('analyze-news-text')?.value.trim();
-  if (!text) return;
-  const query = document.getElementById('analyze-news-q')?.value.trim() || '';
-  showLoading('analyze-news-loading');
-  document.getElementById('analyze-news-result').innerHTML = '';
-  const steps = ['① 抽取实体与指标...', '② 查询知识库...', '③ LLM 综合研判...', '④ 防幻觉校验...'];
-  let stepIdx = 0;
-  const loadingEl = document.querySelector('#analyze-news-loading p');
-  if (loadingEl) loadingEl.textContent = steps[0];
-  const progressTimer = setInterval(() => { stepIdx = Math.min(stepIdx + 1, steps.length - 1); if (loadingEl) loadingEl.textContent = steps[stepIdx]; }, 4000);
-  try {
-    const d = await api('/api/analyze/news', { text, query });
-    const s = d.structured || {};
-    let h = '<div style="margin-top:12px">';
-
-    // Verdict
-    h += `<div class="verdict-center">${verdictBadge(d.assessment)}</div>`;
-    h += renderAssessmentStats(d.assessment_stats);
-    if (d.saved_to_kb) h += `<div style="text-align:center;font-size:11px;color:var(--text3);margin-bottom:8px">💾 分析结论已存入知识库</div>`;
-    h += renderStar50Impact(d);
-    h += renderNextNode(d);
-    h += renderVerdictBasis(s);
-    h += renderProvenance(d.provenance);
-    h += renderVerdictRecord(d);
-
-    // Multi-dim impact
-    if (s.impact) {
-      const dims = [
-        { key: 'industry', icon: '🏢', label: '行业' }, { key: 'company', icon: '🏭', label: '公司' },
-        { key: 'tech', icon: '⚡', label: '技术' }, { key: 'market', icon: '📈', label: '市场' }
-      ];
-      h += '<div class="impact-grid">';
-      dims.forEach(dim => {
-        const v = s.impact[dim.key] || {};
-        h += `<div class="impact-card">
-          <div class="impact-label">${dim.icon} ${dim.label} ${directionArrow(v.direction || 'neutral')}</div>
-          <div class="impact-desc">${escHtml(v.summary || '')}</div>
-        </div>`;
+    function scrollToResult() {
+      nextTick(() => {
+        const el = document.getElementById('az-result-anchor');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
-      h += '</div>';
     }
 
-    // Key signals
-    if (s.key_signals && s.key_signals.length) {
-      h += '<div class="signal-list"><div class="signal-header">🔔 关键信号</div>';
-      s.key_signals.forEach(sig => {
-        const typeColor = sig.type === 'positive' ? 'var(--ok)' : sig.type === 'negative' ? 'var(--danger)' : 'var(--text2)';
-        h += `<div class="signal-item">
-          <span style="flex-shrink:0">${severityBar(sig.severity)}</span>
-          <span class="signal-text">${escHtml(sig.signal || '')}</span>
-          <span class="signal-type" style="color:${typeColor}">${sig.type === 'positive' ? '▲' : sig.type === 'negative' ? '▼' : '●'}</span>
-        </div>`;
-        if (sig.evidence) h += `<div style="font-size:11px;color:var(--text3);padding:0 0 4px 26px">📎 原文依据：“${escHtml(sig.evidence)}”</div>`;
-      });
-      h += '</div>';
-    }
-
-    // Analysis text
-    if (d.analysis) h += `<div class="answer-section" style="margin-bottom:12px"><h3>💡 综合分析</h3><div class="answer-text">${escHtml(d.analysis)}</div></div>`;
-
-    // Extraction stats
-    if (d.doc_type || d.entities || d.metrics) {
-      h += '<div class="stats">';
-      if (d.doc_type) h += `<div class="stat">文档类型 <strong>${escHtml(d.doc_type)}</strong></div>`;
-      const ent = d.entities || {}, met = d.metrics || {};
-      if (ent.companies?.length) h += `<div class="stat">公司 <strong>${ent.companies.map(c => escHtml(typeof c === 'string' ? c : c.name || c)).join(', ')}</strong></div>`;
-      if (ent.persons?.length) h += `<div class="stat">人物 <strong>${ent.persons.map(p => escHtml(typeof p === 'string' ? p : p.name || p)).slice(0, 3).join(', ')}</strong></div>`;
-      if (ent.ai_models?.length) h += `<div class="stat">AI模型 <strong>${ent.ai_models.map(m => escHtml(typeof m === 'string' ? m : m.name || m)).slice(0, 3).join(', ')}</strong></div>`;
-      if (met.revenue) h += `<div class="stat">营收 <strong>${escHtml(String(met.revenue))}</strong></div>`;
-      if (met.net_profit) h += `<div class="stat">净利润 <strong>${escHtml(String(met.net_profit))}</strong></div>`;
-      h += '</div>';
-    }
-
-    // Risks + Watch
-    if ((s.risks && s.risks.length) || (s.watch_next && s.watch_next.length)) {
-      h += '<div class="risk-watch-grid">';
-      if (s.risks && s.risks.length) {
-        h += '<div class="risk-box"><div class="box-title">⚠️ 风险提示</div>';
-        s.risks.forEach(r => { h += `<div class="box-item">• ${escHtml(r)}</div>`; });
-        h += '</div>';
+    async function analyzeNews() {
+      const text = newsText.value.trim();
+      if (!text || newsLoading.value) return;
+      newsLoading.value = true;
+      newsResult.value = null;
+      newsError.value = '';
+      startSteps(NEWS_STEPS, newsStep, 4000);
+      try {
+        const d = await api('/api/analyze/news', { text, query: newsQuery.value.trim() });
+        newsResult.value = d;
+        if (d.saved_to_kb) { store.learningReload++; loadHistory(); }
+        if (d.verdict_id) store.verdictReload++;   // 新建档立刻进台账，侧栏到期计数同步
+        if (d.session_id) openChat(d.session_id);
+        scrollToResult();
+      } catch (e) {
+        newsError.value = e.message;
+        toast('分析失败: ' + e.message, 'error');
       }
-      if (s.watch_next && s.watch_next.length) {
-        h += '<div class="watch-box"><div class="box-title">👁️ 后续关注</div>';
-        s.watch_next.forEach(w => { h += `<div class="box-item">• ${escHtml(w)}</div>`; });
-        h += '</div>';
+      stopSteps();
+      newsLoading.value = false;
+    }
+
+    async function analyzeTopic() {
+      const topic = topicInput.value.trim();
+      if (!topic || topicLoading.value) return;
+      topicLoading.value = true;
+      topicResult.value = null;
+      topicError.value = '';
+      startSteps(TOPIC_STEPS, topicStep, 5000);
+      try {
+        const d = await api('/api/analyze/topic', { topic, max_news: topicCount.value });
+        topicResult.value = d;
+        if (d.saved_to_kb) { store.learningReload++; loadHistory(); }
+        if (d.session_id) openChat(d.session_id);
+        scrollToResult();
+      } catch (e) {
+        topicError.value = e.message;
+        toast('调研失败: ' + e.message, 'error');
       }
-      h += '</div>';
+      stopSteps();
+      topicLoading.value = false;
     }
 
-    // KB retrieval & references (collapsed: counts by default, source text inside)
-    h += renderKbSearchInfo(d.kb_search_info, d.kb_sources);
-
-    h += '</div>';
-    document.getElementById('analyze-news-result').innerHTML = h;
-    if (d.saved_to_kb) refreshLearningHistory();
-    if (d.verdict_id) window._loadVerdicts?.();   // 新建档立刻进台账，侧栏到期计数同步
-    if (d.session_id) window._openChat?.(d.session_id);
-  } catch (e) {
-    document.getElementById('analyze-news-result').innerHTML = `<div style="margin-top:8px"><span class="tag tag-fail">Error</span> ${escHtml(e.message)}</div>`;
-    toast('分析失败: ' + e.message, 'error');
-  }
-  clearInterval(progressTimer);
-  hideLoading('analyze-news-loading');
-}
-
-// ── Topic research ──
-
-export async function analyzeTopic() {
-  const topic = document.getElementById('analyze-topic-input')?.value.trim();
-  if (!topic) return;
-  const maxNews = parseInt(document.getElementById('analyze-topic-count')?.value) || 20;
-  showLoading('analyze-topic-loading');
-  document.getElementById('analyze-topic-result').innerHTML = '';
-  const steps = ['① 提取关键词...', '② 抓取新闻...', '③ 查询知识库...', '④ LLM 综合研判...'];
-  let stepIdx = 0;
-  const loadingEl = document.querySelector('#analyze-topic-loading p');
-  const progressTimer = setInterval(() => { stepIdx = Math.min(stepIdx + 1, steps.length - 1); if (loadingEl) loadingEl.textContent = steps[stepIdx]; }, 5000);
-  try {
-    const d = await api('/api/analyze/topic', { topic, max_news: maxNews });
-    const s = d.structured || {};
-    let h = '<div style="margin-top:12px">';
-    h += `<div class="verdict-center">${verdictBadge(d.assessment)}</div>`;
-    h += renderAssessmentStats(d.assessment_stats);
-    if (d.saved_to_kb) h += `<div style="text-align:center;font-size:11px;color:var(--text3);margin-bottom:8px">💾 研判结论已存入知识库</div>`;
-    h += renderVerdictBasis(s);
-    h += renderProvenance(d.provenance);
-
-    // Stats
-    const trendDir = s.sentiment_trend || 'mixed';
-    h += `<div class="stats" style="margin-bottom:14px">
-      <div class="stat">话题 <strong>${escHtml(d.topic)}</strong></div>
-      <div class="stat">新闻 <strong>${d.news_count}</strong></div>
-      <div class="stat">情绪趋势 ${directionArrow(trendDir)} <strong style="font-size:11px">${escHtml({ improving: '回暖', deteriorating: '恶化', stable: '稳定', mixed: '分化' }[trendDir] || trendDir)}</strong></div>
-    </div>`;
-
-    // Sub-topics
-    if (s.sub_topics && s.sub_topics.length) {
-      h += '<div style="margin-bottom:14px"><div style="font-size:13px;font-weight:600;margin-bottom:6px">🧩 子话题聚类</div><div style="display:flex;flex-wrap:wrap;gap:8px">';
-      s.sub_topics.forEach(st => {
-        const sentColor = st.sentiment === 'positive' ? 'var(--ok)' : st.sentiment === 'negative' ? 'var(--danger)' : 'var(--text2)';
-        h += `<div style="padding:8px 12px;background:var(--surface2);border-radius:var(--radius-sm);border-left:3px solid ${sentColor};font-size:12px;min-width:140px">
-          <div style="font-weight:600;margin-bottom:3px">${escHtml(st.name || '')} ${sentimentPill(st.sentiment)}</div>
-          <div style="color:var(--text2);font-size:11px">${escHtml(st.summary || '')}</div>
-          ${st.evidence ? `<div style="color:var(--text3);font-size:10px;margin-top:3px">📎 ${escHtml(st.evidence)}</div>` : ''}
-        </div>`;
-      });
-      h += '</div></div>';
+    async function loadHistory() {
+      try {
+        const d = await apiGet('/api/kb/history');
+        history.count = d.count || 0;
+        history.items = d.history || [];
+        historyError.value = '';
+      } catch (e) {
+        historyError.value = e.message;
+      }
     }
 
-    // Key players
-    if (s.key_players && s.key_players.length) {
-      h += '<div style="margin-bottom:14px"><div style="font-size:13px;font-weight:600;margin-bottom:6px">👤 关键玩家</div>';
-      s.key_players.forEach(p => {
-        h += `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface2);border-radius:var(--radius-sm);font-size:12px;margin-bottom:3px">
-          <span style="font-weight:600;min-width:80px">${escHtml(p.name || '')}</span>
-          <span style="flex:1;color:var(--text2);font-size:11px">${escHtml(p.role || '')}</span>
-          ${p.mentions ? `<span class="tag tag-info">${p.mentions}次提及</span>` : ''}
-        </div>`;
-      });
-      h += '</div>';
-    }
+    watch(() => store.learningReload, loadHistory);
+    onActivated(loadHistory);
+    onUnmounted(stopSteps);
 
-    if (d.analysis) h += `<div class="answer-section" style="margin-bottom:12px"><h3>💡 综合分析</h3><div class="answer-text">${escHtml(d.analysis)}</div></div>`;
+    // ── 展示助手 ──
+    const sOf = (d) => (d && d.structured) || {};
+    const magOf = (d) => star50Magnitude(d && d.star50_impact);
+    const nextNodeOf = (d) => (d && d.next_node) || sOf(d).next_node;
+    const fmtRange = (r) => Array.isArray(r) ? `${r[0]}% ~ ${r[1]}%` : '缺失';
+    const entName = (x) => typeof x === 'string' ? x : (x && x.name) || String(x);
+    const signalColor = (t) => t === 'positive' ? 'var(--ok)' : t === 'negative' ? 'var(--danger)' : 'var(--text2)';
+    const signalArrow = (t) => t === 'positive' ? '▲' : t === 'negative' ? '▼' : '●';
+    const sentColor = (s) => s === 'positive' ? 'var(--ok)' : s === 'negative' ? 'var(--danger)' : 'var(--text2)';
+    const histType = (item) => (item.analysis_type || '').startsWith('news') ? '📰 新闻解读' : '🔍 话题调研';
+    const histColor = (a) => (a || '').includes('利好') ? '#0d8a3e' : (a || '').includes('利空') ? '#d93025' : 'var(--text2)';
+    const secs = (ms) => ((ms || 0) / 1000).toFixed(1);
+    const heroStyle = (a) => {
+      const hex = VERDICT_HEX[a] || VERDICT_HEX.neutral;
+      return { background: `linear-gradient(135deg, ${hex}16, var(--surface) 58%)`, borderColor: hex + '3d' };
+    };
+    const hasHeroSide = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped);
+    const dirColor = (dir) => dir === 'bullish' || dir === 'positive' ? 'var(--ok)'
+      : dir === 'bearish' || dir === 'negative' ? 'var(--danger)' : 'var(--border-hover)';
 
-    if (s.investment_implication) {
-      h += `<div style="padding:10px;background:rgba(78,205,196,.05);border-radius:var(--radius-sm);border:1px solid rgba(78,205,196,.15);margin-bottom:12px">
-        <div style="font-size:12px;font-weight:600;color:var(--accent);margin-bottom:4px">💰 投资启示</div>
-        <div style="font-size:12px">${escHtml(s.investment_implication)}</div>
-      </div>`;
-    }
+    return {
+      mode,
+      newsText, newsQuery, newsLoading, newsStep, newsResult, newsError, analyzeNews,
+      topicInput, topicCount, topicLoading, topicStep, topicResult, topicError, analyzeTopic,
+      history, historyError, loadHistory,
+      IMPACT_DIMS, TREND_LABELS,
+      sOf, magOf, nextNodeOf, fmtRange, entName, signalColor, signalArrow, sentColor,
+      histType, histColor, secs, gotoPanel, heroStyle, hasHeroSide, dirColor,
+    };
+  },
+  template: `
+  <div class="panel active">
+    <div class="panel-header">
+      <h2>深度分析</h2>
+      <p>粘贴新闻全文或输入话题：重大节点给科创50 影响温度（幅度区间）· 开卷追问 · 学习积累</p>
+    </div>
 
-    if (s.contrarian_signals && s.contrarian_signals.length) {
-      h += `<div style="padding:10px;background:rgba(245,158,11,.05);border-radius:var(--radius-sm);border:1px solid rgba(245,158,11,.15);margin-bottom:12px">
-        <div style="font-size:12px;font-weight:600;color:#f59e0b;margin-bottom:4px">🔄 逆向信号</div>`;
-      s.contrarian_signals.forEach(c => { h += `<div style="font-size:11px;padding:2px 0">• ${escHtml(c)}</div>`; });
-      h += '</div>';
-    }
-
-    if (s.risks && s.risks.length) {
-      h += `<div style="padding:10px;background:rgba(217,48,37,.04);border-radius:var(--radius-sm);border:1px solid rgba(217,48,37,.12);margin-bottom:12px">
-        <div style="font-size:12px;font-weight:600;color:var(--danger);margin-bottom:4px">⚠️ 风险提示</div>`;
-      s.risks.forEach(r => { h += `<div style="font-size:11px;padding:2px 0">• ${escHtml(r)}</div>`; });
-      h += '</div>';
-    }
-
-    if (d.news && d.news.length) {
-      h += `<div style="margin-top:10px;font-size:12px;color:var(--text3)">📰 相关新闻</div>`;
-      d.news.forEach(n => { h += `<div class="news-item"><h4>${escHtml(n.title)}</h4><div class="meta">${escHtml(n.source)} · ${escHtml(n.publish_time)}</div></div>`; });
-    }
-
-    // KB references (collapsed: counts by default, source text inside)
-    h += renderKbSearchInfo(d.kb_search_info, d.kb_sources);
-
-    h += '</div>';
-    document.getElementById('analyze-topic-result').innerHTML = h;
-    if (d.saved_to_kb) refreshLearningHistory();
-    if (d.session_id) window._openChat?.(d.session_id);
-  } catch (e) {
-    document.getElementById('analyze-topic-result').innerHTML = `<div style="margin-top:8px"><span class="tag tag-fail">Error</span> ${escHtml(e.message)}</div>`;
-    toast('调研失败: ' + e.message, 'error');
-  }
-  clearInterval(progressTimer);
-  hideLoading('analyze-topic-loading');
-}
-
-// ── Learning history ──
-
-export async function refreshLearningHistory() {
-  const container = document.getElementById('learningHistoryList');
-  if (!container) return;
-  try {
-    const d = await apiGet('/api/kb/history');
-    if (d.count === 0) {
-      container.innerHTML = `<div class="empty-state" style="padding:16px">
-        <div class="icon">🧠</div><p>尚未积累学习记录</p>
-        <div class="hint">每次新闻解读或话题调研的结论会自动存入知识库</div>
-      </div>`;
-      return;
-    }
-    let h = `<div style="font-size:12px;color:var(--text2);margin-bottom:10px">已积累 <strong>${d.count}</strong> 条分析结论</div>`;
-    for (const item of d.history) {
-      const type = (item.analysis_type || '').startsWith('news') ? '📰 新闻解读' : '🔍 话题调研';
-      const verdictColor = (item.assessment || '').includes('利好') ? '#0d8a3e' : (item.assessment || '').includes('利空') ? '#d93025' : 'var(--text2)';
-      h += `<div class="history-item">
-        <div class="history-header">
-          <span class="history-topic">${type}：${escHtml(item.topic || '未知话题')}</span>
-          <span class="history-verdict" style="color:${verdictColor}">${escHtml(item.assessment || '')}</span>
+    <!-- ══ 输入控制台 ══ -->
+    <div class="az-console">
+      <div class="az-tabs">
+        <div class="az-tab" :class="{ active: mode === 'news' }" @click="mode = 'news'">
+          📰 新闻解读<span class="az-tab-sub">全文 → 重大性门槛 → 利好利空 + 科创50 温度</span>
         </div>
-        <div class="history-time">⏱️ ${escHtml(item.timestamp || '')}</div>
-      </div>`;
-    }
-    container.innerHTML = h;
-  } catch (e) {
-    container.innerHTML = `<div style="color:var(--danger);font-size:12px">加载失败: ${escHtml(e.message)}</div>`;
-  }
-}
+        <div class="az-tab" :class="{ active: mode === 'topic' }" @click="mode = 'topic'">
+          🔍 话题调研<span class="az-tab-sub">话题 → 自动抓新闻 → 综合研判</span>
+        </div>
+      </div>
+
+      <div v-show="mode === 'news'" class="az-input-body">
+        <textarea class="input" v-model="newsText" rows="6" placeholder="粘贴新闻全文..."></textarea>
+        <div class="az-run-row">
+          <input class="input" v-model="newsQuery" placeholder="补充说明（可选）：想重点看什么" />
+          <button class="btn btn-primary az-run-btn" :disabled="newsLoading || !newsText.trim()" @click="analyzeNews">🧠 开始分析</button>
+        </div>
+        <div class="az-hint">抽取指标实体 → <strong>重大性硬门槛</strong>（只看科创50 指数，不做个股映射）→ 达标才给指数预期幅度（知识库佐证 50% + 自研规则/LLM 50%）与下一个重要节点；小新闻只给方向与简析，不建档</div>
+        <loading-box :show="newsLoading" :text="newsStep"></loading-box>
+        <div v-if="newsError" style="margin-top:8px"><span class="tag tag-fail">Error</span> {{ newsError }}</div>
+      </div>
+
+      <div v-show="mode === 'topic'" class="az-input-body">
+        <div class="az-run-row" style="margin-top:0">
+          <input class="input" v-model="topicInput" placeholder="话题：如 DeepSeek、半导体、国产算力..." @keydown.enter="analyzeTopic" />
+          <select class="input" v-model.number="topicCount" style="flex:none;width:90px"><option :value="10">10 条新闻</option><option :value="20">20 条新闻</option><option :value="30">30 条新闻</option></select>
+          <button class="btn btn-primary az-run-btn" :disabled="topicLoading || !topicInput.trim()" @click="analyzeTopic">🔍 开始调研</button>
+        </div>
+        <div class="az-hint">系统自动抓取近期新闻、查询知识库背景，输出<strong>子话题聚类 + 关键玩家 + 情绪趋势 + 投资启示</strong>的结构化研判</div>
+        <loading-box :show="topicLoading" :text="topicStep"></loading-box>
+        <div v-if="topicError" style="margin-top:8px"><span class="tag tag-fail">Error</span> {{ topicError }}</div>
+      </div>
+    </div>
+
+    <!-- ══ 新闻解读结果 ══ -->
+    <div v-if="mode === 'news' && newsResult" id="az-result-anchor" class="az-result">
+
+      <!-- 结论 Hero：左结论 / 右行动 -->
+      <div class="az-hero" :class="{ 'az-hero-single': !hasHeroSide(newsResult) }" :style="heroStyle(newsResult.assessment)">
+        <div class="az-hero-main">
+          <div class="az-verdict-row">
+            <verdict-badge :value="newsResult.assessment"></verdict-badge>
+            <span v-if="newsResult.materiality && newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
+            <span v-if="newsResult.materiality" class="az-chip" :style="{ color: newsResult.materiality.is_material ? 'var(--ok)' : 'var(--text3)' }">{{ newsResult.materiality.is_material ? '重大节点' : '非重大' }} {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
+          </div>
+
+          <template v-if="magOf(newsResult)">
+            <div class="az-mag" :style="{ color: magOf(newsResult).color }">{{ magOf(newsResult).text }}</div>
+            <div class="az-mag-sub">{{ newsResult.star50_impact.horizon_days || '?' }} {{ newsResult.star50_impact.horizon_type === 'calendar' ? '自然日' : '交易日' }}内 · {{ newsResult.star50_impact.index_name || '科创50' }} <code>{{ newsResult.star50_impact.index_code || '' }}</code></div>
+            <div v-if="newsResult.star50_impact.degraded" class="az-warn">⚠️ LLM 未给出可用幅度，仅用自研规则侧估算（降级）</div>
+            <div v-if="newsResult.star50_impact.basis" class="az-basis">幅度依据：{{ newsResult.star50_impact.basis }}</div>
+            <div v-if="newsResult.star50_impact.transmission" class="az-trans">传导：{{ newsResult.star50_impact.transmission }}</div>
+            <div v-for="(w, i) in newsResult.star50_impact.warnings || []" :key="i" class="az-warn">🔍 {{ w }}</div>
+          </template>
+          <template v-else>
+            <div class="az-minor-note">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不追求准确率，也不进复盘台账）</div>
+            <div v-if="((newsResult.materiality || {}).reasons || []).length" class="az-reasons">
+              <div v-for="(r, i) in newsResult.materiality.reasons" :key="i">• {{ r }}</div>
+            </div>
+          </template>
+        </div>
+
+        <div v-if="hasHeroSide(newsResult)" class="az-hero-side">
+          <div v-if="nextNodeOf(newsResult) && nextNodeOf(newsResult).in_days" class="az-side-card" style="border-left:3px solid var(--accent)">
+            <div class="az-side-title">⏭ 下一个重要节点
+              <span class="az-chip" style="color:var(--accent)">{{ nextNodeOf(newsResult).in_days }} {{ nextNodeOf(newsResult).horizon_type === 'calendar' ? '自然日' : '交易日' }}后</span>
+              <span v-if="nextNodeOf(newsResult).source === 'fallback'" style="font-size:10px;color:var(--text3);font-weight:400">系统兜底</span>
+            </div>
+            <div class="az-side-event">{{ nextNodeOf(newsResult).event || '待补充' }}</div>
+            <div v-if="nextNodeOf(newsResult).criteria" class="az-side-sub">届时看：{{ nextNodeOf(newsResult).criteria }}</div>
+            <div class="az-side-note">相对窗口，非公告日历日期；到期去「研判复盘」页裁决</div>
+          </div>
+
+          <div v-if="newsResult.verdict_id" class="az-side-card" style="border-left:3px solid var(--warn)">
+            <div class="az-side-title">🎯 已建档复盘 · {{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}后验证</div>
+            <div class="az-side-sub">到期 {{ newsResult.verdict_due_at || '' }}</div>
+            <div v-if="(newsResult.verification || {}).criteria" class="az-side-sub">到期看：{{ newsResult.verification.criteria }}</div>
+            <div v-else class="az-side-note">模型未给验证口径，可在复盘页补一句「到期看什么」</div>
+            <div v-if="(newsResult.verification || {}).source === 'default'" class="az-warn">验证窗口为系统默认，可手动调整</div>
+            <div style="margin-top:8px"><button class="vd-link" @click="gotoPanel('verdict')">去研判复盘页裁决 →</button></div>
+          </div>
+          <div v-else-if="newsResult.verdict_skipped" class="az-side-card">
+            <div class="az-side-title" style="margin-bottom:2px">🎯 未进复盘台账</div>
+            <div class="az-side-note" style="margin-top:0">{{ newsResult.verdict_skipped }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 元信息条 -->
+      <div class="az-meta-strip">
+        <template v-if="newsResult.assessment_stats">
+          <span>⏱ {{ secs(newsResult.assessment_stats.elapsed_ms) }}s</span>
+          <span v-if="newsResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ newsResult.assessment_stats.attempts - 1 }} 次</span>
+          <span v-if="newsResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
+          <span v-if="newsResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超3000字已截断</span>
+        </template>
+        <span v-if="newsResult.saved_to_kb">💾 结论已存入知识库</span>
+        <span v-if="(newsResult.kb_sources || []).length">📚 知识库参考 {{ newsResult.kb_sources.length }} 条</span>
+        <span v-else>📚 知识库未命中</span>
+      </div>
+
+      <div v-if="((newsResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
+        🔍 输出校验警告 ({{ newsResult.assessment_stats.validation_warnings.length }})：
+        <div v-for="(w, i) in newsResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
+      </div>
+
+      <!-- 判定依据 -->
+      <template v-if="sOf(newsResult).verdict">
+        <div v-if="sOf(newsResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
+        <div v-if="!sOf(newsResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
+        <div v-else class="az-block">
+          <div class="az-block-title">🧭 判定依据</div>
+          <div class="az-reasoning">{{ sOf(newsResult).verdict_reasoning }}</div>
+        </div>
+      </template>
+
+      <!-- 多维影响 -->
+      <div v-if="sOf(newsResult).impact" class="az-block">
+        <div class="az-block-title">🧭 多维影响</div>
+        <div class="az-impact-grid">
+          <div v-for="dim in IMPACT_DIMS" :key="dim.key" class="az-impact-card" :style="{ borderTopColor: dirColor((sOf(newsResult).impact[dim.key] || {}).direction) }">
+            <div class="az-impact-head"><span>{{ dim.icon }} {{ dim.label }}</span><direction-arrow :dir="(sOf(newsResult).impact[dim.key] || {}).direction || 'neutral'"></direction-arrow></div>
+            <div class="az-impact-desc">{{ (sOf(newsResult).impact[dim.key] || {}).summary || '—' }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 关键信号 -->
+      <div v-if="(sOf(newsResult).key_signals || []).length" class="az-block">
+        <div class="az-block-title">🔔 关键信号</div>
+        <div v-for="(sig, i) in sOf(newsResult).key_signals" :key="i" class="az-signal">
+          <span style="flex-shrink:0;padding-top:3px"><severity-bar :level="sig.severity"></severity-bar></span>
+          <div class="az-signal-text">
+            {{ sig.signal || '' }}
+            <div v-if="sig.evidence" class="az-signal-evidence">📎 原文依据：“{{ sig.evidence }}”</div>
+          </div>
+          <span class="az-signal-arrow" :style="{ color: signalColor(sig.type) }">{{ signalArrow(sig.type) }}</span>
+        </div>
+      </div>
+
+      <div v-if="newsResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ newsResult.analysis }}</div></div>
+
+      <!-- 抽取统计 -->
+      <div v-if="newsResult.doc_type || newsResult.entities || newsResult.metrics" class="stats">
+        <div v-if="newsResult.doc_type" class="stat">文档类型 <strong>{{ newsResult.doc_type }}</strong></div>
+        <div v-if="((newsResult.entities || {}).companies || []).length" class="stat">公司 <strong>{{ newsResult.entities.companies.map(entName).join(', ') }}</strong></div>
+        <div v-if="((newsResult.entities || {}).persons || []).length" class="stat">人物 <strong>{{ newsResult.entities.persons.slice(0, 3).map(entName).join(', ') }}</strong></div>
+        <div v-if="((newsResult.entities || {}).ai_models || []).length" class="stat">AI模型 <strong>{{ newsResult.entities.ai_models.slice(0, 3).map(entName).join(', ') }}</strong></div>
+        <div v-if="(newsResult.metrics || {}).revenue" class="stat">营收 <strong>{{ newsResult.metrics.revenue }}</strong></div>
+        <div v-if="(newsResult.metrics || {}).net_profit" class="stat">净利润 <strong>{{ newsResult.metrics.net_profit }}</strong></div>
+      </div>
+
+      <!-- 风险 + 后续关注 -->
+      <div v-if="(sOf(newsResult).risks || []).length || (sOf(newsResult).watch_next || []).length" class="risk-watch-grid" style="margin-bottom:16px">
+        <div v-if="(sOf(newsResult).risks || []).length" class="risk-box">
+          <div class="box-title">⚠️ 风险提示</div>
+          <div v-for="(r, i) in sOf(newsResult).risks" :key="i" class="box-item">• {{ r }}</div>
+        </div>
+        <div v-if="(sOf(newsResult).watch_next || []).length" class="watch-box">
+          <div class="box-title">👁️ 后续关注</div>
+          <div v-for="(w, i) in sOf(newsResult).watch_next" :key="i" class="box-item">• {{ w }}</div>
+        </div>
+      </div>
+
+      <!-- 技术明细（融合过程 + KB 参考，默认收起，不干扰主结论）-->
+      <details v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis || newsResult.kb_search_info" class="az-tech">
+        <summary>🔬 技术明细：融合过程、幅度口径与知识库参考</summary>
+        <div class="az-tech-body">
+          <template v-if="(newsResult.judgment_trace || {}).magnitude">
+            <div>规则基线 {{ fmtRange(newsResult.judgment_trace.magnitude.rule_range) }} → KB 校准 {{ fmtRange(newsResult.judgment_trace.magnitude.kb_range) }}；LLM 预期 {{ fmtRange(newsResult.judgment_trace.magnitude.llm_range) }} → 自研侧 {{ fmtRange(newsResult.judgment_trace.magnitude.self_range) }} → <strong>融合 {{ fmtRange(newsResult.judgment_trace.magnitude.fused_range) }}</strong></div>
+            <div>系数：强度 {{ newsResult.judgment_trace.magnitude.intensity_factor ?? '—' }} · 影响面传导 {{ newsResult.judgment_trace.magnitude.transmission_factor ?? '—' }} · KB 佐证 {{ newsResult.judgment_trace.magnitude.kb_factor ?? '—' }}</div>
+          </template>
+          <div v-if="(newsResult.star50_impact || {}).magnitude_basis">⚖️ {{ newsResult.star50_impact.magnitude_basis }}</div>
+          <template v-if="magOf(newsResult) && ((newsResult.materiality || {}).reasons || []).length">
+            <div v-for="(r, i) in newsResult.materiality.reasons" :key="i">• {{ r }}</div>
+          </template>
+          <kb-ref-panel :info="newsResult.kb_search_info" :sources="newsResult.kb_sources"></kb-ref-panel>
+        </div>
+      </details>
+    </div>
+
+    <!-- ══ 话题调研结果 ══ -->
+    <div v-if="mode === 'topic' && topicResult" id="az-result-anchor" class="az-result">
+
+      <div class="az-hero az-hero-single" :style="heroStyle(topicResult.assessment)">
+        <div class="az-hero-main">
+          <div class="az-verdict-row">
+            <verdict-badge :value="topicResult.assessment"></verdict-badge>
+            <span class="az-chip">📰 {{ topicResult.news_count }} 条新闻</span>
+            <span class="az-chip">情绪趋势 <direction-arrow :dir="sOf(topicResult).sentiment_trend || 'mixed'"></direction-arrow> {{ TREND_LABELS[sOf(topicResult).sentiment_trend || 'mixed'] || (sOf(topicResult).sentiment_trend || 'mixed') }}</span>
+          </div>
+          <div class="az-mag" style="font-size:22px">{{ topicResult.topic }}</div>
+        </div>
+      </div>
+
+      <div class="az-meta-strip">
+        <template v-if="topicResult.assessment_stats">
+          <span>⏱ {{ secs(topicResult.assessment_stats.elapsed_ms) }}s</span>
+          <span v-if="topicResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ topicResult.assessment_stats.attempts - 1 }} 次</span>
+          <span v-if="topicResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
+          <span v-if="topicResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超3000字已截断</span>
+        </template>
+        <span v-if="topicResult.saved_to_kb">💾 研判结论已存入知识库</span>
+      </div>
+
+      <div v-if="((topicResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
+        🔍 输出校验警告 ({{ topicResult.assessment_stats.validation_warnings.length }})：
+        <div v-for="(w, i) in topicResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
+      </div>
+
+      <template v-if="sOf(topicResult).verdict">
+        <div v-if="sOf(topicResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
+        <div v-if="!sOf(topicResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
+        <div v-else class="az-block">
+          <div class="az-block-title">🧭 判定依据</div>
+          <div class="az-reasoning">{{ sOf(topicResult).verdict_reasoning }}</div>
+        </div>
+      </template>
+
+      <provenance-note :prov="topicResult.provenance"></provenance-note>
+
+      <!-- 子话题聚类 -->
+      <div v-if="(sOf(topicResult).sub_topics || []).length" class="az-block">
+        <div class="az-block-title">🧩 子话题聚类</div>
+        <div class="az-subtopics">
+          <div v-for="(st, i) in sOf(topicResult).sub_topics" :key="i" class="az-subtopic" :style="{ borderLeftColor: sentColor(st.sentiment) }">
+            <div class="az-subtopic-name">{{ st.name || '' }} <sentiment-pill :value="st.sentiment"></sentiment-pill></div>
+            <div class="az-subtopic-desc">{{ st.summary || '' }}</div>
+            <div v-if="st.evidence" class="az-subtopic-evidence">📎 {{ st.evidence }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 关键玩家 -->
+      <div v-if="(sOf(topicResult).key_players || []).length" class="az-block">
+        <div class="az-block-title">👤 关键玩家</div>
+        <div v-for="(p, i) in sOf(topicResult).key_players" :key="i" class="az-player">
+          <span class="az-player-name">{{ p.name || '' }}</span>
+          <span class="az-player-role">{{ p.role || '' }}</span>
+          <span v-if="p.mentions" class="tag tag-info">{{ p.mentions }}次提及</span>
+        </div>
+      </div>
+
+      <div v-if="topicResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ topicResult.analysis }}</div></div>
+
+      <div v-if="sOf(topicResult).investment_implication" class="az-callout" style="background:rgba(78,205,196,.05);border-color:rgba(78,205,196,.2)">
+        <div class="az-callout-title" style="color:var(--accent2)">💰 投资启示</div>
+        {{ sOf(topicResult).investment_implication }}
+      </div>
+
+      <div v-if="(sOf(topicResult).contrarian_signals || []).length" class="az-callout" style="background:rgba(245,158,11,.05);border-color:rgba(245,158,11,.2)">
+        <div class="az-callout-title" style="color:#f59e0b">🔄 逆向信号</div>
+        <div v-for="(c, i) in sOf(topicResult).contrarian_signals" :key="i" style="padding:2px 0">• {{ c }}</div>
+      </div>
+
+      <div v-if="(sOf(topicResult).risks || []).length" class="az-callout" style="background:rgba(255,107,107,.04);border-color:rgba(255,107,107,.18)">
+        <div class="az-callout-title" style="color:var(--danger)">⚠️ 风险提示</div>
+        <div v-for="(r, i) in sOf(topicResult).risks" :key="i" style="padding:2px 0">• {{ r }}</div>
+      </div>
+
+      <template v-if="(topicResult.news || []).length">
+        <div class="az-block-title" style="margin-top:14px">📰 相关新闻</div>
+        <div v-for="(n, i) in topicResult.news" :key="i" class="news-item"><h4>{{ n.title }}</h4><div class="meta">{{ n.source }} · {{ n.publish_time }}</div></div>
+      </template>
+
+      <kb-ref-panel :info="topicResult.kb_search_info" :sources="topicResult.kb_sources"></kb-ref-panel>
+    </div>
+
+    <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">开卷检索新证据 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>
+    <chat-panel></chat-panel>
+
+    <collapse-section title="学习积累" icon="📚" desc="系统从分析中自动积累的知识" collapsible default-collapsed>
+      <collapse-card cid="card-learning-history">
+        <template #header><h3 style="margin:0"><span class="card-icon">📖</span> 学习历史</h3><button class="btn btn-secondary btn-xs" @click.stop="loadHistory">刷新</button></template>
+        <div v-if="historyError" style="color:var(--danger);font-size:12px">加载失败: {{ historyError }}</div>
+        <empty-state v-else-if="history.count === 0" icon="🧠" text="尚未积累学习记录" hint="每次新闻解读或话题调研的结论会自动存入知识库" compact></empty-state>
+        <template v-else>
+          <div style="font-size:12px;color:var(--text2);margin-bottom:10px">已积累 <strong>{{ history.count }}</strong> 条分析结论</div>
+          <div v-for="(item, i) in history.items" :key="i" class="history-item">
+            <div class="history-header">
+              <span class="history-topic">{{ histType(item) }}：{{ item.topic || '未知话题' }}</span>
+              <span class="history-verdict" :style="{ color: histColor(item.assessment) }">{{ item.assessment || '' }}</span>
+            </div>
+            <div class="history-time">⏱️ {{ item.timestamp || '' }}</div>
+          </div>
+        </template>
+      </collapse-card>
+    </collapse-section>
+  </div>`,
+};

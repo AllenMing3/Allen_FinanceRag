@@ -1,4 +1,4 @@
-// FinRAG — api.js | Unified API layer
+// FinRAG — api.js | Unified API layer (fetch wrappers, no DOM)
 
 /**
  * POST JSON request with error handling
@@ -39,20 +39,4 @@ export async function apiGet(path) {
 export async function apiDelete(path) {
   const resp = await fetch(path, { method: 'DELETE' });
   return resp.json();
-}
-
-/**
- * Show loading indicator
- */
-export function showLoading(id) {
-  const el = document.getElementById(id);
-  if (el) el.classList.add('show');
-}
-
-/**
- * Hide loading indicator
- */
-export function hideLoading(id) {
-  const el = document.getElementById(id);
-  if (el) el.classList.remove('show');
 }
