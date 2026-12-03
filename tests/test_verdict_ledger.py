@@ -190,12 +190,33 @@ class TestLedgerRoundTrip:
 
     def test_list_filter_and_order(self, tmp_path):
         p = str(tmp_path / "led.json")
-        a = _record(p, topic="A")
-        b = _record(p, topic="B")
+        a = _record(p, topic="A", news_text="资料A：寒武纪获大额订单")
+        b = _record(p, topic="B", news_text="资料B：海光信息发布新一代芯片")
         ledger.save_review(b["id"], "inconclusive", path=p)
         assert [e["id"] for e in ledger.list_entries("reviewed", path=p)] == [b["id"]]
         assert [e["id"] for e in ledger.list_entries("pending", path=p)] == [a["id"]]
         assert len(ledger.list_entries("all", path=p)) == 2
+
+    def test_same_material_reuses_entry(self, tmp_path):
+        """同一份资料去重：重析复用未裁决建档；裁决后重析开新周期。"""
+        p = str(tmp_path / "led.json")
+        a = _record(p)
+        b = _record(p)
+        assert b["id"] == a["id"] and b["deduplicated"] is True
+        assert b["reanalyze_count"] == 1
+        assert len(ledger.list_entries(path=p)) == 1
+        ledger.save_review(a["id"], "correct", path=p)
+        c = _record(p)
+        assert c["id"] != a["id"] and not c.get("deduplicated")
+        assert len(ledger.list_entries(path=p)) == 2
+
+    def test_boilerplate_variant_reuses_entry(self, tmp_path):
+        """同一资料加标题/网页样板后重析，shingle 包含度仍判同。"""
+        p = str(tmp_path / "led.json")
+        body = "某公司宣布新一代芯片量产，性能较上代提升四倍，获多家头部客户订单。" * 6
+        a = _record(p, news_text=body)
+        b = _record(p, news_text="首页 新闻 公告 发布时间 2026-12-03 分类 半导体 " + body)
+        assert b["id"] == a["id"] and b["deduplicated"] is True
 
 
 # ===================== 行情参考（stub K 线，手算 oracle） =====================

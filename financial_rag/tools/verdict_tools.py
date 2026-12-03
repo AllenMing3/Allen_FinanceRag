@@ -75,6 +75,7 @@ def record_news_verdict(
         "due_is_estimate": entry["due_is_estimate"],
         "target_name": entry["target_name"],
         "market": entry["market"],
+        "deduplicated": entry.get("deduplicated", False),
         "entry": entry,
     }
 

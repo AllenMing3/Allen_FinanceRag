@@ -14,6 +14,7 @@ import os
 import json
 import math
 import uuid
+import hashlib
 import logging
 import threading
 from datetime import datetime, date, timedelta
@@ -232,6 +233,47 @@ def summarize(entries: list) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 同一份资料去重：精确指纹 + 内容 shingle 包含度（对标题/网页样板不敏感）
+# ---------------------------------------------------------------------------
+
+_SHINGLE_K = 10
+_SHINGLE_CAP = 48
+_DUP_CONTAINMENT = 0.55
+
+
+def _norm_text(text: str) -> str:
+    return "".join((text or "").split()).lower()
+
+
+def _news_fingerprint(text: str) -> str:
+    norm = _norm_text(text)
+    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:16] if norm else ""
+
+
+def _news_shingles(text: str) -> list:
+    """内容 10-gram 的 min-hash 采样：与位置无关，同一资料加了标题/样板仍可匹配。"""
+    norm = _norm_text(text)
+    if len(norm) < _SHINGLE_K:
+        return []
+    grams = {hashlib.sha1(norm[i:i + _SHINGLE_K].encode("utf-8")).hexdigest()[:10]
+             for i in range(len(norm) - _SHINGLE_K + 1)}
+    return sorted(grams)[:_SHINGLE_CAP]
+
+
+def _same_material(entry: dict, fingerprint: str, shingles: list, excerpt: str) -> bool:
+    """同一份资料判定：精确指纹 > shingle 包含度 > 旧条目摘要完全一致。"""
+    if fingerprint and entry.get("news_fingerprint") == fingerprint:
+        return True
+    old_sh = entry.get("news_shingles") or []
+    if shingles and old_sh:
+        inter = len(set(shingles) & set(old_sh))
+        if inter / min(len(shingles), len(old_sh)) >= _DUP_CONTAINMENT:
+            return True
+    # 旧条目无指纹/shingle：退回摘要精确匹配（只抓完全相同的粘贴）
+    return bool(excerpt) and entry.get("news_excerpt") == excerpt
+
+
+# ---------------------------------------------------------------------------
 # 建档 / 裁决 / 改窗口 / 行情快照
 # ---------------------------------------------------------------------------
 
@@ -263,13 +305,18 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     due_at, is_estimate = compute_due(created_at, verification)
     verdict_id = f"vd_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    fingerprint = _news_fingerprint(news_text)
+    shingles = _news_shingles(news_text)
+    excerpt = (news_text or "")[:300]
 
     entry = {
         "id": verdict_id,
         "session_id": session_id or "",
         "created_at": created_at,
         "topic": (topic or "")[:50],
-        "news_excerpt": (news_text or "")[:300],
+        "news_excerpt": excerpt,
+        "news_fingerprint": fingerprint,
+        "news_shingles": shingles,
         "verdict": structured.get("verdict") or assessment or "",
         "confidence": confidence or structured.get("confidence", ""),
         "verdict_reasoning": structured.get("verdict_reasoning", ""),
@@ -292,6 +339,43 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
 
     with _lock:
         data = load_ledger(path)
+        # 同一份资料去重：复用未裁决的既有建档，刷新结论不新增条目；
+        # 已裁决的是历史快照不动，重新分析开新周期
+        dup = None
+        if fingerprint or shingles:
+            candidates = [e for e in data["entries"].values()
+                          if not e.get("review") and _same_material(e, fingerprint, shingles, excerpt)]
+            if candidates:
+                dup = max(candidates, key=lambda e: e.get("created_at", ""))
+        if dup is not None:
+            dup.update({
+                "session_id": session_id or dup.get("session_id", ""),
+                "verdict": entry["verdict"],
+                "confidence": entry["confidence"],
+                "verdict_reasoning": entry["verdict_reasoning"],
+                "analysis_path": entry["analysis_path"],
+                "degraded": entry["degraded"],
+                "star50_impact": entry["star50_impact"],
+                "materiality": entry["materiality"],
+                "next_node": entry["next_node"],
+                "news_fingerprint": fingerprint or dup.get("news_fingerprint", ""),
+                "news_shingles": shingles or dup.get("news_shingles", []),
+                "reanalyze_count": dup.get("reanalyze_count", 0) + 1,
+                "last_analyzed_at": created_at,
+            })
+            # 验证窗口未手动改过才跟随新结论；改过的保留用户口径
+            if not dup.get("window_edited"):
+                dup.update({
+                    "verification": verification, "target_name": target_name,
+                    "ts_code": ts_code, "market": market,
+                    "due_at": due_at, "due_is_estimate": is_estimate,
+                })
+            _save_ledger(data, path)
+            logger.info(f"[Verdict] 同一资料复用建档: {dup['id']} "
+                        f"(重析 {dup['reanalyze_count']} 次) → {dup['verdict']}")
+            out = _decorate(dup)
+            out["deduplicated"] = True
+            return out
         data["entries"][verdict_id] = entry
         _save_ledger(data, path)
     logger.info(f"[Verdict] 建档: {verdict_id} {topic!r} → {entry['verdict']} "

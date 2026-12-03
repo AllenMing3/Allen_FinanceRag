@@ -357,6 +357,8 @@ def api_analyze_news(req: AnalyzeNewsRequest):
                 result["verdict_id"] = rec["verdict_id"]
                 result["verification"] = rec["verification"]
                 result["verdict_due_at"] = rec["due_at"]
+                if rec.get("deduplicated"):
+                    result["verdict_reused"] = True   # 同一份资料复用既有建档，前端提示不新增
             elif rec:
                 logger.warning(f"[API] /analyze/news 研判建档失败: {rec.get('error')}")
     except Exception as e:
