@@ -146,6 +146,9 @@ export const AnalyzePanel = {
     const hasHeroSide = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped);
     const dirColor = (dir) => dir === 'bullish' || dir === 'positive' ? 'var(--ok)'
       : dir === 'bearish' || dir === 'negative' ? 'var(--danger)' : 'var(--border-hover)';
+    // 右栏「信号与风险」卡：有任一内容才占列，否则左栏独占全宽
+    const hasWatch = (d) => { const s = sOf(d); return !!((s.key_signals || []).length || (s.risks || []).length || (s.watch_next || []).length); };
+    const hasTopicSide = (d) => { const s = sOf(d); return !!(s.investment_implication || (s.contrarian_signals || []).length || (s.risks || []).length); };
 
     return {
       mode,
@@ -154,7 +157,7 @@ export const AnalyzePanel = {
       history, historyError, loadHistory,
       IMPACT_DIMS, TREND_LABELS,
       sOf, magOf, nextNodeOf, fmtRange, entName, signalColor, signalArrow, sentColor,
-      histType, histColor, secs, gotoPanel, heroStyle, hasHeroSide, dirColor,
+      histType, histColor, secs, gotoPanel, heroStyle, hasHeroSide, dirColor, hasWatch, hasTopicSide,
     };
   },
   template: `
@@ -239,6 +242,7 @@ export const AnalyzePanel = {
 
           <div v-if="newsResult.verdict_id" class="az-side-card" style="border-left:3px solid var(--warn)">
             <div class="az-side-title">🎯 已建档复盘 · {{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}后验证</div>
+            <div v-if="newsResult.verdict_reused" class="az-side-note" style="margin-top:0">♻️ 同一份资料已建档：复用并刷新结论，不新增条目</div>
             <div class="az-side-sub">到期 {{ newsResult.verdict_due_at || '' }}</div>
             <div v-if="(newsResult.verification || {}).criteria" class="az-side-sub">到期看：{{ newsResult.verification.criteria }}</div>
             <div v-else class="az-side-note">模型未给验证口径，可在复盘页补一句「到期看什么」</div>
@@ -270,63 +274,74 @@ export const AnalyzePanel = {
         <div v-for="(w, i) in newsResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
       </div>
 
-      <!-- 判定依据 -->
-      <template v-if="sOf(newsResult).verdict">
-        <div v-if="sOf(newsResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
-        <div v-if="!sOf(newsResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
-        <div v-else class="az-block">
-          <div class="az-block-title">🧭 判定依据</div>
-          <div class="az-reasoning">{{ sOf(newsResult).verdict_reasoning }}</div>
-        </div>
-      </template>
+      <!-- 双栏正文：左分析主线（依据→影响→综合）/ 右信号与风险 -->
+      <div class="az-columns" :class="{ 'az-columns-single': !hasWatch(newsResult) }">
+        <div class="az-col-main">
+          <!-- 判定依据 -->
+          <template v-if="sOf(newsResult).verdict">
+            <div v-if="sOf(newsResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
+            <div v-if="!sOf(newsResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
+            <div v-else class="az-block">
+              <div class="az-block-title">🧭 判定依据</div>
+              <div class="az-reasoning">{{ sOf(newsResult).verdict_reasoning }}</div>
+            </div>
+          </template>
 
-      <!-- 多维影响 -->
-      <div v-if="sOf(newsResult).impact" class="az-block">
-        <div class="az-block-title">🧭 多维影响</div>
-        <div class="az-impact-grid">
-          <div v-for="dim in IMPACT_DIMS" :key="dim.key" class="az-impact-card" :style="{ borderTopColor: dirColor((sOf(newsResult).impact[dim.key] || {}).direction) }">
-            <div class="az-impact-head"><span>{{ dim.icon }} {{ dim.label }}</span><direction-arrow :dir="(sOf(newsResult).impact[dim.key] || {}).direction || 'neutral'"></direction-arrow></div>
-            <div class="az-impact-desc">{{ (sOf(newsResult).impact[dim.key] || {}).summary || '—' }}</div>
+          <!-- 多维影响 -->
+          <div v-if="sOf(newsResult).impact" class="az-block">
+            <div class="az-block-title">🧭 多维影响</div>
+            <div class="az-impact-grid">
+              <div v-for="dim in IMPACT_DIMS" :key="dim.key" class="az-impact-card" :style="{ borderTopColor: dirColor((sOf(newsResult).impact[dim.key] || {}).direction) }">
+                <div class="az-impact-head"><span>{{ dim.icon }} {{ dim.label }}</span><direction-arrow :dir="(sOf(newsResult).impact[dim.key] || {}).direction || 'neutral'"></direction-arrow></div>
+                <div class="az-impact-desc">{{ (sOf(newsResult).impact[dim.key] || {}).summary || '—' }}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 综合分析 -->
+          <div v-if="newsResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ newsResult.analysis }}</div></div>
+        </div>
+
+        <div v-if="hasWatch(newsResult)" class="az-col-side">
+          <div class="az-watch-card">
+            <div class="az-watch-title">👁 信号与风险</div>
+            <div v-if="(sOf(newsResult).key_signals || []).length" class="az-watch-sec">
+              <div class="az-watch-sub">🔔 关键信号</div>
+              <div v-for="(sig, i) in sOf(newsResult).key_signals" :key="i" class="az-signal">
+                <span style="flex-shrink:0;padding-top:3px"><severity-bar :level="sig.severity"></severity-bar></span>
+                <div class="az-signal-text">
+                  {{ sig.signal || '' }}
+                  <div v-if="sig.evidence" class="az-signal-evidence">📎 原文依据：“{{ sig.evidence }}”</div>
+                </div>
+                <span class="az-signal-arrow" :style="{ color: signalColor(sig.type) }">{{ signalArrow(sig.type) }}</span>
+              </div>
+            </div>
+            <div v-if="(sOf(newsResult).risks || []).length" class="az-watch-sec">
+              <div class="az-watch-sub" style="color:var(--danger)">⚠️ 风险提示</div>
+              <div v-for="(r, i) in sOf(newsResult).risks" :key="i" class="az-watch-item">• {{ r }}</div>
+            </div>
+            <div v-if="(sOf(newsResult).watch_next || []).length" class="az-watch-sec">
+              <div class="az-watch-sub">👁 后续关注</div>
+              <div v-for="(w, i) in sOf(newsResult).watch_next" :key="i" class="az-watch-item">• {{ w }}</div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- 关键信号 -->
-      <div v-if="(sOf(newsResult).key_signals || []).length" class="az-block">
-        <div class="az-block-title">🔔 关键信号</div>
-        <div v-for="(sig, i) in sOf(newsResult).key_signals" :key="i" class="az-signal">
-          <span style="flex-shrink:0;padding-top:3px"><severity-bar :level="sig.severity"></severity-bar></span>
-          <div class="az-signal-text">
-            {{ sig.signal || '' }}
-            <div v-if="sig.evidence" class="az-signal-evidence">📎 原文依据：“{{ sig.evidence }}”</div>
+      <!-- 抽取统计（原始抽取数据，默认收起）-->
+      <details v-if="newsResult.doc_type || newsResult.entities || newsResult.metrics" class="az-tech">
+        <summary>🧾 抽取统计：文档类型 / 实体 / 财务指标</summary>
+        <div class="az-tech-body">
+          <div class="stats">
+            <div v-if="newsResult.doc_type" class="stat">文档类型 <strong>{{ newsResult.doc_type }}</strong></div>
+            <div v-if="((newsResult.entities || {}).companies || []).length" class="stat">公司 <strong>{{ newsResult.entities.companies.map(entName).join(', ') }}</strong></div>
+            <div v-if="((newsResult.entities || {}).persons || []).length" class="stat">人物 <strong>{{ newsResult.entities.persons.slice(0, 3).map(entName).join(', ') }}</strong></div>
+            <div v-if="((newsResult.entities || {}).ai_models || []).length" class="stat">AI模型 <strong>{{ newsResult.entities.ai_models.slice(0, 3).map(entName).join(', ') }}</strong></div>
+            <div v-if="(newsResult.metrics || {}).revenue" class="stat">营收 <strong>{{ newsResult.metrics.revenue }}</strong></div>
+            <div v-if="(newsResult.metrics || {}).net_profit" class="stat">净利润 <strong>{{ newsResult.metrics.net_profit }}</strong></div>
           </div>
-          <span class="az-signal-arrow" :style="{ color: signalColor(sig.type) }">{{ signalArrow(sig.type) }}</span>
         </div>
-      </div>
-
-      <div v-if="newsResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ newsResult.analysis }}</div></div>
-
-      <!-- 抽取统计 -->
-      <div v-if="newsResult.doc_type || newsResult.entities || newsResult.metrics" class="stats">
-        <div v-if="newsResult.doc_type" class="stat">文档类型 <strong>{{ newsResult.doc_type }}</strong></div>
-        <div v-if="((newsResult.entities || {}).companies || []).length" class="stat">公司 <strong>{{ newsResult.entities.companies.map(entName).join(', ') }}</strong></div>
-        <div v-if="((newsResult.entities || {}).persons || []).length" class="stat">人物 <strong>{{ newsResult.entities.persons.slice(0, 3).map(entName).join(', ') }}</strong></div>
-        <div v-if="((newsResult.entities || {}).ai_models || []).length" class="stat">AI模型 <strong>{{ newsResult.entities.ai_models.slice(0, 3).map(entName).join(', ') }}</strong></div>
-        <div v-if="(newsResult.metrics || {}).revenue" class="stat">营收 <strong>{{ newsResult.metrics.revenue }}</strong></div>
-        <div v-if="(newsResult.metrics || {}).net_profit" class="stat">净利润 <strong>{{ newsResult.metrics.net_profit }}</strong></div>
-      </div>
-
-      <!-- 风险 + 后续关注 -->
-      <div v-if="(sOf(newsResult).risks || []).length || (sOf(newsResult).watch_next || []).length" class="risk-watch-grid" style="margin-bottom:16px">
-        <div v-if="(sOf(newsResult).risks || []).length" class="risk-box">
-          <div class="box-title">⚠️ 风险提示</div>
-          <div v-for="(r, i) in sOf(newsResult).risks" :key="i" class="box-item">• {{ r }}</div>
-        </div>
-        <div v-if="(sOf(newsResult).watch_next || []).length" class="watch-box">
-          <div class="box-title">👁️ 后续关注</div>
-          <div v-for="(w, i) in sOf(newsResult).watch_next" :key="i" class="box-item">• {{ w }}</div>
-        </div>
-      </div>
+      </details>
 
       <!-- 技术明细（融合过程 + KB 参考，默认收起，不干扰主结论）-->
       <details v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis || newsResult.kb_search_info" class="az-tech">
@@ -374,60 +389,72 @@ export const AnalyzePanel = {
         <div v-for="(w, i) in topicResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
       </div>
 
-      <template v-if="sOf(topicResult).verdict">
-        <div v-if="sOf(topicResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
-        <div v-if="!sOf(topicResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
-        <div v-else class="az-block">
-          <div class="az-block-title">🧭 判定依据</div>
-          <div class="az-reasoning">{{ sOf(topicResult).verdict_reasoning }}</div>
+      <!-- 双栏正文：左调研主线 / 右研判参考 -->
+      <div class="az-columns" :class="{ 'az-columns-single': !hasTopicSide(topicResult) }">
+        <div class="az-col-main">
+          <template v-if="sOf(topicResult).verdict">
+            <div v-if="sOf(topicResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
+            <div v-if="!sOf(topicResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
+            <div v-else class="az-block">
+              <div class="az-block-title">🧭 判定依据</div>
+              <div class="az-reasoning">{{ sOf(topicResult).verdict_reasoning }}</div>
+            </div>
+          </template>
+
+          <provenance-note :prov="topicResult.provenance"></provenance-note>
+
+          <!-- 子话题聚类 -->
+          <div v-if="(sOf(topicResult).sub_topics || []).length" class="az-block">
+            <div class="az-block-title">🧩 子话题聚类</div>
+            <div class="az-subtopics">
+              <div v-for="(st, i) in sOf(topicResult).sub_topics" :key="i" class="az-subtopic" :style="{ borderLeftColor: sentColor(st.sentiment) }">
+                <div class="az-subtopic-name">{{ st.name || '' }} <sentiment-pill :value="st.sentiment"></sentiment-pill></div>
+                <div class="az-subtopic-desc">{{ st.summary || '' }}</div>
+                <div v-if="st.evidence" class="az-subtopic-evidence">📎 {{ st.evidence }}</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 关键玩家 -->
+          <div v-if="(sOf(topicResult).key_players || []).length" class="az-block">
+            <div class="az-block-title">👤 关键玩家</div>
+            <div v-for="(p, i) in sOf(topicResult).key_players" :key="i" class="az-player">
+              <span class="az-player-name">{{ p.name || '' }}</span>
+              <span class="az-player-role">{{ p.role || '' }}</span>
+              <span v-if="p.mentions" class="tag tag-info">{{ p.mentions }}次提及</span>
+            </div>
+          </div>
+
+          <!-- 综合分析 -->
+          <div v-if="topicResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ topicResult.analysis }}</div></div>
         </div>
-      </template>
 
-      <provenance-note :prov="topicResult.provenance"></provenance-note>
-
-      <!-- 子话题聚类 -->
-      <div v-if="(sOf(topicResult).sub_topics || []).length" class="az-block">
-        <div class="az-block-title">🧩 子话题聚类</div>
-        <div class="az-subtopics">
-          <div v-for="(st, i) in sOf(topicResult).sub_topics" :key="i" class="az-subtopic" :style="{ borderLeftColor: sentColor(st.sentiment) }">
-            <div class="az-subtopic-name">{{ st.name || '' }} <sentiment-pill :value="st.sentiment"></sentiment-pill></div>
-            <div class="az-subtopic-desc">{{ st.summary || '' }}</div>
-            <div v-if="st.evidence" class="az-subtopic-evidence">📎 {{ st.evidence }}</div>
+        <div v-if="hasTopicSide(topicResult)" class="az-col-side">
+          <div class="az-watch-card">
+            <div class="az-watch-title">💰 研判参考</div>
+            <div v-if="sOf(topicResult).investment_implication" class="az-watch-sec">
+              <div class="az-watch-sub" style="color:var(--accent2)">💰 投资启示</div>
+              <div class="az-watch-item">{{ sOf(topicResult).investment_implication }}</div>
+            </div>
+            <div v-if="(sOf(topicResult).contrarian_signals || []).length" class="az-watch-sec">
+              <div class="az-watch-sub" style="color:#f59e0b">🔄 逆向信号</div>
+              <div v-for="(c, i) in sOf(topicResult).contrarian_signals" :key="i" class="az-watch-item">• {{ c }}</div>
+            </div>
+            <div v-if="(sOf(topicResult).risks || []).length" class="az-watch-sec">
+              <div class="az-watch-sub" style="color:var(--danger)">⚠️ 风险提示</div>
+              <div v-for="(r, i) in sOf(topicResult).risks" :key="i" class="az-watch-item">• {{ r }}</div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- 关键玩家 -->
-      <div v-if="(sOf(topicResult).key_players || []).length" class="az-block">
-        <div class="az-block-title">👤 关键玩家</div>
-        <div v-for="(p, i) in sOf(topicResult).key_players" :key="i" class="az-player">
-          <span class="az-player-name">{{ p.name || '' }}</span>
-          <span class="az-player-role">{{ p.role || '' }}</span>
-          <span v-if="p.mentions" class="tag tag-info">{{ p.mentions }}次提及</span>
+      <!-- 相关新闻（原始清单，默认收起）-->
+      <details v-if="(topicResult.news || []).length" class="az-tech">
+        <summary>📰 相关新闻（{{ topicResult.news.length }} 条，点击展开）</summary>
+        <div class="az-tech-body">
+          <div v-for="(n, i) in topicResult.news" :key="i" class="news-item"><h4>{{ n.title }}</h4><div class="meta">{{ n.source }} · {{ n.publish_time }}</div></div>
         </div>
-      </div>
-
-      <div v-if="topicResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ topicResult.analysis }}</div></div>
-
-      <div v-if="sOf(topicResult).investment_implication" class="az-callout" style="background:rgba(78,205,196,.05);border-color:rgba(78,205,196,.2)">
-        <div class="az-callout-title" style="color:var(--accent2)">💰 投资启示</div>
-        {{ sOf(topicResult).investment_implication }}
-      </div>
-
-      <div v-if="(sOf(topicResult).contrarian_signals || []).length" class="az-callout" style="background:rgba(245,158,11,.05);border-color:rgba(245,158,11,.2)">
-        <div class="az-callout-title" style="color:#f59e0b">🔄 逆向信号</div>
-        <div v-for="(c, i) in sOf(topicResult).contrarian_signals" :key="i" style="padding:2px 0">• {{ c }}</div>
-      </div>
-
-      <div v-if="(sOf(topicResult).risks || []).length" class="az-callout" style="background:rgba(255,107,107,.04);border-color:rgba(255,107,107,.18)">
-        <div class="az-callout-title" style="color:var(--danger)">⚠️ 风险提示</div>
-        <div v-for="(r, i) in sOf(topicResult).risks" :key="i" style="padding:2px 0">• {{ r }}</div>
-      </div>
-
-      <template v-if="(topicResult.news || []).length">
-        <div class="az-block-title" style="margin-top:14px">📰 相关新闻</div>
-        <div v-for="(n, i) in topicResult.news" :key="i" class="news-item"><h4>{{ n.title }}</h4><div class="meta">{{ n.source }} · {{ n.publish_time }}</div></div>
-      </template>
+      </details>
 
       <kb-ref-panel :info="topicResult.kb_search_info" :sources="topicResult.kb_sources"></kb-ref-panel>
     </div>
