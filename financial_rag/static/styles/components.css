@@ -9,7 +9,7 @@
   margin-bottom: 16px;
   transition: border-color var(--transition);
 }
-.card:hover { border-color: var(--border-hover); }
+.card:hover { border-color: var(--border-hover); box-shadow: 0 4px 18px rgba(0,0,0,.22); }
 .card.card-collapsed { border-color: var(--border); }
 .card.card-collapsed:hover { border-color: var(--border-hover); }
 .card h3 {
@@ -52,8 +52,12 @@
   text-decoration: none;
 }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn-primary { background: var(--accent); color: #fff; }
-.btn-primary:hover:not(:disabled) { filter: brightness(1.15); transform: translateY(-1px); }
+.btn-primary {
+  background: linear-gradient(135deg, #6c8cff, #7c5cf6);
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(108,140,255,.25);
+}
+.btn-primary:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); box-shadow: 0 4px 16px rgba(108,140,255,.4); }
 .btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
 .btn-secondary:hover:not(:disabled) { background: var(--surface3); border-color: var(--border-hover); }
 .btn-danger { background: var(--danger); color: #fff; }
