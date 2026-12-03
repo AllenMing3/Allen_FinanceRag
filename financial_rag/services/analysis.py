@@ -76,8 +76,10 @@ def analyze_news_text(
                 f"material={pre_materiality['is_material']} 事件={pre_event} "
                 f"传导={judgment.transmission_factor(pre_event, pre_materiality)}")
 
-    # 2. KB context retrieval（自主检索节点：LLM 决策检索词/换词重查，降级单发）
-    kb_sources, kb_search_info = _agentic_search_kb(llm, retriever, query or text[:200], kb_built)
+    # 2. KB context retrieval（单发轻量：重大新闻大概率不在 KB，多轮自主循证循环
+    #    额外耗 1~3 次 LLM 往返但收益低；KB grounding 与 50-50 融合口径不变，
+    #    话题调研通路仍保留自主检索）
+    kb_sources, kb_search_info = _search_kb(retriever, query or text[:200], kb_built)
     logger.info(f"[analyze_news] KB 检索: {len(kb_sources)} sources (raw={kb_search_info.get('total_results', 0)})")
 
     # 2b. 统一组装 grounding（唯一真相源：同一份同时喂 LLM 与 Guard，全程可观测）
