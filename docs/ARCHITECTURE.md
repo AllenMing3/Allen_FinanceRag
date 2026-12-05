@@ -334,14 +334,16 @@ verdict_tools / market_tools 无 LLM 依赖，不需注入）。
 1. **防幻觉静默跳过**（可靠性层会被无痕绕过）：① `ScoringAgent.can_handle=bool(final_answer or intermediate_findings)`（scoring_agent.py L51-53），上游忘写回 final_answer → orchestrator 无痕 continue，整层评分+防幻觉消失且无"未校验"提示；② `check_hallucination` 中 `if not check_text: return {}`（L101-102）→ 空文本静默跳过。方向：can_handle 兜底 + 空文本走显式 skipped 标记。**用户 2026-10 拍板：先记录，暂不动代码。**
 2. **检索 grounding 被腰斩，RAG 名不副实**（探针实测）：深度分析路径把 KB 背景砍到 `kb_sources[:3]` 且每条 `s['text'][:150]`（analysis.py L388/L512）—— 实测 3286 字 chunk 只喂 450 字（**保真率 13.7%**）且断在半句。后果：AI 拿不到真实上下文 → 幻觉温床；Guard 又用同一批残片当 grounding 打分 → **防幻觉分数系统性虚高、自我欺骗**。方向：grounding 统一走 ReliabilityService（见 P1-5），按 token 预算而非固定 150 字截断。
 3. **embedding 缓存 `text[:500]` 撞键 → 向量污染**（探针实测，静默数据损坏）：缓存键 `MD5(text[:500])`（embedding_cache.py L200），两 chunk 前 500 字相同（模板抬头/免责声明）即同 hash → 后者复用前者 embedding → 存进错误向量、检索召回错内容。方向：hash 用全文或 (source_id+chunk_id)。
-4. **科创50 温度是经验推算，非实测**（2026-12 探针实测）：Tushare 指数类接口
-   `index_daily / index_weight / index_member / index_basic` **全部无访问权限**，复盘时指数行情也拉不到
-   （只能核对个股）。2026-12 用户拍板**不做个股映射**后，成分股清单退出计算（只留词典注入与指数元信息），
+4. **科创50 温度是经验推算，非实测**（2026-12 探针实测）：Tushare 全接口无访问权限。
+   2026-12 用户拍板**不做个股映射**后，成分股清单退出计算（只留词典注入与指数元信息），
    幅度 = 事件经验基线 × 强度 × **影响面粗粒度分档**（板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或
    行业级措辞 0.6 / 其余 0.5），**不区分龙头与尾部公司**，无历史实证校准；重大性硬门槛因此从 55 重算为 40
    （旧分数里成分股命中占 20 分，抽掉会漏判短重大快讯）。
-   当前已把局限写进 `magnitude_basis` / 前端卡片，不伪装成实测。方向：拿到指数接口权限后
-   用历史事件实证校准幅度基线（用户 2026-12 拍板：先搁置 Tushare，做其他）。
+   指数行情数据层已接入（services/market.py：用户每日 feed 优先 → mock 兜底，显式标 data_source），
+   复盘验证主口径已对齐科创50指数（个股降为辅助参考）；但 feed/mock 非实时真实源，
+   幅度基线仍无实测校准。当前已把局限写进 `magnitude_basis` / 前端卡片，不伪装成实测。
+   方向：用户拍板长期 mock + 每日 feed 积累真实样本，台账实证样本充足后再启动幅度自校准
+   （东财公开行情源探针已验证可用，接入只换 market.py 兜底分支，调用方契约不变）。
 
 ### P1 — 通路跑通后第一批清理
 5. **可靠性入口收敛 → 抽 ReliabilityService**（用户 2026-10 拍板·待开工）：`HallucinationGuard.check()` 现有 **4 个各自为政的调用点**（① scoring_tools.check_hallucination ② analysis_router._run_hallucination_check 硬编码 mode=analysis ③ kb_router /kb-query 默认 mode=rag ④ pipeline._phase_evolve），每处自拼 sources+自定 mode+自决触发 → 同一输出分数不可复现、通路 B 上双重评分、改策略需同步 4 处易漂移。方向：抽 `ReliabilityService` 封装 check()+mode 决策+source 组装+序列化，其余 3 处及 ScoringAgent 均复用。
@@ -360,7 +362,7 @@ verdict_tools / market_tools 无 LLM 依赖，不需注入）。
 16. verbose print → logger（并发模型已定型：重端点同步 def + FastAPI 线程池，orchestrator/scheduler 每请求新建，不再追求 async 化；回归锁 tests/test_concurrency_model.py）。
 17. IngestionAgent EXPECTED_METADATA_FIELDS 与 DocMetadata schema 脱节（fiscal_period/currency 财报时代残留）。
 18. AgentRouter 关键词正则分类 → LLM/Planner 路由；公司名硬编码正则与 STOCK_MAP 双份维护。
-19. 测试套件对齐：旧架构约 594 用例全量套已废弃，替换为护栏驱动按 RAG 流水线步骤测试（当前 533，覆盖预处理/入库/查询解析/召回/RRF融合/过滤门控/生成有据化 + 上下文组装 + 追问质量闭环 + Prompt契约锁 + 槽位输出引擎 + 导入状态可观测性 + 护栏统一入口(ReliabilityService) + Chroma ANN路径质量锁 + 深度分析自主检索节点(ToolCallSession 受限工具循环) + L1检索评估 + L2输出评估(多源多模板 golden + per-case 关键用例锁) + L3 LLM-as-judge(RAGAS) + eval AI预分析(digest纯函数+失败语义) + bad-case 回流通道 + 分析结论可解释性(生成路径/出处声明/passed透出) + 并发模型回归锁(重端点同步def/无共享单例/每请求隔离) + 可观测性埋点，Step 0-7 已闭环，详见 README）；用例双维分级（critical 命脉 × 执行形态）+ 收集期门禁防无标记膨胀（tests/test_governance.py 钉死）；仍待按 5 条业务通路对齐端到端；加固期 CI 门禁手动触发。
+19. 测试套件对齐：旧架构约 594 用例全量套已废弃，替换为护栏驱动按 RAG 流水线步骤测试（当前 607，覆盖预处理/入库/查询解析/召回/RRF融合/过滤门控/生成有据化 + 上下文组装 + 追问质量闭环 + Prompt契约锁 + 槽位输出引擎 + 导入状态可观测性 + 护栏统一入口(ReliabilityService) + Chroma ANN路径质量锁 + 深度分析自主检索节点(ToolCallSession 受限工具循环) + L1检索评估 + L2输出评估(多源多模板 golden + per-case 关键用例锁) + L3 LLM-as-judge(RAGAS) + eval AI预分析(digest纯函数+失败语义) + bad-case 回流通道 + 分析结论可解释性(生成路径/出处声明/passed透出) + 并发模型回归锁(重端点同步def/无共享单例/每请求隔离) + 可观测性埋点，Step 0-7 已闭环，详见 README）；用例双维分级（critical 命脉 × 执行形态）+ 收集期门禁防无标记膨胀（tests/test_governance.py 钉死）；仍待按 5 条业务通路对齐端到端；加固期 CI 门禁手动触发。
 20. 可观测性：Phoenix 选型已定（OpenInference/OTel，独立 `.venv-obs` + 主应用 OTLP/HTTP 外推，默认关闭）；第一期核心 RAG 链路（LLM/检索/embedding/rerank）已落地，第二期（Agent 链/Pipeline 5 阶段/工具调用/护栏）尚未埋点。
 21. 依赖治理：已迁移 uv + PEP 621 `pyproject.toml`（单一真相源）+ `uv.lock`（可复现）；移除全项目 0 引用的 `llama-index`（曾拖进 openai<3 生态、与 Phoenix 冲突）；分 core/dev/observability 三组 extras；`arize-phoenix` 隔离独立 `.venv-obs`；`requirements.txt` 为 `uv export` 锁定产物；CI 用 setup-uv + `uv sync --frozen`。
 22. **RAGAS LLM-as-judge 辅助观测**（六层防护退役后新增，用户 2026-11 拍板降级为辅助观测）：① **judge 区分度已修复**——原默认英文 prompt 致中文声明翻译扭曲（主语错绑/过度拆分）、good−defect mean-gap 仅 0.04-0.06（远低于 0.15）；中文化两步 prompt 后 gap 抬到 **0.18 越过 0.15 阈值**（good_mean 0.87/defect_mean 0.68，两次复现，见 `eval/ragas_judge.py` `_build_cn_faithfulness_prompts`）。仍定位辅助观测（跑通 exit 0、区分度仅报告不阻断），主门禁靠 L1/L2 规则尺子 + step7。② **golden 集已扩多源多模板**（P0-1 已修）——`output_news_brief.jsonl` 22 case（9 正 13 负）覆盖 3 源（d_sensetime_long/d_cambricon_2024/d_zhipu_funding）× 3 模板（news_brief/quick_qa/deep_analysis），L2 尺子按 `_TEMPLATE_SPECS` 注册表分模板评估；baseline 另锁 critical_cases 逐 case 下界（P0-2，9 正例 pin 0.95）；线上坏 case 经 `eval/backflow.py` 回流 golden_candidate.jsonl 待标注（P0-3）。③ `extract_brief_claims` 已按模板提取声明（与 L2 尺子字段规格同源），quick_qa 取回答/数据支撑、deep_analysis 取全部段落。④ RAGAS 需 API key+重依赖、不进 CI、在线评判无回归保护。方向：gap 在线波动取多次均值 + 查 compute_03 中文化后退步(1.0→0.667)。
@@ -371,13 +373,13 @@ verdict_tools / market_tools 无 LLM 依赖，不需注入）。
 uv sync --extra dev                       # 建 .venv，按 uv.lock 精确复现
 .venv\Scripts\activate.bat
 python -m financial_rag.main web        # Web UI: http://127.0.0.1:8000
-pytest tests -q                          # 615 用例, 护栏驱动按流水线步骤, 离线
+pytest tests -q                          # 607 用例, 护栏驱动按流水线步骤, 离线
 pytest -m critical -q                    # P0 命脉快跑（重要性维度，与执行形态正交）
 python -m financial_rag.eval.runner [--ai-analysis]          # L1 检索评估 + 基线锁
 python -m financial_rag.eval.output_runner [--ai-analysis]   # L2 输出评估 + 基线锁
 # --ai-analysis: LLM 预分析报告（需 DASHSCOPE_API_KEY，辅助观测不改退出码，见 §7 eval/）
 ```
 
-Mock 约定：只 mock 数据源 API（Tushare/RSS）；conftest 的 autouse fixture `_force_local_retrieval` 删除 DASHSCOPE_API_KEY，强制检索走本地（BM25+Jaccard），保证确定性、离线、可复现。LLM/Embedding/Rerank 仅在测试显式调用时才真实。
+Mock 约定：只 mock 数据源 API（Tushare/RSS/指数行情 mock_index_kline）；conftest 的 autouse fixture `_force_local_retrieval` 删除 DASHSCOPE_API_KEY，强制检索走本地（BM25+Jaccard），保证确定性、离线、可复现。LLM/Embedding/Rerank 仅在测试显式调用时才真实。
 
 > 迭代期约定：暂停把全量 `pytest` 当改动门禁（见 §8 P2-19）；需要验证时只对当前正在改的通路做轻量探针（`python -c` 导入/冒烟）。
