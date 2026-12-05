@@ -132,9 +132,12 @@ POST /api/analyze/news (analysis_router.py)
          1b 自研评判前置 judgment.classify_event + score_materiality（中英双语规则表，
             数值型抽取指标也计硬数据；不做个股映射）
             → _build_star50_context（指数口径/传导分档/重大性得分/要不要给幅度）
+         1c 判断增强：prompts.render_event_framework（按事件类型给金融常识框架：
+            分析维度/传导链条/常见陷阱/幅度参考）+ verdict.find_similar_verdicts
+            （台账同类历史研判佐证，零编造：同 event_type、排除同资料、同标的/有实证优先）
          2  KB 单发检索 grounding（kb_sources + kb_search_info 供佐证打分）
-         3  LLM 结构化分析（star50_context 注入 USER）→ verdict/key_signals/impact/
-            risks/watch_next + verdict_reasoning/confidence_reasoning/原文 evidence
+         3  LLM 结构化分析（star50_context + event_framework + historical_cases 注入 USER）→ verdict/key_signals/impact/
+            risks/watch_next + verdict_reasoning/confidence_reasoning/reasoning_plan（50-100字思考步骤）/原文 evidence
             + event_type + star50_impact{magnitude_pct,basis,transmission}
             + verification{horizon_days,horizon_type,criteria,target}
             + next_node{in_days,horizon_type,event,criteria} 或 null（只给相对窗口，无真实事件给 null）
@@ -153,7 +156,7 @@ POST /api/analyze/news (analysis_router.py)
     + 委托 record_news_verdict 建档（**重大性达标才建**，非重大返回 skipped → verdict_skipped；
       失败只警告不阻断）+ _attach_provenance
     (返回附 analysis_path + provenance{model/provider/kb_hits/kb_documents/generated_at}
-     + materiality/star50_impact/judgment_trace/next_node
+     + materiality/star50_impact/judgment_trace/next_node/reasoning_plan/historical_cases
      + verdict_id/verification/verdict_due_at)
 ```
 

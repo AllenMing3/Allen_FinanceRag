@@ -132,6 +132,18 @@ export const AnalyzePanel = {
     const magOf = (d) => star50Magnitude(d && d.star50_impact);
     const nextNodeOf = (d) => (d && d.next_node) || sOf(d).next_node;
     const fmtRange = (r) => Array.isArray(r) ? `${r[0]}% ~ ${r[1]}%` : '缺失';
+    // 历史同类佐证一行（台账实证）：预测幅度 vs 实际行情 + 人工裁决，mock 显式标注
+    const histCase = (c) => {
+      const pred = Array.isArray(c.predicted_pct) ? `[${c.predicted_pct[0]}, ${c.predicted_pct[1]}]%` : '未给幅度';
+      const v = { bullish: '利好', bearish: '利空', neutral: '中性' }[c.verdict] || c.verdict || '';
+      let act = '尚无行情验证';
+      if (c.actual_pct != null) {
+        const src = c.data_source === 'mock' ? '（模拟）' : '';
+        act = `实际 ${c.actual_pct > 0 ? '+' : ''}${c.actual_pct}%${src}·${c.window_complete ? '窗口走完' : '未走完'}`;
+      }
+      const hv = { correct: '人判对', wrong: '人判错', inconclusive: '无法判定' }[c.human_verdict] || '未裁决';
+      return `${c.created_at || ''} ${c.target_name || '无标的'} ${v}：预测 ${pred}；${act}；${hv}`;
+    };
     const entName = (x) => typeof x === 'string' ? x : (x && x.name) || String(x);
     const signalColor = (t) => t === 'positive' ? 'var(--ok)' : t === 'negative' ? 'var(--danger)' : 'var(--text2)';
     const signalArrow = (t) => t === 'positive' ? '▲' : t === 'negative' ? '▼' : '●';
@@ -156,7 +168,7 @@ export const AnalyzePanel = {
       topicInput, topicCount, topicLoading, topicStep, topicResult, topicError, analyzeTopic,
       history, historyError, loadHistory,
       IMPACT_DIMS, TREND_LABELS,
-      sOf, magOf, nextNodeOf, fmtRange, entName, signalColor, signalArrow, sentColor,
+      sOf, magOf, nextNodeOf, fmtRange, histCase, entName, signalColor, signalArrow, sentColor,
       histType, histColor, secs, gotoPanel, heroStyle, hasHeroSide, dirColor, hasWatch, hasTopicSide,
     };
   },
@@ -287,6 +299,12 @@ export const AnalyzePanel = {
             </div>
           </template>
 
+          <!-- 思考计划（LLM 分析步骤与维度，可见 + 优化抓手）-->
+          <div v-if="sOf(newsResult).reasoning_plan" class="az-block">
+            <div class="az-block-title">🧠 思考计划</div>
+            <div class="az-reasoning">{{ sOf(newsResult).reasoning_plan }}</div>
+          </div>
+
           <!-- 多维影响 -->
           <div v-if="sOf(newsResult).impact" class="az-block">
             <div class="az-block-title">🧭 多维影响</div>
@@ -354,6 +372,10 @@ export const AnalyzePanel = {
           <div v-if="(newsResult.star50_impact || {}).magnitude_basis">⚖️ {{ newsResult.star50_impact.magnitude_basis }}</div>
           <template v-if="magOf(newsResult) && ((newsResult.materiality || {}).reasons || []).length">
             <div v-for="(r, i) in newsResult.materiality.reasons" :key="i">• {{ r }}</div>
+          </template>
+          <template v-if="(newsResult.historical_cases || []).length">
+            <div style="margin-top:6px">📚 历史同类研判佐证（台账实证，仅供参考校准）：</div>
+            <div v-for="(c, i) in newsResult.historical_cases" :key="i">• {{ histCase(c) }}</div>
           </template>
           <kb-ref-panel :info="newsResult.kb_search_info" :sources="newsResult.kb_sources"></kb-ref-panel>
         </div>

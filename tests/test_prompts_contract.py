@@ -118,10 +118,13 @@ class TestFollowupSections:
 class TestAssessmentPlaceholderContract:
     def test_news_user_formats(self):
         kwargs = dict(text="新闻注入样例", doc_type="新闻报道", metrics="{}",
-                      entities="{}", kb_grounding="(无)", star50_context="(无映射)")
+                      entities="{}", kb_grounding="(无)", star50_context="(无映射)",
+                      event_framework="事件框架注入", historical_cases="历史佐证注入")
         for instruction in ("请输出 JSON 分析结果。", "请给出你的分析。"):
             out = prompts.NEWS_ASSESSMENT_USER.format(instruction=instruction, **kwargs)
             assert "新闻注入样例" in out
+            assert "事件框架注入" in out
+            assert "历史佐证注入" in out
             assert instruction in out
 
     def test_topic_user_formats(self):
@@ -140,7 +143,7 @@ class TestAssessmentSchemaLock:
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
         for field in ("verdict", "confidence", "impact", "key_signals",
                       "analysis", "risks", "watch_next",
-                      "event_type", "star50_impact", "next_node"):
+                      "event_type", "star50_impact", "next_node", "reasoning_plan"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺字段 {field}"
 
     def test_topic_schema_fields(self):
@@ -157,7 +160,7 @@ class TestAssessmentExplainability:
 
     def test_news_reasoning_fields(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
-        for field in ("verdict_reasoning", "confidence_reasoning", "evidence"):
+        for field in ("verdict_reasoning", "confidence_reasoning", "evidence", "reasoning_plan"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺可解释性字段 {field}"
 
     def test_topic_reasoning_fields(self):

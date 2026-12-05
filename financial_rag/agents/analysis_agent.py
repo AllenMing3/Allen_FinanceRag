@@ -241,6 +241,8 @@ class AnalysisAgent(BaseAgent):
                 "star50_impact": result.get("star50_impact"),
                 "judgment_trace": result.get("judgment_trace"),
                 "next_node": result.get("next_node"),
+                # 判断增强：历史同类佐证（台账实证）；reasoning_plan 随 structured 透传
+                "historical_cases": result.get("historical_cases", []),
             },
             context_updates={
                 "final_answer": markdown,

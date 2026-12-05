@@ -295,6 +295,65 @@ def _same_material(entry: dict, fingerprint: str, shingles: list, excerpt: str) 
     return bool(excerpt) and entry.get("news_excerpt") == excerpt
 
 
+def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str = "",
+                          limit: int = 3, path: str = VERDICT_LEDGER_PATH) -> list:
+    """从台账找同类历史研判做佐证（零编造：只回真实建档 + 行情快照 + 人工裁决）。
+
+    匹配口径：同 event_type（other 太泛，跳过）；排除同一份资料（指纹/shingle/摘要）；
+    同标的优先、有实际行情或已裁决的优先（实证价值高），按创建时间倒序兜底。
+    返回 cases：每条含预测幅度/实际幅度/数据来源/裁决/窗口是否走完，供 LLM 校准与前端展示。
+    台账为空或无同类 → 返回 []（诚实：不编造历史样本）。
+    """
+    et = (event_type or "").strip()
+    if not et or et == "other":
+        return []
+    fingerprint = _news_fingerprint(news_text)
+    shingles = _news_shingles(news_text)
+    excerpt = (news_text or "")[:300]
+    target = (target_name or "").strip()
+
+    with _lock:
+        entries = list(load_ledger(path)["entries"].values())
+
+    scored = []
+    for e in entries:
+        mat = e.get("materiality") or {}
+        if (mat.get("event_type") or "") != et:
+            continue
+        if _same_material(e, fingerprint, shingles, excerpt):
+            continue
+        ref = e.get("price_ref") or {}
+        review = e.get("review") or {}
+        actual = ref.get("change_pct") if ref.get("available") else None
+        # 排序权重：同标的 + 有实证行情 + 已裁决 + 窗口走完
+        score = 0
+        if target and (e.get("target_name") or "") == target:
+            score += 4
+        if actual is not None:
+            score += 3
+        if review.get("human_verdict") in REVIEW_ENUM:
+            score += 2
+        if ref.get("window_complete"):
+            score += 1
+        imp = e.get("star50_impact") or {}
+        scored.append((score, e.get("created_at", ""), {
+            "id": e.get("id", ""),
+            "created_at": (e.get("created_at", "") or "")[:10],
+            "event_type": et,
+            "target_name": e.get("target_name", ""),
+            "verdict": e.get("verdict", ""),
+            "news_excerpt": (e.get("news_excerpt", "") or "")[:60],
+            "predicted_pct": imp.get("magnitude_pct"),
+            "actual_pct": actual,
+            "data_source": ref.get("data_source", ""),
+            "window_complete": bool(ref.get("window_complete")),
+            "human_verdict": review.get("human_verdict", ""),
+        }))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    cases = [c for _, _, c in scored]
+    return cases[:limit] if limit else cases
+
+
 # ---------------------------------------------------------------------------
 # 建档 / 裁决 / 改窗口 / 行情快照
 # ---------------------------------------------------------------------------
@@ -342,6 +401,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "verdict": structured.get("verdict") or assessment or "",
         "confidence": confidence or structured.get("confidence", ""),
         "verdict_reasoning": structured.get("verdict_reasoning", ""),
+        "reasoning_plan": structured.get("reasoning_plan", ""),
         "analysis_path": analysis_path or "",
         "degraded": bool(structured.get("degraded")),
         "verification": verification,
@@ -375,6 +435,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "verdict": entry["verdict"],
                 "confidence": entry["confidence"],
                 "verdict_reasoning": entry["verdict_reasoning"],
+                "reasoning_plan": entry["reasoning_plan"],
                 "analysis_path": entry["analysis_path"],
                 "degraded": entry["degraded"],
                 "star50_impact": entry["star50_impact"],

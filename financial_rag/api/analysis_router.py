@@ -214,6 +214,8 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "star50_impact": data.get("star50_impact"),
         "judgment_trace": data.get("judgment_trace"),
         "next_node": data.get("next_node"),
+        # 判断增强：历史同类佐证（台账实证）；reasoning_plan 随 structured 透传
+        "historical_cases": data.get("historical_cases", []),
         # Topic-specific fields
         "topic": data.get("topic"),
         "news_count": data.get("news_count"),

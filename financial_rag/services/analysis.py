@@ -76,6 +76,20 @@ def analyze_news_text(
                 f"material={pre_materiality['is_material']} 事件={pre_event} "
                 f"传导={judgment.transmission_factor(pre_event, pre_materiality)}")
 
+    # 1c. 判断增强：重大事件金融常识框架 + 历史同类研判佐证（台账实证，零编造）
+    #     框架告诉 LLM 判断出重大新闻后该从什么维度看；历史佐证用台账真实样本校准幅度
+    from financial_rag import prompts
+    from financial_rag.services import verdict as verdict_ledger
+    event_framework = prompts.render_event_framework(pre_event)
+    _companies = entities_clean.get("companies") or []
+    _target_hint = ""
+    if _companies:
+        _first = _companies[0]
+        _target_hint = (_first.get("name", "") if isinstance(_first, dict) else str(_first)).strip()
+    hist_cases = verdict_ledger.find_similar_verdicts(pre_event, target_name=_target_hint, news_text=text)
+    historical_cases = _build_historical_cases(hist_cases)
+    logger.info(f"[analyze_news] 判断增强: 事件框架={pre_event}, 历史同类佐证={len(hist_cases)}条")
+
     # 2. KB context retrieval（单发轻量：重大新闻大概率不在 KB，多轮自主循证循环
     #    额外耗 1~3 次 LLM 往返但收益低；2026-12 RAG 降级：融合权重 KB 20%、
     #    零命中弃权，话题通路也已降单发）
@@ -96,7 +110,7 @@ def analyze_news_text(
     import time as _time
     _t_assess = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, kb_ctx.grounding_text, star50_context)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, kb_ctx.grounding_text, star50_context, event_framework, historical_cases)
     else:
         assessment, structured = _heuristic_assessment(text, doc_type, metrics_clean, entities_clean)
         confidence = ""
@@ -158,6 +172,9 @@ def analyze_news_text(
         "star50_impact": judged["star50_impact"],
         "judgment_trace": judged["judgment_trace"],
         "next_node": structured.get("next_node"),
+        # 判断增强：LLM 思考计划（可见+优化抓手，随 structured 透传）+ 历史同类佐证（台账实证）
+        "reasoning_plan": structured.get("reasoning_plan", ""),
+        "historical_cases": hist_cases,
     }
 
 
@@ -498,6 +515,34 @@ def _build_star50_context(materiality: dict) -> str:
     return "\n".join(lines)
 
 
+def _build_historical_cases(cases: list) -> str:
+    """把台账同类历史研判渲染成注入 prompt 的佐证文本（零编造：只呈现真实样本）。
+
+    空样本诚实标注“暂无”，不编造历史；实际幅度区分 mock/user_feed 来源与窗口是否走完。
+    """
+    if not cases:
+        return "（暂无历史同类样本，台账积累中；不要编造历史事件或幅度）"
+    hv_map = {"correct": "人判对", "wrong": "人判错", "inconclusive": "无法判定"}
+    verdict_cn = {"bullish": "利好", "bearish": "利空", "neutral": "中性"}
+    lines = []
+    for c in cases:
+        pred = c.get("predicted_pct")
+        pred_s = (f"[{pred[0]}, {pred[1]}]%"
+                  if isinstance(pred, (list, tuple)) and len(pred) == 2 else "未给幅度")
+        actual = c.get("actual_pct")
+        if actual is None:
+            act_s = "尚无行情验证"
+        else:
+            src = "（模拟数据）" if c.get("data_source") == "mock" else ""
+            wc = "窗口走完" if c.get("window_complete") else "窗口未走完"
+            act_s = f"实际 {actual:+.2f}%{src}，{wc}"
+        hv_s = hv_map.get(c.get("human_verdict"), "未裁决")
+        tgt = c.get("target_name") or "无明确标的"
+        lines.append(f"- {c.get('created_at', '')} {tgt} {verdict_cn.get(c.get('verdict'), c.get('verdict', ''))}："
+                     f"当时预测 {pred_s}；{act_s}；{hv_s}")
+    return "\n".join(lines)
+
+
 def _check_star50_impact(data: dict, warns: list) -> None:
     """校验 event_type 与 LLM 幅度区间（全软错：警告不阻断，融合层负责丢弃非法值）。"""
     from financial_rag.services.judgment import EVENT_TYPES, normalize_llm_magnitude
@@ -702,7 +747,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
     return errors, warns
 
 
-def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, kb_grounding: str, star50_context: str = "") -> tuple:
+def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, kb_grounding: str, star50_context: str = "", event_framework: str = "", historical_cases: str = "") -> tuple:
     """LLM-powered news assessment with structured JSON output — via LLMCaller.
 
     Returns: (assessment, structured, confidence, path, stats) — path 透出生成路径
@@ -738,6 +783,8 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         text=_truncate_for_prompt(text), doc_type=doc_type, metrics=metrics_str,
         entities=entities_str, kb_grounding=kb_str,
         star50_context=star50_context or "（无映射信息）",
+        event_framework=event_framework or "（无专项框架，按通用维度分析）",
+        historical_cases=historical_cases or "（暂无历史同类样本）",
     )
     user = NEWS_ASSESSMENT_USER.format(instruction="请输出 JSON 分析结果。", **user_kwargs)
 
