@@ -45,7 +45,7 @@ export const OverviewPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>系统概览</h2>
-      <p>FinRAG — 重大新闻 → 科创50 影响研判：自研评判机制 + LLM 与知识库佐证各占 50%，重大性硬门槛只做大节点 · 多 Agent 协作 + 混合检索 + L1-L4 规则护栏 + 复盘闭环</p>
+      <p>FinRAG — 重大新闻 → 科创50 影响研判：自研评判机制 + LLM 80% + 知识库佐证 20%（零命中弃权），重大性硬门槛只做大节点 · 多 Agent 协作 + 混合检索 + L1-L4 规则护栏 + 复盘闭环</p>
     </div>
 
     <div class="overview-stats">

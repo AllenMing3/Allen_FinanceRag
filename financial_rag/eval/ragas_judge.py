@@ -57,7 +57,7 @@ DEFAULT_GAP_THRESHOLD = 0.15
 FAITHFULNESS_DEFECT_TAGS = ("fabricated_number", "ungrounded_claim")
 ORTHOGONAL_DEFECT_TAGS = ("missing_field",)
 
-# DashScope OpenAI 兼容端点（复用 experiments/ragas_eval.py 已验证的适配）
+# DashScope OpenAI 兼容端点
 _DASHSCOPE_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 # 默认 judge 模型（可用 RAGAS_JUDGE_MODEL 环变量 / --judge-model 覆盖）。
 # 实测：qwen-plus 能产出有效结构化判定（对中文改写声明有噪声）；

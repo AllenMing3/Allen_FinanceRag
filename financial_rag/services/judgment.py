@@ -1,9 +1,10 @@
 """
 Financial RAG — 自研评判机制（重大新闻 → 科创50 影响量化）
 
-产品定位：这不是 RAG 产品，知识库只是半个证据源。最终研判由两侧各 50% 合成：
-  - KB 侧 50%：知识库佐证分（相关度 / 条数 / 一手数据 / 检索门控）
-  - 自研 + LLM 侧 50%：规则质量分与 LLM 结构化判断各半
+产品定位：这不是 RAG 产品，知识库只是辅助证据源。最终研判按权重合成（2026-12 RAG 降级）：
+  - KB 侧 20%：知识库佐证分（相关度 / 条数 / 一手数据 / 检索门控）；
+    零命中弃权——没有证据 ≠ 证据弱，KB 无命中时不占权重，置信度与幅度全由自研+LLM 侧决定
+  - 自研 + LLM 侧 80%：规则质量分与 LLM 结构化判断各半
 方向由 LLM 判定、自研规则校验与降级；KB 矛盾降置信度但不翻转方向。
 
 温度（幅度）只对科创50指数给预期区间，且只对通过重大性硬门槛的新闻给；
@@ -13,7 +14,7 @@ Financial RAG — 自研评判机制（重大新闻 → 科创50 影响量化）
 传导强弱由「事件影响面」分档决定，不再依赖成分股命中与权重。
 
 诚实边界（不可美化）：
-  - 幅度 = 经验基线 × 强度 × 影响面分档，经 KB 佐证校准与 LLM 预期融合，非实测
+  - 幅度 = 经验基线 × 强度 × 影响面分档，经 KB 佐证校准（零命中不校准）与 LLM 预期融合，非实测
   - 幅度区间宽度随不确定度自适应（重大性裕度/硬数据/LLM 缺失），宽度传达确定程度
   - 影响面分档是粗粒度近似（板块级/硬数据/行业级措辞/弱），不区分龙头与尾部公司
   - 澄清/否认/传闻语境降重大性（未经证实不等于事件落地）；分类对标题/导语加权
@@ -43,9 +44,10 @@ STAR50_PATH = os.path.normpath(os.path.join(
 MATERIALITY_THRESHOLD = 40
 # 指数幅度绝对值上限（%）：超出视为不可信，丢弃而非截断成"看起来合理"的数字
 MAGNITUDE_CAP = 20.0
-# 融合权重：KB 侧 50%，自研+LLM 侧 50%（侧内规则与 LLM 再各半）
-W_KB = 0.5
-W_SELF = 0.5
+# 融合权重（2026-12 RAG 降级）：KB 侧 20%，自研+LLM 侧 80%（侧内规则与 LLM 再各半）
+# KB 零命中弃权：没有证据 ≠ 证据弱，零命中时 KB 不占权重（见 synthesize）
+W_KB = 0.2
+W_SELF = 0.8
 W_RULE_IN_SELF = 0.5
 
 # 事件类型 → (中文名, 识别关键词, 指数幅度经验基线绝对值区间 %)
@@ -340,7 +342,7 @@ def transmission_factor(event_type: str, materiality: dict) -> float:
 
 
 # ---------------------------------------------------------------------------
-# KB 佐证分（占最终权重 50%）
+# KB 佐证分（占最终权重 20%，零命中弃权）
 # ---------------------------------------------------------------------------
 
 def score_kb_support(kb_sources: list = None, kb_search_info: dict = None) -> dict:
@@ -470,7 +472,7 @@ def confidence_label(score: float) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 幅度：规则基线 / KB 校准 / LLM 预期 → 50-50 融合
+# 幅度：规则基线 / KB 校准 / LLM 预期 → 20-80 融合（零命中弃权）
 # ---------------------------------------------------------------------------
 
 def _sign(verdict: str) -> int:
@@ -503,9 +505,12 @@ def rule_magnitude(event_type: str, verdict: str, materiality: dict,
 def kb_magnitude(rule_range: list, kb_support: dict) -> list:
     """KB 侧幅度：规则基线经佐证强度校准（佐证弱 → 保守收窄）。
 
+    零命中不校准（f=1.0）：没有证据 ≠ 利空证据，不应无理由收窄幅度。
     知识库无结构化的历史事件实证幅度，故 KB 侧以校准系数参与，
     此局限在 magnitude_basis 中明示，不假装有历史实证。
     """
+    if not kb_support.get("count", 0):
+        return list(rule_range)
     f = 0.6 + 0.6 * (kb_support.get("score", 0) / 100.0)
     return [round(v * f, 2) for v in rule_range]
 
@@ -596,7 +601,11 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         if isinstance(structured.get("star50_impact"), dict) else None
     l_range, mag_warns = normalize_llm_magnitude(raw_llm, verdict)
 
-    conf_score = W_KB * kb_support["score"] + W_SELF * (
+    # KB 零命中弃权：没有证据 ≠ 证据弱，零命中时不让 KB 拖低置信度/幅度
+    kb_abstain = kb_support["count"] == 0
+    w_kb = 0.0 if kb_abstain else W_KB
+    w_self = 1.0 - w_kb
+    conf_score = w_kb * kb_support["score"] + w_self * (
         W_RULE_IN_SELF * rule_quality["score"] + (1 - W_RULE_IN_SELF) * llm_conf)
     if contradiction:
         conf_score = max(0.0, conf_score - 20)
@@ -606,11 +615,12 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     conf_score = round(conf_score, 1)
 
     trace = {
-        "weights": {"kb": W_KB, "self": W_SELF, "rule_in_self": W_RULE_IN_SELF},
-        "kb": dict(kb_support, weight=W_KB),
-        "rule": dict(rule_quality, weight=W_SELF * W_RULE_IN_SELF),
+        "weights": {"kb": w_kb, "self": w_self, "rule_in_self": W_RULE_IN_SELF,
+                    "kb_abstain": kb_abstain},
+        "kb": dict(kb_support, weight=w_kb),
+        "rule": dict(rule_quality, weight=w_self * W_RULE_IN_SELF),
         "llm": {"confidence_input": confidence, "score": llm_conf,
-                "weight": W_SELF * (1 - W_RULE_IN_SELF)},
+                "weight": w_self * (1 - W_RULE_IN_SELF)},
         "event": {"type": event_type, "label": EVENT_TYPES.get(event_type, ("其他",))[0],
                   "matched_keywords": matched, "source": "llm" if llm_event in EVENT_TYPES else "rule",
                   "rule_type": rule_event, "clarification": materiality.get("clarification", False)},
@@ -640,7 +650,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
 
     degraded = l_range is None
     self_range = _blend(r_range, l_range, W_RULE_IN_SELF) if l_range else r_range
-    fused = _blend(k_range, self_range, W_KB)
+    fused = _blend(k_range, self_range, w_kb)
     fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
     if fused[0] > fused[1]:
         fused = [fused[1], fused[0]]
@@ -671,7 +681,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "degraded": degraded,
         "magnitude_basis": (
             f"经验基线×强度×影响面分档（规则侧 {r_range}）经 KB 佐证校准（{k_range}），"
-            f"与 LLM 预期（{l_range if l_range else '缺失，仅用规则侧'}）各半融合；"
+            f"与 LLM 预期（{l_range if l_range else '缺失，仅用规则侧'}）按 {w_kb:.0%}/{w_self:.0%} 融合"
+            + ("（KB 零命中弃权：不校准、不占权重）" if kb_abstain else "") + "；"
             f"区间宽度随不确定度自适应（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失）；"
             "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),

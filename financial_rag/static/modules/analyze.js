@@ -184,7 +184,7 @@ export const AnalyzePanel = {
           <input class="input" v-model="newsQuery" placeholder="补充说明（可选）：想重点看什么" />
           <button class="btn btn-primary az-run-btn" :disabled="newsLoading || !newsText.trim()" @click="analyzeNews">🧠 开始分析</button>
         </div>
-        <div class="az-hint">抽取指标实体 → <strong>重大性硬门槛</strong>（只看科创50 指数，不做个股映射）→ 达标才给指数预期幅度（知识库佐证 50% + 自研规则/LLM 50%）与下一个重要节点；小新闻只给方向与简析，不建档</div>
+        <div class="az-hint">抽取指标实体 → <strong>重大性硬门槛</strong>（只看科创50 指数，不做个股映射）→ 达标才给指数预期幅度（自研规则/LLM 80% + 知识库佐证 20%，零命中弃权）与下一个重要节点；小新闻只给方向与简析，不建档</div>
         <loading-box :show="newsLoading" :text="newsStep"></loading-box>
         <div v-if="newsError" style="margin-top:8px"><span class="tag tag-fail">Error</span> {{ newsError }}</div>
       </div>

@@ -1,14 +1,12 @@
 """
-自主检索节点测试 — ToolCallSession 行为锁 + _agentic_search_kb 决策循环
+检索节点测试 — ToolCallSession 行为锁 + 深度分析单发检索集成
 
 离线确定性（无 API / 无网络 / 无 Phoenix）：
-- 第一组: ToolCallSession 引擎行为锁（特征化，此前零覆盖）——轮次语义/预算/未知工具
-- 第二组: _agentic_search_kb 准入/换词重查/去重/阈值/预算/降级/0命中可观测
-- 第三组: 深度分析主路径集成（llm=None 降级回归 + 新闻单发检索同源契约）
+- 第一组: ToolCallSession 引擎行为锁（特征化）——轮次语义/预算/未知工具
+- 第二组: 深度分析主路径集成（llm=None 降级回归 + 新闻单发检索同源契约）
 
-stub LLM 只测接线行为（决策循环组装/证据收割），不评估生成质量
-（沿用 test_slot_filler StubLLM 先例）；ScriptedRetriever 只 mock KB 数据源，
-不 mock 检索算法本身。真实决策质量需配 API key 实测。
+stub LLM 只测接线行为，不评估生成质量（沿用 test_slot_filler StubLLM 先例）；
+ScriptedRetriever 只 mock KB 数据源，不 mock 检索算法本身。
 
 运行: python -m pytest tests/test_agentic_retrieval.py -v
 """
@@ -17,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from financial_rag.services.analysis import _search_kb, analyze_news_text
+from financial_rag.services.analysis import analyze_news_text
 from financial_rag.tools.core import (
     FunctionDef, FunctionRegistry, ToolCallSession,
 )
@@ -64,16 +62,6 @@ class FCStubLLM:
         self.chat_calls.append(messages)
         content = json.dumps(self.assessment_json, ensure_ascii=False)
         return SimpleNamespace(content=content, usage={"total_tokens": len(content)})
-
-
-class ExplodingFCStub(FCStubLLM):
-    """FC 通道抛异常 — 验证 _agentic_search_kb 单发兜底。"""
-
-    def __init__(self):
-        super().__init__(rounds=[None])
-
-    def chat_with_tools(self, *args, **kwargs):
-        raise RuntimeError("FC 通道故障")
 
 
 def _hit(text, score=0.9, source="kb_test"):
@@ -149,110 +137,7 @@ class TestToolCallSessionBehaviorLock:
         assert stats.rounds == 1  # 失败调用也计入轮次，会话正常收工
 
 
-# ===================== 第二组: _agentic_search_kb 决策循环 =====================
-
-class TestAgenticSearchKB:
-
-    def test_llm_none_fallback_identical(self):
-        """降级契约：llm=None 输出与 _search_kb 逐字段一致（不附加 trace）。"""
-        from financial_rag.services.analysis import _agentic_search_kb
-        r = ScriptedRetriever(default=[_hit("茅台2024年营收1741亿元。")])
-        sources, info = _agentic_search_kb(None, r, "茅台营收", True)
-        exp_sources, exp_info = _search_kb(r, "茅台营收", True)
-        assert sources == exp_sources
-        assert info == exp_info
-
-    def test_mock_mode_fallback(self, monkeypatch):
-        from financial_rag.config import config
-        from financial_rag.services.analysis import _agentic_search_kb
-        monkeypatch.setattr(config.mock, "enable", True)
-        stub = FCStubLLM([["茅台"], None])
-        r = ScriptedRetriever(default=[_hit("证据")])
-        sources, info = _agentic_search_kb(stub, r, "茅台", True)
-        assert stub.fc_calls == []  # mock 模式不进循环
-        assert sources
-        assert "agentic_trace" not in info
-
-    def test_requery_on_empty_then_hit(self):
-        """核心 agent 行为：第一轮空结果 → LLM 换词重查 → 命中收割。"""
-        from financial_rag.services.analysis import _agentic_search_kb
-        r = ScriptedRetriever(
-            by_query={"白酒": [_hit("茅台是白酒龙头，2024年营收1741亿元。")]},
-            default=[],
-        )
-        stub = FCStubLLM([["茅台"], ["白酒"], None])
-        sources, info = _agentic_search_kb(stub, r, "茅台", True)
-        assert len(sources) == 1
-        assert "1741亿" in sources[0]["text"]
-        trace = info["agentic_trace"]
-        assert trace["enabled"] is True
-        assert trace["stop_reason"] == "llm_stop"
-        assert len(trace["rounds"]) == 2
-        assert trace["rounds"][0]["queries"] == ["茅台"]
-        assert trace["rounds"][0]["total_found"] == 0
-        assert trace["rounds"][1]["total_found"] == 1
-        assert r.queries == ["茅台", "白酒"]
-
-    def test_dedup_across_rounds(self):
-        from financial_rag.services.analysis import _agentic_search_kb
-        r = ScriptedRetriever(default=[_hit("同一条证据文本")])
-        stub = FCStubLLM([["查询A"], ["查询B"], None])
-        sources, info = _agentic_search_kb(stub, r, "初始", True)
-        assert len(sources) == 1
-        assert info["above_threshold"] == 1
-
-    def test_threshold_filter(self):
-        from financial_rag.services.analysis import _agentic_search_kb
-        r = ScriptedRetriever(default=[_hit("低分", score=0.2), _hit("高分", score=0.9)])
-        stub = FCStubLLM([["q"], None])
-        sources, info = _agentic_search_kb(stub, r, "q", True)
-        assert [s["text"] for s in sources] == ["高分"]
-        assert info["above_threshold"] == 1
-        assert info["total_results"] == 2  # 原始结果含低分项
-
-    def test_budget_stop(self):
-        from financial_rag.services.analysis import _agentic_search_kb
-        r = ScriptedRetriever(default=[])
-        stub = FCStubLLM([["q1"], ["q2"], ["q3"], ["q4"]])
-        sources, info = _agentic_search_kb(stub, r, "q", True, max_rounds=2)
-        trace = info["agentic_trace"]
-        assert trace["stop_reason"] == "budget"
-        assert len(trace["rounds"]) == 2
-        assert len(stub.fc_calls) == 2
-
-    def test_exception_fallback(self):
-        from financial_rag.services.analysis import _agentic_search_kb
-        r = ScriptedRetriever(default=[_hit("兜底证据")])
-        stub = ExplodingFCStub()
-        sources, info = _agentic_search_kb(stub, r, "初始词", True)
-        assert sources[0]["text"] == "兜底证据"
-        assert info["agentic_trace"]["stop_reason"] == "fallback"
-        assert r.queries == ["初始词"]  # 单发兜底用初始 query
-
-    def test_zero_hit_full_diagnostics(self):
-        """0 命中可观测：sources 空但每轮诊断完整（硬拦截+全量反馈规范）。"""
-        from financial_rag.services.analysis import _agentic_search_kb
-        r = ScriptedRetriever(default=[])
-        stub = FCStubLLM([["词A"], ["词B"], None])
-        sources, info = _agentic_search_kb(stub, r, "词A", True)
-        assert sources == []
-        trace = info["agentic_trace"]
-        assert len(trace["rounds"]) == 2
-        assert all(rd["total_found"] == 0 for rd in trace["rounds"])
-        assert trace["rounds"][0]["queries"] == ["词A"]
-        assert info["total_results"] == 0
-
-    def test_kb_not_built_skips_loop(self):
-        from financial_rag.services.analysis import _agentic_search_kb
-        stub = FCStubLLM([["q"], None])
-        r = ScriptedRetriever(default=[_hit("x")])
-        sources, info = _agentic_search_kb(stub, r, "q", False)
-        assert sources == []
-        assert info["reason"] == "KB 未构建"
-        assert stub.fc_calls == []
-
-
-# ===================== 第三组: 深度分析主路径集成 =====================
+# ===================== 第二组: 深度分析主路径集成 =====================
 
 class TestDeepAnalysisIntegration:
 

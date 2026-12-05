@@ -8,7 +8,7 @@
 ## 1. 项目定位
 
 **重大新闻 → 科创50 影响研判**（2026-12 用户拍板转向）。不再是 RAG 产品：
-知识库只是**半个证据源**（佐证权重 50%），另一半由自研评判机制 + LLM 承担（50%）。
+知识库只是**辅助证据源**（佐证权重 20%，零命中弃权不占权重），主体由自研评判机制 + LLM 承担（80%）。
 利好利空只看**科创50（000688.SH）这一个指标**，**不做个股映射**（不拆成分股、不给个股
 权重与幅度）；只对**通过重大性硬门槛**（MATERIALITY_THRESHOLD=40）的新闻给
 「温度」= 指数预期幅度区间；小新闻只给方向与简析，不出幅度、不建档复盘。
@@ -40,7 +40,7 @@
 │  Agent 只做编排，重活全部 call_tool() 委托                    │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 工具层 (tools/) ────────▼───────────────────────────────────┐
-│  FunctionRegistry: 40 tools / 13 模块 / 5 分类               │
+│  FunctionRegistry: 40 tools / 14 模块 / 5 分类               │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 基础设施 ───────────────▼───────────────────────────────────┐
 │  retrievers/ 混合检索(BM25 FTS5+Chroma+RRF+Rerank+扩词)      │
@@ -75,7 +75,7 @@ graph TD
 
     subgraph CAP["③ 能力层"]
         AGENTS["3 Agent 链<br/>Ingestion → Analysis → Scoring"]
-        TOOLS["39 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
+        TOOLS["40 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
     end
 
     subgraph INFRA["④ 基础设施"]
@@ -118,7 +118,7 @@ graph TD
     class A p0;
 ```
 
-> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 39 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
+> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 40 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
 > ⭐ **A 新闻解读是 P0**（红框）；实线=走 Orchestrator 编排，虚线=旁路（KB问答直连检索、K线直连 AnalysisAgent、复盘直调台账工具）；深度研究(Bp) 独有 5 阶段 Pipeline；F 是 A 的验证回路（建档→到期→人工裁决）。
 
 ### 通路 A：新闻解读 ⭐ 最高优先级
@@ -132,14 +132,14 @@ POST /api/analyze/news (analysis_router.py)
          1b 自研评判前置 judgment.classify_event + score_materiality（中英双语规则表，
             数值型抽取指标也计硬数据；不做个股映射）
             → _build_star50_context（指数口径/传导分档/重大性得分/要不要给幅度）
-         2  KB 自主检索 grounding（kb_sources + kb_search_info 供佐证打分）
+         2  KB 单发检索 grounding（kb_sources + kb_search_info 供佐证打分）
          3  LLM 结构化分析（star50_context 注入 USER）→ verdict/key_signals/impact/
             risks/watch_next + verdict_reasoning/confidence_reasoning/原文 evidence
             + event_type + star50_impact{magnitude_pct,basis,transmission}
             + verification{horizon_days,horizon_type,criteria,target}
             + next_node{in_days,horizon_type,event,criteria} 或 null（只给相对窗口，无真实事件给 null）
-         4  judgment.synthesize 融合：KB 佐证 50% + (规则质量 50% + LLM 置信 50%) 50%
-            → 置信度标签；幅度 = 规则基线×强度×影响面分档 → KB 校准 → 与 LLM 预期各半融合
+         4  judgment.synthesize 融合：KB 佐证 20%（零命中弃权）+ (规则质量 50% + LLM 置信 50%) 80%
+            → 置信度标签；幅度 = 规则基线×强度×影响面分档 → KB 校准（零命中不校准）→ 与 LLM 预期加权融合
             → 覆盖 structured.star50_impact；未达门槛则删除该字段（不伪造幅度）
          4b next_node 兜底：LLM 未给则优先提升 watch_next 首条观察点，否则回落验证窗口到期节点
             （source=fallback，规则路径也有）
@@ -199,13 +199,15 @@ POST /api/kline → 直接实例化 AnalysisAgent (intent=kline)
 GET  /api/verdicts?status=&limit=   → services/verdict.list_entries + summarize
 GET  /api/verdicts/{id}             → get_entry（status/days_left 读取时派生，不落盘）
 POST /api/verdicts/{id}/price-ref   → 委托 fetch_verdict_price_ref（同步 def 进线程池）
-                                       → tushare fetch_stock_kline → 基准价/现价/涨跌幅/真实覆盖交易日数
+                                       → 主口径：科创50指数（market.get_index_kline）→ 基准价/窗口末涨跌/真实覆盖交易日数
+                                         + magnitude_check（预期幅度区间 vs 指数实际涨跌偏差）；个股降为辅助参考 stock_ref
 POST /api/verdicts/{id}/review      → 委托 review_news_verdict（correct/wrong/inconclusive）
 POST /api/verdicts/{id}/window      → update_window（重算 due_at，已裁决拒改，原窗口留证）
 
 台账: source/verdict_ledger.json（不可再生：人工裁决与行情快照是观测事实）
 标的: resolve_target 反查 stocks_extended.json + STOCK_MAP → A/HK/UNLISTED/UNKNOWN（不猜代码）
-到期: calendar 精确加天数；trading 无交易日历 API → ceil(days*7/5)+1 近似 + due_is_estimate 标记
+到期: calendar 精确加天数；trading 用交易日历（market.trading_calendar，指数 K 线行反推）数真实交易日；
+      user_feed 覆盖到期日→精确，mock 日历/无日历→ceil(days*7/5)+1 近似 + due_is_estimate 标记
 诚实约束: 涨跌≠判断对错（direction_match 仅参考）；拿不到行情只给 reason 不填 0；
           命中率 = correct/(correct+wrong)，inconclusive 不进分母，无裁决时为 null
 ```
@@ -238,7 +240,7 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
   诊断明细（unanchored 句/unmatched 数字/invalid 引用）经 serializer 白名单透出，
   前端默认只展示“可信度 高/中/低 + 未核实条目”，层得分/计分公式/知识补充建议折叠在“校验明细”里
   （quality.js，确定性解释不调 LLM）；**2026-12 起新闻解读/话题调研页隐藏可信度与融合置信度展示**
-  （重大新闻 KB 大概率无佐证 → 置信度结构性偏低，展示反而误导；后端仍四层恒跑、仍计算 confidence
+  （置信度展示易误导；后端仍四层恒跑、仍计算 confidence
   并写台账，研判复盘页与知识库问答/追问照常展示）；
   check_hallucination 恒透出 passed（丢失曾致高分也显示"未通过"，已修+回归锁）。
 - **可观测性**：observability/tracing.observe_span —— Phoenix/OpenInference 埋点收口（横切关注点，
@@ -259,26 +261,26 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 
 （‖ = ThreadPoolExecutor 并行调用）
 
-## 6. 工具清单（39 个 / 13 模块 / 5 分类，tools/）
+## 6. 工具清单（40 个 / 14 模块 / 5 分类，tools/）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
 | analysis | 17 | analyze_news_deep, analyze_topic_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict |
-| data | 9 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file |
+| data | 10 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file, fetch_index_kline |
 | kb | 7 | kb_load, kb_save, kb_add, kb_remove, kb_stats, chunk_document, chunk_documents_batch |
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 | retrieval | 1 | search_financial_data |
 
 模块文件：core / analysis_tools / news_tools / kline_tools / event_impact_tools /
 kb_tools / chunk_tools / extraction_tools / document_parse_tools / report_tools /
-scoring_tools / conversation_tools / verdict_tools（LLM 依赖经 inject_* 函数注入；
-verdict_tools 无 LLM 依赖，不需注入）。
+scoring_tools / conversation_tools / verdict_tools / market_tools（LLM 依赖经 inject_* 函数注入；
+verdict_tools / market_tools 无 LLM 依赖，不需注入）。
 
 ## 7. 基础设施
 
 - **retrievers/**（详见模块内 README）：HybridRetriever = BM25(SQLite FTS5 增量) +
   Chroma 向量 + RRF 融合 + qwen3-rerank + 查询扩展(词典 64 同义组/35 概念映射)；
-  QueryPlanner(LLM 拆解复杂查询)；TextChunker 按 doc_type 选策略
+  TextChunker 按 doc_type 选策略
   (news 不切/长文按段落)；metadata.py 定义 DocMetadata schema + Chroma 白名单。
 - **llm/**：DashScopeLLM + LLMCaller(重试/缓存/JSON 平衡括号解析) + ModelRouter(4 档模型)。
   主模型 qwen3.8-flash（2026-12 用户指定，LLM_MODEL 环境变量可覆盖；主链路走 cfg.llm.model，不经 ModelRouter）。
@@ -287,6 +289,7 @@ verdict_tools 无 LLM 依赖，不需注入）。
   Generation 端点提供服务（400 "url error"），兼容端点新旧模型全支持。
   Embedding/Rerank/图片理解仍走原生 SDK 端点。
 - **services/**：analysis(新闻/话题分析 fallback 实现)、conversation(会话管理)、persistence(KB 持久化)、
+  market(指数行情数据层：用户每日 feed→mock 兜底，交易日历反推 + 市场状态快照，source 层 data/market/)、
   verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
   **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单（中英双语关键词，英文词带字母边界防误命中）
   / 事件分类 classify_event（标题/导语命中 ×3 + 正文命中边际递减封顶 3，重复刷词不劫持分类）
@@ -295,13 +298,15 @@ verdict_tools 无 LLM 依赖，不需注入）。
   量化识别中英双语，抽取到的数值型指标也计硬数据，非数值 value 不计分；
   澄清/否认/传闻语境 −25，未经证实不等于事件落地)
   / 影响面传导分档 transmission_factor(板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5)
-  / KB 佐证分 / 规则质量分 / 50-50 置信度与幅度融合
+  / KB 佐证分 / 规则质量分 / 20-80 置信度与幅度融合（KB 零命中弃权：不占权重、不校准）
   (MAGNITUDE_CAP=20%，非法幅度丢弃不截断；幅度区间宽度随不确定度自适应：
   重大性裕度小/无硬数据/LLM 缺幅度 → 诚实放宽，u=0 等价旧 [0.6c,1.4c] 口径)；
   前后置重大性结论翻转留痕 gate_mismatch；零 LLM、零网络。
   **不做个股映射**：清单资产只用于指数元信息与词典注入，不参与计分与传导。
-  尚未接入（数据到位后深化）：实时市场波动状态调节（Tushare 指数/ETF 接口无权限）、
-  台账实证自校准（命中率样本积累中）。
+  指数行情已接入（services/market.py，2026-12）：用户每日 feed 优先 → mock 兜底（显式标 data_source），
+  验证主口径对齐科创50指数 + 预期幅度偏差对照；交易日历由 K 线行反推。
+  尚未接入（数据到位后深化）：真实行情源（Tushare 全接口无权限，东财公开行情源探针已验证可用、未接入）、
+  研判时市场状态调节（market_state 已备，未接进 prompt）、台账实证自校准（命中率样本积累中）。
 - **eval/**（离线质量尺子，不进运行时路径）：L1 检索 IR 评估(runner.py，分通道+基线回归锁) +
   L2 输出规则指标(output_runner.py，多模板 golden+区分度+关键用例锁) + L3 RAGAS judge(ragas_judge.py，辅助观测) +
   **AI 预分析(ai_analysis.py，2026-11 新增)**：两个评估 CLI 加 `--ai-analysis` 后，digest 纯函数压缩报告
