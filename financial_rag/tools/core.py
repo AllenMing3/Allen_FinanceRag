@@ -791,6 +791,11 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     for tool_def in VERDICT_TOOLS:
         registry.add(tool_def)
 
+    # ---- 指数行情工具（科创50 日线 / 市场状态；feed → mock）----
+    from financial_rag.tools.market_tools import MARKET_TOOLS
+    for tool_def in MARKET_TOOLS:
+        registry.add(tool_def)
+
     return registry
 
 

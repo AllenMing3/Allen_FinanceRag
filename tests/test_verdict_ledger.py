@@ -269,17 +269,28 @@ class TestPriceRef:
         assert ref["available"] is False and "基准价" in ref["reason"]
 
     @pytest.mark.parametrize("market,name", [("UNLISTED", "华为"), ("UNKNOWN", ""), ("HK", "商汤")])
-    def test_no_code_no_network(self, monkeypatch, market, name):
-        """港股/未上市/未识别：不碰网络、不填 0，只给原因。"""
+    def test_non_a_index_ref_available_no_stock_network(self, monkeypatch, market, name):
+        """港股/未上市/未识别：个股不碰网络（boom），但指数主口径验证可用。
+
+        预测目标是科创50指数，验证主口径就用指数——任何标的都能做指数级验证。
+        """
         def _boom(*a, **kw):
-            raise AssertionError("不该拉行情")
+            raise AssertionError("不该拉个股行情")
         monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline", _boom)
+        monkeypatch.setattr("financial_rag.services.market.get_index_kline",
+                            lambda index_code="000688.SH", days=120, path=None: (self._df(), "mock"))
         entry = {"id": "vd_x", "ts_code": "00020.HK" if market == "HK" else "",
-                 "market": market, "target_name": name}
+                 "market": market, "target_name": name,
+                 "created_at": "2026-11-23 10:00:00", "verdict": "bullish",
+                 "verification": {"horizon_days": 5, "horizon_type": "trading"}}
         monkeypatch.setattr(ledger, "get_entry", lambda vid, **kw: entry)
         monkeypatch.setattr(ledger, "save_price_ref", lambda vid, ref, **kw: entry)
         out = verdict_tools.fetch_verdict_price_ref("vd_x")
-        assert out["price_ref"]["available"] is False and out["price_ref"]["reason"]
+        ref = out["price_ref"]
+        assert ref["available"] is True and ref["data_source"] == "mock"
+        assert ref["index_code"] == "000688.SH" and ref["change_pct"] == 4.76
+        assert ref["stock_ref"] is None          # 非 A 股不拉个股辅助
+        assert ref["magnitude_check"] is None    # 无 star50_impact 不伪造对照
 
 
 # ===================== 契约锁 =====================

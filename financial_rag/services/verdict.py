@@ -118,11 +118,14 @@ def _parse_dt(value: str) -> datetime:
     return datetime.now()
 
 
-def compute_due(created_at: str, verification: dict) -> tuple:
+def compute_due(created_at: str, verification: dict, calendar: dict = None) -> tuple:
     """算到期日 → (due_at 'YYYY-MM-DD', is_estimate)。
 
-    calendar 精确加天数；trading 无交易日历 API，按 5 交易日≈7 自然日近似 +1 天缓冲，
-    显式标 is_estimate=True。真实覆盖交易日数以拉到的 K 线序列为准。
+    calendar 类型精确加天数；trading 类型：
+    - 传入交易日历（market.trading_calendar）时按日历数真实交易日；
+      日历来自 user_feed 且到期日在 feed 覆盖内 → 精确（is_estimate=False），
+      mock 日历（工作日近似、无节假日）或超出 feed 覆盖 → 仍标近似。
+    - 无日历时回落 5 交易日≈7 自然日近似 +1 天缓冲，显式标 is_estimate=True。
     """
     verification = verification or {}
     raw = verification.get("horizon_days")
@@ -137,8 +140,27 @@ def compute_due(created_at: str, verification: dict) -> tuple:
     if verification.get("horizon_type") == "calendar":
         return (base + timedelta(days=days)).strftime("%Y-%m-%d"), False
 
+    if calendar and calendar.get("dates"):
+        base_day = base.strftime("%Y-%m-%d")
+        after = [d for d in calendar["dates"] if d > base_day]
+        if len(after) >= days:
+            due = after[days - 1]
+            feed_max = calendar.get("feed_max")
+            precise = calendar.get("source") == "user_feed" and (not feed_max or due <= feed_max)
+            return due, (not precise)
+
     approx = math.ceil(days * 7 / 5) + 1
     return (base + timedelta(days=approx)).strftime("%Y-%m-%d"), True
+
+
+def _trading_calendar_safe() -> dict:
+    """取交易日历（指数 K 线反推）；失败不阻断建档，回落近似公式。"""
+    try:
+        from financial_rag.services import market
+        return market.trading_calendar()
+    except Exception as e:
+        logger.warning(f"[Verdict] 交易日历不可用，到期日回落近似: {e}")
+        return None
 
 
 def derive_status(entry: dict, today: str = None) -> str:
@@ -303,7 +325,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     ts_code, market = resolve_target(target_name)
 
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    due_at, is_estimate = compute_due(created_at, verification)
+    due_at, is_estimate = compute_due(created_at, verification, calendar=_trading_calendar_safe())
     verdict_id = f"vd_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
     fingerprint = _news_fingerprint(news_text)
     shingles = _news_shingles(news_text)
@@ -431,7 +453,8 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
 
         entry["verification"] = v
         entry["window_edited"] = True
-        entry["due_at"], entry["due_is_estimate"] = compute_due(entry["created_at"], v)
+        entry["due_at"], entry["due_is_estimate"] = compute_due(
+            entry["created_at"], v, calendar=_trading_calendar_safe())
         _save_ledger(data, path)
     logger.info(f"[Verdict] 改窗口: {verdict_id} → {entry['due_at']}")
     return _decorate(entry)

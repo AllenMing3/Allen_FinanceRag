@@ -48,6 +48,13 @@ _MOCK_ETFS = {
     "515790.SH": {"name": "光伏ETF", "fund_type": "股票型", "base_price": 0.85},
 }
 
+# 模拟指数（科创50 为产品主目标；点位/波动率取真实量级）
+_MOCK_INDEXES = {
+    "000688.SH": {"name": "科创50", "base_price": 1050.0, "volatility": 0.018},
+    "000300.SH": {"name": "沪深300", "base_price": 3900.0, "volatility": 0.012},
+    "000001.SH": {"name": "上证指数", "base_price": 3300.0, "volatility": 0.010},
+}
+
 
 def _generate_kline(base_price: float, days: int, volatility: float = 0.02) -> pd.DataFrame:
     """生成逼真的 K 线数据（几何布朗运动 + 日内波动）"""
@@ -110,6 +117,22 @@ def mock_etf_kline(ts_code: str, days: int = 30) -> pd.DataFrame:
 
     df = _generate_kline(base_price, days, volatility=0.015)
     logger.info(f"[Mock] ETF K 线: {ts_code}, {len(df)} 条")
+    return df
+
+
+def mock_index_kline(index_code: str = "000688.SH", days: int = 120) -> pd.DataFrame:
+    """模拟指数日线（与真实 index_daily 同构：date/open/high/low/close/volume/amount）。
+
+    固定生成 250 个交易日长序列再取尾部 days 行：同一天内不同 days 请求的
+    历史点位一致（验证快照不会因回溯窗口长短而漂移）。
+    """
+    info = _MOCK_INDEXES.get(index_code)
+    if not info:
+        seed = int(hashlib.md5(index_code.encode()).hexdigest()[:8], 16) % 1000
+        info = {"name": index_code, "base_price": 1000.0 + seed, "volatility": 0.015}
+    full = _generate_kline(info["base_price"], 250, volatility=info["volatility"])
+    df = full.tail(days).reset_index(drop=True)
+    logger.info(f"[Mock] 指数 K 线: {index_code} ({info['name']}), {len(df)} 条")
     return df
 
 

@@ -3,12 +3,14 @@
 
 提供:
 - record_news_verdict: 研判结论建档（验证窗口 + 口径 + 标的 + 到期日），非重大新闻不建档
-- fetch_verdict_price_ref: 拉 K 线算涨跌幅作客观参考（唯一碰网络的工具）
+- fetch_verdict_price_ref: 指数级验证（主口径）+ 个股辅助参考 + 预期幅度偏差对照
 - review_news_verdict: 人工裁决落盘（判对/判错/无法判定）
 
 诚实性约束:
 - 行情涨跌 ≠ 判断对错，direction_match 只作参考，最终裁决权在人
-- 拿不到行情就说拿不到（港股/未上市/空数据），不填 0、不猜代码
+- 拿不到行情就说拿不到（空数据/未覆盖研判日），不填 0、不猜代码
+- 预测目标是科创50指数，验证主口径就用指数；个股涨跌降为辅助参考
+- mock 数据显式标 data_source="mock"，不假装是真实行情
 """
 import logging
 from typing import Dict, Any
@@ -92,33 +94,124 @@ def _unavailable(entry: dict, reason: str) -> dict:
     }
 
 
-def fetch_verdict_price_ref(verdict_id: str = "") -> Dict[str, Any]:
-    """拉取研判日至今的行情，算涨跌幅作客观参考（不等于判断对错）。
+def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH") -> Dict[str, Any]:
+    """拉取研判日至今的行情作客观参考（不等于判断对错）。
 
-    基准价 = 研判日当天或之前最近一个交易日收盘；现价 = 最新交易日收盘。
-    K 线行即交易日，故 trading_days_covered 是真实覆盖数（校正到期日的近似值）。
+    主口径 = 科创50指数（预测目标就是指数，验证必须同口径）：
+    任何标的（含港股/未上市/未识别）都能做指数级验证。
+    个股涨跌降为辅助参考（stock_ref，仅 A 股有代码时拉取，失败不影响主口径）。
+    另给 magnitude_check：预期幅度区间 vs 指数实际涨跌的偏差对照。
     """
     entry = ledger.get_entry(verdict_id)
     if not entry:
         return {"error": f"研判记录不存在: {verdict_id}"}
 
-    ts_code = entry.get("ts_code") or ""
-    market = entry.get("market") or "UNKNOWN"
-    target_name = entry.get("target_name", "")
+    ref = _fetch_index_ref(entry, index_code)
 
-    if not ts_code:
-        reason = {
-            "UNLISTED": f"{target_name or '标的'}未上市，无行情可核对",
-            "UNKNOWN": "未能识别标的证券代码，无行情可核对",
-        }.get(market, "无明确验证标的，无法拉取行情")
-        ref = _unavailable(entry, reason)
-    elif market == "HK":
-        ref = _unavailable(entry, "港股标的，当前行情源（Tushare 日线）不覆盖")
-    else:
-        ref = _fetch_a_share_ref(entry, ts_code)
+    # 个股辅助参考：仅 A 股且有代码才拉；不可用只给原因，不拖累指数主口径
+    stock_ref = None
+    if entry.get("market") == "A" and entry.get("ts_code"):
+        stock_ref = _fetch_a_share_ref(entry, entry["ts_code"])
+    ref["stock_ref"] = stock_ref
+    ref["target_name"] = entry.get("target_name", "")
+    ref["market"] = entry.get("market", "UNKNOWN")
 
     saved = ledger.save_price_ref(verdict_id, ref)
     return {"verdict_id": verdict_id, "price_ref": ref, "entry": saved or entry}
+
+
+def _magnitude_check(entry: dict, actual_pct: float) -> dict:
+    """预期幅度 vs 实际涨跌：台账落了 star50_impact.magnitude_pct 才对照，否则 None。"""
+    imp = entry.get("star50_impact") or {}
+    rng = imp.get("magnitude_pct") if isinstance(imp, dict) else None
+    if not isinstance(rng, (list, tuple)) or len(rng) != 2:
+        return None
+    try:
+        lo, hi = float(rng[0]), float(rng[1])
+    except (TypeError, ValueError):
+        return None
+    in_range = lo <= actual_pct <= hi
+    dev = 0.0 if in_range else round(min(abs(actual_pct - lo), abs(actual_pct - hi)), 2)
+    return {"expected": [lo, hi], "actual": actual_pct,
+            "in_range": in_range, "deviation_pp": dev}
+
+
+def _fetch_index_ref(entry: dict, index_code: str = "000688.SH") -> dict:
+    """指数级验证（主口径）：研判日 → 窗口末（未走完则最新）的指数涨跌。
+
+    基准价 = 研判日当天或之前最近交易日收盘；窗口走完用第 horizon 个交易日收盘
+    （预期幅度就是针对该窗口的，不能用超出窗口的最新价对照）。
+    K 线行即交易日，trading_days_covered 是真实覆盖数。
+    """
+    from financial_rag.services import market
+
+    horizon = int((entry.get("verification") or {}).get("horizon_days") or 5)
+    created = (entry.get("created_at") or "")[:10]
+    name = market.INDEX_NAMES.get(index_code, index_code)
+    if not created:
+        return {"available": False, "index_code": index_code, "index_name": name,
+                "reason": "缺少研判日期，无法锚定指数基准价"}
+    try:
+        df, source = market.get_index_kline(index_code, days=horizon + 60)
+    except Exception as e:
+        logger.warning(f"[price_ref] 指数行情获取失败 ({index_code}): {e}")
+        return {"available": False, "index_code": index_code, "index_name": name,
+                "reason": f"指数行情获取失败: {e}"}
+    if df is None or df.empty:
+        return {"available": False, "index_code": index_code, "index_name": name,
+                "reason": "指数 K 线为空，无法验证"}
+
+    base_day = pd.to_datetime(created)
+    hist = df[df["date"] <= base_day]
+    if hist.empty:
+        return {"available": False, "index_code": index_code, "index_name": name,
+                "reason": "指数区间未覆盖研判日，无法锚定基准价"}
+    base_row = hist.iloc[-1]
+    base_close = float(base_row["close"])
+    if base_close <= 0:
+        return {"available": False, "index_code": index_code, "index_name": name,
+                "reason": "基准收盘价异常，无法计算涨跌幅"}
+    after = df[df["date"] > base_row["date"]]
+    if after.empty:
+        return {"available": False, "index_code": index_code, "index_name": name,
+                "reason": "研判日之后无指数交易日数据"}
+
+    covered = len(after)
+    window_complete = covered >= horizon
+    end_row = after.iloc[horizon - 1] if window_complete else after.iloc[-1]
+    last_close = float(end_row["close"])
+    change_pct = round((last_close - base_close) / base_close * 100, 2)
+
+    verdict = entry.get("verdict", "")
+    if verdict == "bullish":
+        direction_match = change_pct > 0
+    elif verdict == "bearish":
+        direction_match = change_pct < 0
+    else:
+        direction_match = None
+
+    note = "指数涨跌只作证据，不等于判断对错——利好出尽也会跌，最终裁决权在人"
+    if source == "mock":
+        note += "；当前指数为模拟数据（source=mock），仅演示验证能力，接入每日数据后转真实口径"
+
+    return {
+        "available": True,
+        "index_code": index_code,
+        "index_name": name,
+        "data_source": source,
+        "base_date": base_row["date"].strftime("%Y-%m-%d"),
+        "base_close": round(base_close, 2),
+        "last_date": end_row["date"].strftime("%Y-%m-%d"),
+        "last_close": round(last_close, 2),
+        "change_pct": change_pct,
+        "trading_days_covered": covered,
+        "horizon_days": horizon,
+        "window_complete": window_complete,
+        "direction_match": direction_match,
+        "magnitude_check": _magnitude_check(entry, change_pct),
+        "fetched_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "note": note,
+    }
 
 
 def _fetch_a_share_ref(entry: dict, ts_code: str) -> dict:
@@ -223,12 +316,14 @@ VERDICT_TOOLS = [
     ),
     FunctionDef(
         name="fetch_verdict_price_ref",
-        description="拉取研判日至今的股价涨跌幅作为客观参考: 锚定研判日收盘价、"
-                    "计算区间涨跌与真实覆盖交易日数。行情只作证据，对错由人裁决。",
+        description="拉取研判日至今的科创50指数涨跌作为主口径验证（预测目标是指数）: "
+                    "锚定研判日收盘、算窗口内涨跌与真实覆盖交易日数，并对照预期幅度区间；"
+                    "个股涨跌作辅助参考。行情只作证据，对错由人裁决。",
         parameters={
             "type": "object",
             "properties": {
                 "verdict_id": {"type": "string", "description": "台账记录 ID"},
+                "index_code": {"type": "string", "description": "验证指数代码，默认 000688.SH 科创50"},
             },
             "required": ["verdict_id"],
         },

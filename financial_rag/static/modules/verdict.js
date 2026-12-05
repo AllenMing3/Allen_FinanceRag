@@ -82,7 +82,8 @@ export const VerdictPanel = {
       return run(id, async () => {
         const d = await api(`/api/verdicts/${id}/price-ref`, {});
         const p = d.price_ref || {};
-        toast(p.available ? `行情参考已更新：${p.change_pct > 0 ? '+' : ''}${p.change_pct}%` : (p.reason || '行情不可用'),
+        const src = p.data_source === 'mock' ? '（模拟数据）' : '';
+        toast(p.available ? `指数验证已更新：${p.index_name || '科创50'} ${p.change_pct > 0 ? '+' : ''}${p.change_pct}%${src}` : (p.reason || '指数行情不可用'),
           p.available ? 'success' : 'info');
       }).finally(() => { fetching[id] = false; });
     }
@@ -107,12 +108,11 @@ export const VerdictPanel = {
       });
     }
 
-    function marketReason(e) {
-      if (e.market === 'UNLISTED') return `${e.target_name || '标的'}未上市，无行情可核对`;
-      if (e.market === 'HK') return '港股标的，当前行情源（Tushare 日线）不覆盖';
-      if (!e.target_name) return '无明确验证标的，无法拉取行情';
-      return '未能识别标的证券代码，无行情可核对';
-    }
+    // 新旧快照兼容：旧 price_ref 是个股口径（无 index_code），新的是指数主口径
+    const isIndexRef = (p) => !!(p && p.index_code);
+    const winComplete = (p) => p.window_complete !== undefined ? p.window_complete
+      : (p.trading_days_covered || 0) >= (p.horizon_days || 0);
+    const fmtPct = (v) => `${(v || 0) > 0 ? '+' : ''}${v}`;
 
     const reviewMeta = (v) => REVIEW_MAP[v] || ['已裁决', 'var(--text2)'];
     const hitRate = () => summary.value.hit_rate == null ? '—' : `${(summary.value.hit_rate * 100).toFixed(0)}%`;
@@ -121,7 +121,8 @@ export const VerdictPanel = {
 
     return {
       status, entries, summary, loading, error, forms, detailOpen, reReview, busy, fetching,
-      load, filter, fetchPriceRef, review, saveWindow, marketReason, reviewMeta, hitRate, rateSub,
+      load, filter, fetchPriceRef, review, saveWindow, reviewMeta, hitRate, rateSub,
+      isIndexRef, winComplete, fmtPct,
       FILTERS, STATUS_MAP, MARKET_MAP, openChat,
     };
   },
@@ -129,10 +130,10 @@ export const VerdictPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>研判复盘 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>重大新闻研判留了验证窗口与到期日（非重大不建档）· 到期拉行情作客观参考 · 判对/判错由你裁决</p>
+      <p>重大新闻研判留了验证窗口与到期日（非重大不建档）· 到期拉科创50指数涨跌作客观参考 · 判对/判错由你裁决</p>
     </div>
 
-    <div class="vd-note">⚖️ 股价涨跌 ≠ 判断对错：利好出尽也会跌。行情只作证据，最终裁决权在你；「无法判定」不计入命中率分母。</div>
+    <div class="vd-note">⚖️ 指数涨跌 ≠ 判断对错：利好出尽也会跌。行情只作证据，最终裁决权在你；「无法判定」不计入命中率分母。</div>
 
     <div class="vd-summary">
       <div class="vd-chip">研判总数<strong>{{ summary.total || 0 }}</strong></div>
@@ -185,27 +186,37 @@ export const VerdictPanel = {
 
       <div v-if="e.verdict_reasoning" class="vd-reason">🧭 {{ e.verdict_reasoning }}</div>
 
-      <!-- 行情参考 -->
+      <!-- 行情参考：指数主口径 + 预期幅度偏差 + 个股辅助 -->
       <div class="vd-price">
-        <div v-if="fetching[e.id]" class="vd-busy">⏳ 正在拉取研判日至今的行情...</div>
+        <div v-if="fetching[e.id]" class="vd-busy">⏳ 正在拉取研判日至今的科创50指数行情...</div>
         <template v-else-if="e.price_ref && e.price_ref.available">
-          <div class="vd-price-head">📈 行情参考（研判日 → 最新交易日）
-            <span class="vd-price-num" :class="(e.price_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ (e.price_ref.change_pct || 0) > 0 ? '+' : '' }}{{ e.price_ref.change_pct }}%</span>
+          <div class="vd-price-head">📈 {{ isIndexRef(e.price_ref) ? '指数验证（' + (e.price_ref.index_name || '科创50') + ' · 研判日 → ' + (winComplete(e.price_ref) ? '窗口末' : '最新') + '）' : '行情参考（个股 · 旧快照）' }}
+            <span class="vd-price-num" :class="(e.price_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(e.price_ref.change_pct) }}%</span>
+            <span v-if="e.price_ref.data_source === 'mock'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--warn);color:var(--warn)">模拟数据</span>
+            <span v-else-if="e.price_ref.data_source === 'user_feed'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--ok);color:var(--ok)">每日数据</span>
             <span v-if="e.price_ref.direction_match === true" class="vd-match">方向一致 · 仅参考</span>
             <span v-else-if="e.price_ref.direction_match === false" class="vd-match">方向不一致 · 仅参考</span>
           </div>
+          <div v-if="e.price_ref.magnitude_check" class="vd-price-detail">🎯 预期幅度 <strong>[{{ e.price_ref.magnitude_check.expected[0] }}, {{ e.price_ref.magnitude_check.expected[1] }}]%</strong> · 实际 <strong>{{ fmtPct(e.price_ref.magnitude_check.actual) }}%</strong>
+            <span v-if="e.price_ref.magnitude_check.in_range" style="color:var(--ok)">✅ 落在预期区间</span>
+            <span v-else style="color:var(--warn)">⚠️ 超出预期区间（偏差 {{ e.price_ref.magnitude_check.deviation_pp }} 个百分点）</span>
+          </div>
           <div class="vd-price-detail">{{ e.price_ref.base_date || '' }} 收盘 {{ e.price_ref.base_close }} → {{ e.price_ref.last_date || '' }} 收盘 {{ e.price_ref.last_close }}
             · 真实覆盖 {{ e.price_ref.trading_days_covered }} 个交易日（窗口 {{ e.price_ref.horizon_days }}）
-            <template v-if="(e.price_ref.trading_days_covered || 0) < (e.price_ref.horizon_days || 0)"> · <span style="color:var(--warn)">窗口尚未走完</span></template>
+            <template v-if="!winComplete(e.price_ref)"> · <span style="color:var(--warn)">窗口尚未走完</span></template>
             · 拉取于 {{ e.price_ref.fetched_at || '' }}
           </div>
+          <div v-if="e.price_ref.stock_ref" class="vd-price-detail">📊 个股辅助（{{ e.price_ref.stock_ref.target_name || e.target_name || '标的' }}）：
+            <template v-if="e.price_ref.stock_ref.available"><span :class="(e.price_ref.stock_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(e.price_ref.stock_ref.change_pct) }}%</span>（{{ e.price_ref.stock_ref.base_date }} → {{ e.price_ref.stock_ref.last_date }}）</template>
+            <span v-else class="vd-price-na">{{ e.price_ref.stock_ref.reason || '不可用' }}</span>
+          </div>
           <div class="vd-price-detail">⚖️ {{ e.price_ref.note || '行情仅供参考，不等于判断对错' }}</div>
-          <button v-if="e.market === 'A' && e.ts_code" class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id)">刷新行情</button>
+          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id)">刷新行情</button>
         </template>
         <template v-else>
-          <div class="vd-price-head">📈 行情参考 <span class="vd-price-na">{{ e.price_ref ? '不可用' : '尚未拉取' }}</span></div>
-          <div class="vd-price-na">{{ e.price_ref ? (e.price_ref.reason || '行情不可用') : marketReason(e) }}</div>
-          <button v-if="e.market === 'A' && e.ts_code" class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id)">{{ e.price_ref ? '重试拉取' : '拉取涨跌幅参考' }}</button>
+          <div class="vd-price-head">📈 指数验证 <span class="vd-price-na">{{ e.price_ref ? '不可用' : '尚未拉取' }}</span></div>
+          <div class="vd-price-na">{{ e.price_ref ? (e.price_ref.reason || '指数行情不可用') : '可拉取科创50指数涨跌作客观参考（任何标的都适用，个股作辅助）' }}</div>
+          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id)">{{ e.price_ref ? '重试拉取' : '拉取指数涨跌参考' }}</button>
         </template>
       </div>
 

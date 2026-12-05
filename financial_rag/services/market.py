@@ -1,0 +1,161 @@
+"""
+Financial RAG — 指数行情数据层（能力优先：mock + 用户每日数据 feed）
+
+数据源优先级（唯一指数行情入口，换源不影响调用方）：
+1. 用户每日 feed：data/market/index_daily.json（source 层，不可再生）——
+   用户每天提供当日指数 OHLCV，经 append_index_rows 按日期 upsert 落盘
+2. mock：mock_data.mock_index_kline（显式标 source="mock"，能力演示用）
+
+背景：Tushare 指数接口当前账号无权限（2026-12 探针实测）；东财公开 K 线
+探针已验证可用但未接入。真实源接入后在此替换兜底分支，调用方契约不变。
+
+分层归属：feed 是用户提供的观测事实（不可再生）→ data/market/（独立于 KB 三层）。
+"""
+import json
+import logging
+import os
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+# 用户每日数据 feed（相对项目根 CWD，与 config.data_dir 同约定；path 参数可覆盖供测试隔离）
+MARKET_FEED_PATH = os.path.join("data", "market", "index_daily.json")
+
+DEFAULT_INDEX = "000688.SH"
+INDEX_NAMES = {
+    "000688.SH": "科创50",
+    "000300.SH": "沪深300",
+    "000001.SH": "上证指数",
+}
+
+# K 线必备列（与真实日线/mock 同构）
+_NUM_FIELDS = ("open", "high", "low", "close", "volume", "amount")
+
+
+def _load_feed(path: Optional[str] = None) -> Dict[str, List[dict]]:
+    p = path or MARKET_FEED_PATH
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception as e:
+            logger.warning(f"[market] feed 读取失败 {p}: {e}")
+    return {}
+
+
+def append_index_rows(index_code: str, rows: List[dict], path: Optional[str] = None) -> dict:
+    """写入用户提供的每日指数数据（按日期 upsert 合并，原子写）。
+
+    rows: [{"date": "YYYY-MM-DD", "open": .., "high": .., "low": .., "close": ..,
+            "volume": ..(可选), "amount": ..(可选)}]
+    date 与 close 必填，缺失行跳过不伪造；open/high/low 缺省用 close 补齐。
+    """
+    p = path or MARKET_FEED_PATH
+    feed = _load_feed(p)
+    existing = {r["date"]: r for r in feed.get(index_code, []) if r.get("date")}
+    added = updated = skipped = 0
+    for r in rows or []:
+        d = str(r.get("date", ""))[:10]
+        if not d or r.get("close") is None:
+            skipped += 1
+            continue
+        try:
+            close = float(r["close"])
+            rec = {
+                "date": d,
+                "open": float(r.get("open") if r.get("open") is not None else close),
+                "high": float(r.get("high") if r.get("high") is not None else close),
+                "low": float(r.get("low") if r.get("low") is not None else close),
+                "close": close,
+                "volume": int(r.get("volume") or 0),
+                "amount": int(r.get("amount") or 0),
+            }
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        if d in existing:
+            updated += 1
+        else:
+            added += 1
+        existing[d] = rec
+    feed[index_code] = sorted(existing.values(), key=lambda x: x["date"])
+    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(feed, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
+    logger.info(f"[market] feed 写入 {index_code}: +{added} ~{updated} 跳过{skipped} → {p}")
+    return {"index_code": index_code, "added": added, "updated": updated,
+            "skipped": skipped, "total": len(feed[index_code]), "path": p}
+
+
+def get_index_kline(index_code: str = DEFAULT_INDEX, days: int = 120,
+                    path: Optional[str] = None) -> Tuple[pd.DataFrame, str]:
+    """指数日线唯一入口。返回 (DataFrame, 数据源标签)。
+
+    feed 有该指数数据 → 用 feed（source="user_feed"）；否则 mock（source="mock"）。
+    DataFrame 列：date(datetime64)/open/high/low/close/volume/amount，按日期升序。
+    """
+    feed = _load_feed(path)
+    rows = feed.get(index_code) or []
+    if rows:
+        df = pd.DataFrame(rows[-days:])
+        df["date"] = pd.to_datetime(df["date"])
+        for c in _NUM_FIELDS:
+            if c not in df.columns:
+                df[c] = df["close"] if c in ("open", "high", "low") else 0
+            df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
+        df = df.sort_values("date").reset_index(drop=True)
+        return df, "user_feed"
+    from financial_rag.mock_data import mock_index_kline
+    return mock_index_kline(index_code, days=days), "mock"
+
+
+def trading_calendar(past: int = 120, future: int = 60, path: Optional[str] = None) -> dict:
+    """交易日历（指数 K 线行即交易日，反推无需 trade_cal API）。
+
+    返回 {"dates": [YYYY-MM-DD 升序], "source": "user_feed"|"mock", "feed_max": 最后真实 feed 日}
+    - past：feed 覆盖的实际交易日（mock 时为工作日近似，无节假日）
+    - future：超出 feed/今日的部分统一按工作日投影（无节假日数据，诚实标 estimate）
+    """
+    df, source = get_index_kline(DEFAULT_INDEX, days=past, path=path)
+    dates = sorted(df["date"].dt.strftime("%Y-%m-%d").tolist()) if not df.empty else []
+    feed_max = dates[-1] if source == "user_feed" and dates else None
+    start = pd.Timestamp(datetime.now().date())
+    if dates:
+        start = max(start, pd.Timestamp(dates[-1]))
+    fut = pd.bdate_range(start=start + pd.Timedelta(days=1), periods=future)
+    all_dates = sorted(set(dates) | set(fut.strftime("%Y-%m-%d")))
+    return {"dates": all_dates, "source": source, "feed_max": feed_max}
+
+
+def market_state(index_code: str = DEFAULT_INDEX, lookback: int = 20,
+                 path: Optional[str] = None) -> dict:
+    """市场状态快照：最新收盘 / 近 lookback 日涨跌 / 日波动率（研判参考与工具暴露）。"""
+    df, source = get_index_kline(index_code, days=lookback + 1, path=path)
+    name = INDEX_NAMES.get(index_code, index_code)
+    if df.empty or len(df) < 2:
+        return {"available": False, "index_code": index_code, "index_name": name,
+                "data_source": source, "reason": "指数 K 线不足，无法计算市场状态"}
+    closes = df["close"].astype(float)
+    last = float(closes.iloc[-1])
+    prev = float(closes.iloc[0])
+    change = (last / prev - 1) * 100 if prev else 0.0
+    daily_ret = closes.pct_change().dropna()
+    vol = float(daily_ret.std()) * 100 if len(daily_ret) else 0.0
+    return {
+        "available": True,
+        "index_code": index_code,
+        "index_name": name,
+        "data_source": source,
+        "last_date": df["date"].iloc[-1].strftime("%Y-%m-%d"),
+        "last_close": round(last, 2),
+        "lookback_days": len(df) - 1,
+        f"change_{lookback}d_pct": round(change, 2),
+        "daily_vol_pct": round(vol, 2),
+    }
