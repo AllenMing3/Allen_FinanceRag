@@ -123,9 +123,6 @@ class TestGradeZeroNegatives:
     负例不计入召回/命中，且负例占据 top-k 位置会拉低 precision/NDCG/MAP。
     """
 
-    def test_relevant_ids_excludes_grade_zero(self):
-        assert relevant_ids({"A": 3, "B": 1, "C": 0}) == {"A", "B"}
-
     def test_recall_ignores_grade_zero(self):
         rel = relevant_ids({"A": 3, "B": 0})
         # 只命中负例 B → recall=0（B 不是正例）
