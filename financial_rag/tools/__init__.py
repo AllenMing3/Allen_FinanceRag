@@ -4,11 +4,13 @@ Tools 包 — 能力注册中心 + 业务工具模块
 核心基础设施来自 core.py（原 tools.py），子模块提供可注册的业务能力。
 LLM 通过 Function Calling 可直接调起这些能力。
 
-子模块:
-- core:              FunctionDef, FunctionRegistry, ToolExecutor, ToolCallSession 等基础设施
-- extraction_tools:  信息抽取能力 (extract_financial_metrics, extract_entities, ...)
-- news_tools:        新闻搜索、拉取、保存为 Markdown 报告 (fetch_news_report) [feedparser RSS]
-- kline_tools:       股票/ETF K 线数据获取、统计、保存为分析报告 (fetch_etf_kline_report) [Tushare]
+子包（按功能分组，本文件为对外门面，导出名单不变）:
+- core:        FunctionDef, FunctionRegistry, ToolExecutor, ToolCallSession 等基础设施
+- data/:       数据获取 — news_tools(RSS 新闻) / kline_tools(Tushare K线) / market_tools(指数行情)
+- analysis/:   分析研判 — analysis_tools / event_impact_tools / report_tools /
+               scoring_tools / conversation_tools / verdict_tools
+- extraction/: 信息抽取 — extraction_tools(指标/实体/元数据) / document_parse_tools(PDF/图片)
+- kb/:         知识库 — kb_tools(读写持久化) / chunk_tools(文档切分)
 """
 
 # 核心基础设施 — 全部从 core.py 中转导出
@@ -36,7 +38,7 @@ from financial_rag.tools.core import (
 )
 
 # 抽取工具模块
-from financial_rag.tools.extraction_tools import (
+from financial_rag.tools.extraction.extraction_tools import (
     extract_financial_metrics,
     extract_entities,
     extract_document_metadata,
@@ -47,29 +49,29 @@ from financial_rag.tools.extraction_tools import (
 )
 
 # 业务工具模块
-from financial_rag.tools.news_tools import (
+from financial_rag.tools.data.news_tools import (
     fetch_news_report,
     NEWS_REPORT_TOOL,
 )
-from financial_rag.tools.kline_tools import (
+from financial_rag.tools.data.kline_tools import (
     fetch_etf_kline_report,
     KLINE_REPORT_TOOL,
 )
-from financial_rag.tools.event_impact_tools import (
+from financial_rag.tools.analysis.event_impact_tools import (
     fetch_date_events,
     fetch_kline_context,
     assess_event_impact,
     inject_event_llm,
     EVENT_IMPACT_TOOLS,
 )
-from financial_rag.tools.scoring_tools import (
+from financial_rag.tools.analysis.scoring_tools import (
     evaluate_pipeline_quality,
     check_hallucination,
     generate_score_report,
     score_extraction_quality,
     SCORING_TOOLS,
 )
-from financial_rag.tools.kline_tools import (
+from financial_rag.tools.data.kline_tools import (
     analyze_kline,
     generate_kline_analysis,
     inject_kline_llm,
@@ -78,20 +80,20 @@ from financial_rag.tools.kline_tools import (
     KLINE_ANALYSIS_SYSTEM,
     KLINE_ANALYSIS_PROMPT,
 )
-from financial_rag.tools.report_tools import (
+from financial_rag.tools.analysis.report_tools import (
     synthesize_report,
     render_analysis_markdown,
     build_fallback_report,
     inject_report_llm,
     REPORT_TOOLS,
 )
-from financial_rag.tools.analysis_tools import (
+from financial_rag.tools.analysis.analysis_tools import (
     analyze_news_deep,
     analyze_topic_deep,
     inject_analysis_deps,
     ANALYSIS_TOOLS,
 )
-from financial_rag.tools.kb_tools import (
+from financial_rag.tools.kb.kb_tools import (
     kb_load,
     kb_save,
     kb_add,
@@ -99,7 +101,7 @@ from financial_rag.tools.kb_tools import (
     kb_stats,
     KB_TOOLS,
 )
-from financial_rag.tools.chunk_tools import (
+from financial_rag.tools.kb.chunk_tools import (
     chunk_document,
     chunk_documents_batch,
     CHUNK_TOOLS,

@@ -176,7 +176,7 @@ def api_kb_query(req: QueryRequest):
     answer = ""
     fill_stats = None
     if _state["has_key"] and _state["filler"]:
-        from financial_rag.templates import QUICK_QA_TEMPLATE
+        from financial_rag.output.templates import QUICK_QA_TEMPLATE
         filler = _state["filler"]
         context_docs = [it.get("text", "") for it in results[:req.top_k]]
         t0 = time.time()

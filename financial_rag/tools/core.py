@@ -532,7 +532,7 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     registry = FunctionRegistry(name="financial")
 
     # 注入抽取工具的 LLM
-    from financial_rag.tools.extraction_tools import inject_extraction_llm, EXTRACTION_TOOLS
+    from financial_rag.tools.extraction.extraction_tools import inject_extraction_llm, EXTRACTION_TOOLS
     if llm:
         inject_extraction_llm(llm)
 
@@ -634,7 +634,7 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     ))
 
     # ---- 新闻类 ---- (国内免费 API: 同花顺/新浪/东方财富)
-    from financial_rag.rss_fetcher import search_news as _rss_search, fetch_all_news as _rss_all
+    from financial_rag.datasources.rss_fetcher import search_news as _rss_search, fetch_all_news as _rss_all
 
     def _fetch_stock_news(stock_code: str = "600519", max_news: int = 10) -> Dict:
         """获取个股新闻 (国内免费 API)"""
@@ -723,76 +723,76 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
         registry.add(tool_def)
 
     # ---- 新闻报告类（高级封装，含保存 Markdown）----
-    from financial_rag.tools.news_tools import NEWS_REPORT_TOOL
+    from financial_rag.tools.data.news_tools import NEWS_REPORT_TOOL
     registry.add(NEWS_REPORT_TOOL)
 
     # ---- ETF K线报告类（高级封装，含统计分析 + Markdown）----
-    from financial_rag.tools.kline_tools import KLINE_REPORT_TOOL
+    from financial_rag.tools.data.kline_tools import KLINE_REPORT_TOOL
     registry.add(KLINE_REPORT_TOOL)
 
     # ---- 事件影响分析工具（日期事件 → 利好/利空 + 影响因子）----
-    from financial_rag.tools.event_impact_tools import EVENT_IMPACT_TOOLS, inject_event_llm
+    from financial_rag.tools.analysis.event_impact_tools import EVENT_IMPACT_TOOLS, inject_event_llm
     if llm:
         inject_event_llm(llm)
     for tool_def in EVENT_IMPACT_TOOLS:
         registry.add(tool_def)
 
     # ---- K线技术分析工具 (供 KLineAgent 调用) ----
-    from financial_rag.tools.kline_tools import KLINE_ANALYSIS_TOOLS, inject_kline_llm
+    from financial_rag.tools.data.kline_tools import KLINE_ANALYSIS_TOOLS, inject_kline_llm
     if llm:
         inject_kline_llm(llm)
     for tool_def in KLINE_ANALYSIS_TOOLS:
         registry.add(tool_def)
 
     # ---- 评分工具 (供 ScoringAgent 调用) ----
-    from financial_rag.tools.scoring_tools import SCORING_TOOLS
+    from financial_rag.tools.analysis.scoring_tools import SCORING_TOOLS
     for tool_def in SCORING_TOOLS:
         registry.add(tool_def)
 
     # ---- 报告合成工具 (供 ReportAgent 调用) ----
-    from financial_rag.tools.report_tools import REPORT_TOOLS, inject_report_llm
+    from financial_rag.tools.analysis.report_tools import REPORT_TOOLS, inject_report_llm
     if llm:
         inject_report_llm(llm)
     for tool_def in REPORT_TOOLS:
         registry.add(tool_def)
 
     # ---- 深度分析工具 ----
-    from financial_rag.tools.analysis_tools import ANALYSIS_TOOLS, inject_analysis_deps
+    from financial_rag.tools.analysis.analysis_tools import ANALYSIS_TOOLS, inject_analysis_deps
     inject_analysis_deps(llm=llm, retriever=retriever, kb_built=retriever is not None)
     for tool_def in ANALYSIS_TOOLS:
         registry.add(tool_def)
 
     # ---- 追问问答工具（新闻解读/话题调研后的持续对话）----
     # cm 在 app_state 中晚于本工厂创建，届时需二次全量注入
-    from financial_rag.tools.conversation_tools import CONVERSATION_TOOLS, inject_conversation_deps
+    from financial_rag.tools.analysis.conversation_tools import CONVERSATION_TOOLS, inject_conversation_deps
     inject_conversation_deps(llm=llm, retriever=retriever, kb_built=retriever is not None)
     for tool_def in CONVERSATION_TOOLS:
         registry.add(tool_def)
 
     # ---- 文档解析工具（PDF + 图片多模态）----
-    from financial_rag.tools.document_parse_tools import DOCUMENT_PARSE_TOOLS, inject_document_parse_llm
+    from financial_rag.tools.extraction.document_parse_tools import DOCUMENT_PARSE_TOOLS, inject_document_parse_llm
     if llm:
         inject_document_parse_llm(llm)
     for tool_def in DOCUMENT_PARSE_TOOLS:
         registry.add(tool_def)
 
     # ---- KB 持久化工具 (知识库读写管理) ----
-    from financial_rag.tools.kb_tools import KB_TOOLS
+    from financial_rag.tools.kb.kb_tools import KB_TOOLS
     for tool_def in KB_TOOLS:
         registry.add(tool_def)
 
     # ---- 文档切分工具 (策略可选) ----
-    from financial_rag.tools.chunk_tools import CHUNK_TOOLS
+    from financial_rag.tools.kb.chunk_tools import CHUNK_TOOLS
     for tool_def in CHUNK_TOOLS:
         registry.add(tool_def)
 
     # ---- 研判闭环工具（建档 / 行情参考 / 人工裁决）----
-    from financial_rag.tools.verdict_tools import VERDICT_TOOLS
+    from financial_rag.tools.analysis.verdict_tools import VERDICT_TOOLS
     for tool_def in VERDICT_TOOLS:
         registry.add(tool_def)
 
     # ---- 指数行情工具（科创50 日线 / 市场状态；feed → mock）----
-    from financial_rag.tools.market_tools import MARKET_TOOLS
+    from financial_rag.tools.data.market_tools import MARKET_TOOLS
     for tool_def in MARKET_TOOLS:
         registry.add(tool_def)
 

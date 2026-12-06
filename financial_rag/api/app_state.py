@@ -73,7 +73,7 @@ def _ensure_init():
         from financial_rag.llm import get_llm
         from financial_rag.core.factory import create_hybrid_retriever
         from financial_rag.tools import create_financial_registry, ToolExecutor, create_tool_session
-        from financial_rag.slot_filler import create_slot_filler
+        from financial_rag.output.slot_filler import create_slot_filler
 
         _state["cfg"] = _cfg
         _state["has_key"] = bool(_cfg.llm.api_key)
@@ -141,7 +141,7 @@ def _ensure_init():
         from financial_rag.services.conversation import ConversationManager
         _state["conversation_manager"] = ConversationManager()
         # 追问工具依赖全量注入（cm 晚于 registry 工厂创建，工厂期的注入缺 cm）
-        from financial_rag.tools.conversation_tools import inject_conversation_deps
+        from financial_rag.tools.analysis.conversation_tools import inject_conversation_deps
         inject_conversation_deps(
             llm=_state["llm"], retriever=_state.get("retriever"),
             kb_built=_state.get("kb_built", False),

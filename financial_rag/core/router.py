@@ -31,7 +31,7 @@ class CommandRouter:
         from financial_rag.config import config as _cfg
         from financial_rag.llm import get_llm
         from financial_rag.tools import create_financial_registry, ToolExecutor, create_tool_session
-        from financial_rag.slot_filler import create_slot_filler
+        from financial_rag.output.slot_filler import create_slot_filler
 
         self._cfg = _cfg
         self._has_key = bool(_cfg.llm.api_key)
@@ -80,7 +80,7 @@ class CommandRouter:
         if not self._has_key:
             print("[错误] Pipeline 需要 DASHSCOPE_API_KEY"); return
 
-        from financial_rag.templates import (
+        from financial_rag.output.templates import (
             QUICK_QA_TEMPLATE, FINANCIAL_REPORT_TEMPLATE,
             NEWS_BRIEF_TEMPLATE, DEEP_ANALYSIS_TEMPLATE,
         )
@@ -133,7 +133,7 @@ class CommandRouter:
     # ===================== query =====================
 
     def _cmd_query(self, args) -> None:
-        from financial_rag.templates import (
+        from financial_rag.output.templates import (
             QUICK_QA_TEMPLATE, FINANCIAL_REPORT_TEMPLATE,
             NEWS_BRIEF_TEMPLATE, DEEP_ANALYSIS_TEMPLATE,
         )
@@ -359,7 +359,7 @@ class CommandRouter:
         if not self._has_key:
             print("[错误] 槽位填充需要 DASHSCOPE_API_KEY"); return
 
-        from financial_rag.templates import get_template, ALL_TEMPLATES
+        from financial_rag.output.templates import get_template, ALL_TEMPLATES
         from financial_rag.core.scorer import PipelineScoreCard
 
         print("=" * 60)
@@ -504,7 +504,7 @@ class CommandRouter:
 
     def _cmd_news(self, args) -> None:
         """新闻抓取 — 纯路由：传参给 run_news_pipeline，只负责展示结果"""
-        from financial_rag.tools.news_tools import run_news_pipeline
+        from financial_rag.tools.data.news_tools import run_news_pipeline
 
         query = args.query
         output_dir = getattr(args, "output", None) or self._cfg.output_dir
@@ -531,7 +531,7 @@ class CommandRouter:
 
     def _cmd_kline(self, args) -> None:
         """ETF K线 — 纯路由：传参给 run_kline_pipeline，只负责展示结果"""
-        from financial_rag.tools.kline_tools import run_kline_pipeline
+        from financial_rag.tools.data.kline_tools import run_kline_pipeline
 
         query = args.query
         output_dir = getattr(args, "output", None) or self._cfg.output_dir

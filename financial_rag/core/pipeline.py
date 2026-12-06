@@ -19,8 +19,8 @@ from financial_rag.core.base import AgentContext
 
 if TYPE_CHECKING:
     from financial_rag.tools import FunctionRegistry, ToolCallSession, ToolExecutor
-    from financial_rag.templates import SlottedTemplate
-    from financial_rag.slot_filler import SlotFiller
+    from financial_rag.output.templates import SlottedTemplate
+    from financial_rag.output.slot_filler import SlotFiller
     from financial_rag.core.scorer import PipelineScoreCard
     from financial_rag.retrievers import HybridRetriever
     from financial_rag.core.agent_router import RoutingDecision
@@ -458,7 +458,7 @@ class PipelineScheduler:
             print("[Pipeline] 阶段4: 输出 — 槽位填充...")
 
         try:
-            from financial_rag.templates import QUICK_QA_TEMPLATE
+            from financial_rag.output.templates import QUICK_QA_TEMPLATE
 
             tmpl = template or QUICK_QA_TEMPLATE
 

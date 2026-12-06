@@ -215,7 +215,7 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH") -> dict:
 
 
 def _fetch_a_share_ref(entry: dict, ts_code: str) -> dict:
-    from financial_rag.tushare_client import fetch_stock_kline
+    from financial_rag.datasources.tushare_client import fetch_stock_kline
 
     horizon = int((entry.get("verification") or {}).get("horizon_days") or 5)
     try:

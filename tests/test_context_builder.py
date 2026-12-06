@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from financial_rag.context_builder import ContextBuilder
+from financial_rag.retrievers.context_builder import ContextBuilder
 from tests.conftest import (
     SAMPLE_AI_FINANCIAL_REPORT,
     SAMPLE_AI_NEWS,

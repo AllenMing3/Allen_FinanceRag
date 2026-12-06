@@ -136,7 +136,7 @@ def fetch_etf_kline_report(
         filename: 自定义文件名（不含扩展名），默认自动生成
     """
     from financial_rag.config import config
-    from financial_rag.tushare_client import (
+    from financial_rag.datasources.tushare_client import (
         search_etf, search_stock, fetch_etf_kline, fetch_stock_kline, compute_kline_stats
     )
 
@@ -484,7 +484,7 @@ def analyze_kline(ts_code: str, days: int = 60, period: str = "daily") -> Dict:
         days: 回溯交易天数，默认 60
         period: K 线周期，'daily' 或 'weekly'，默认 'daily'
     """
-    from financial_rag.tushare_client import (
+    from financial_rag.datasources.tushare_client import (
         fetch_stock_kline, fetch_etf_kline,
         compute_kline_stats, compute_technical_indicators,
     )

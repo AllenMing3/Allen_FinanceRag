@@ -274,7 +274,7 @@ class AgentRouter:
     def _extract_stock(self, query: str) -> tuple:
         """提取股票代码"""
         try:
-            from financial_rag.tools.kline_tools import STOCK_MAP
+            from financial_rag.tools.data.kline_tools import STOCK_MAP
         except ImportError:
             STOCK_MAP = {}
 

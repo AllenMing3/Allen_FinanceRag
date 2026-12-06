@@ -22,6 +22,7 @@
 | `query_parser.py` | 检索第1步：解析 query（关键词/日期/同义词扩展） |
 | `fusion.py` | 检索第2步：BM25 + Vector 结果 RRF 融合 |
 | `filters.py` | 检索第3步：按 metadata 过滤（日期/类型等） |
+| `context_builder.py` | 检索第4步：召回结果 → grounding 统一组装（同一份供 LLM + Guard，保真率可观测） |
 | `dictionaries.py` | 词典数据（股票/金融术语/行业/停用词） |
 | `dictionary_registry.py` | 词典注册中心，统一管理多词典加载 |
 | `persistence.py` | 索引持久化（save/load 到磁盘） |

@@ -46,7 +46,7 @@
 ┌─ 基础设施 ───────────────▼───────────────────────────────────┐
 │  retrievers/ 混合检索(BM25 FTS5+Chroma+RRF+Rerank+扩词)      │
 │  llm/ DashScope客户端+ModelRouter   guard/ L1-L4防幻觉        │
-│  services/ 分析·会话·持久化          slot_filler+templates    │
+│  services/ 分析·会话·持久化          output/ 槽位+模板        │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -265,7 +265,7 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 
 （‖ = ThreadPoolExecutor 并行调用）
 
-## 6. 工具清单（42 个 / 14 模块 / 5 分类，tools/）
+## 6. 工具清单（42 个 / 4 子包 + core / 5 分类，tools/）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
@@ -275,17 +275,23 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 | retrieval | 1 | search_financial_data |
 
-模块文件：core / analysis_tools / news_tools / kline_tools / event_impact_tools /
-kb_tools / chunk_tools / extraction_tools / document_parse_tools / report_tools /
-scoring_tools / conversation_tools / verdict_tools / market_tools（LLM 依赖经 inject_* 函数注入；
-verdict_tools / market_tools 无 LLM 依赖，不需注入）。
+模块结构（按功能分子包，core.py 基础设施 + __init__.py 门面留根）：
+- **data/**：news_tools / kline_tools / market_tools（数据获取）
+- **analysis/**：analysis_tools / event_impact_tools / report_tools / scoring_tools /
+  conversation_tools / verdict_tools（分析研判）
+- **extraction/**：extraction_tools / document_parse_tools（信息抽取）
+- **kb/**：kb_tools / chunk_tools（知识库管理）
+
+LLM 依赖经 inject_* 函数注入；verdict_tools / market_tools 无 LLM 依赖，不需注入。
 
 ## 7. 基础设施
 
 - **retrievers/**（详见模块内 README）：HybridRetriever = BM25(SQLite FTS5 增量) +
   Chroma 向量 + RRF 融合 + qwen3-rerank + 查询扩展(词典 64 同义组/35 概念映射)；
   TextChunker 按 doc_type 选策略
-  (news 不切/长文按段落)；metadata.py 定义 DocMetadata schema + Chroma 白名单。
+  (news 不切/长文按段落)；metadata.py 定义 DocMetadata schema + Chroma 白名单；
+  context_builder.py 检索召回后的 grounding 统一组装（同一份同时供 LLM 生成与 Guard 打分，
+  产出 ContextAssemblyTrace 保真率/取舍可观测）。
 - **llm/**：DashScopeLLM + LLMCaller(重试/缓存/JSON 平衡括号解析) + ModelRouter(4 档模型)。
   主模型 qwen3.8-flash（2026-12 用户指定，LLM_MODEL 环境变量可覆盖；主链路走 cfg.llm.model，不经 ModelRouter）。
   Chat 传输（chat/chat_with_tools/chat_stream）走 OpenAI 兼容端点（httpx，enable_thinking 默认关，
@@ -313,6 +319,11 @@ verdict_tools / market_tools 无 LLM 依赖，不需注入）。
   验证主口径对齐科创50指数 + 预期幅度偏差对照；交易日历由 K 线行反推。
   尚未接入（数据到位后深化）：真实行情源（Tushare 全接口无权限，东财公开行情源探针已验证可用、未接入）、
   研判时市场状态调节（market_state 已备，未接进 prompt）、台账实证自校准（命中率样本积累中）。
+- **datasources/**（数据源层，2026-12 从包根归拢）：rss_fetcher(同花顺/新浪/东财新闻) +
+  tushare_client(K线/技术指标/标的搜索) + mock_data(无 Key/无权限时兜底，显式标 data_source)。
+- **output/**（槽位输出层，Pipeline Phase 4）：templates(模板定义) + slot_filler(SlotFiller 填充引擎)。
+- **prompts/**（prompt 域）：全系统 LLM prompt 唯一来源，现内容在 domain.py，__init__.py 门面
+  保证 `from financial_rag.prompts import X` 不变；占位符/输出 schema 由 test_prompts_contract 锁定。
 - **eval/**（离线质量尺子，不进运行时路径）：L1 检索 IR 评估(runner.py，分通道+基线回归锁) +
   L2 输出规则指标(output_runner.py，多模板 golden+区分度+关键用例锁) + L3 RAGAS judge(ragas_judge.py，辅助观测) +
   **AI 预分析(ai_analysis.py，2026-11 新增)**：两个评估 CLI 加 `--ai-analysis` 后，digest 纯函数压缩报告

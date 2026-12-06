@@ -112,7 +112,7 @@ def get_index_kline(index_code: str = DEFAULT_INDEX, days: int = 120,
             df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
         df = df.sort_values("date").reset_index(drop=True)
         return df, "user_feed"
-    from financial_rag.mock_data import mock_index_kline
+    from financial_rag.datasources.mock_data import mock_index_kline
     return mock_index_kline(index_code, days=days), "mock"
 
 

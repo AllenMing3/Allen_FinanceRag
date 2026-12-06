@@ -429,7 +429,7 @@ async def api_metadata_status():
 @router.post("/api/news")
 def api_news(req: NewsRequest):
     _ensure_init()
-    from financial_rag.tools.news_tools import run_news_pipeline
+    from financial_rag.tools.data.news_tools import run_news_pipeline
 
     data = run_news_pipeline(
         llm=_state["llm"] if _state["has_key"] else None,

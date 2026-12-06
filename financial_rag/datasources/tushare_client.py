@@ -73,7 +73,7 @@ def fetch_stock_kline(
     # Mock 模式
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_stock_kline
+        from financial_rag.datasources.mock_data import mock_stock_kline
         return mock_stock_kline(ts_code, days=days, period=period)
 
     api = _get_api()
@@ -131,7 +131,7 @@ def fetch_etf_kline(
     # Mock 模式
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_etf_kline
+        from financial_rag.datasources.mock_data import mock_etf_kline
         return mock_etf_kline(ts_code, days=days)
 
     api = _get_api()
@@ -184,7 +184,7 @@ def fetch_financial_indicators(
     # Mock 模式
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_financial_indicators
+        from financial_rag.datasources.mock_data import mock_financial_indicators
         return mock_financial_indicators(ts_code, periods=periods)
 
     api = _get_api()
@@ -237,7 +237,7 @@ def search_stock(keyword: str, limit: int = 10) -> List[Dict]:
     # Mock 模式
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_search_stock
+        from financial_rag.datasources.mock_data import mock_search_stock
         return mock_search_stock(keyword, limit=limit)
 
     api = _get_api()
@@ -284,7 +284,7 @@ def search_etf(keyword: str, limit: int = 10) -> List[Dict]:
     # Mock 模式
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_search_etf
+        from financial_rag.datasources.mock_data import mock_search_etf
         return mock_search_etf(keyword, limit=limit)
 
     api = _get_api()

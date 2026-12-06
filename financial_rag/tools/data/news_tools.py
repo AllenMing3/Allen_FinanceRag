@@ -37,7 +37,7 @@ def fetch_news_report(
         filter_keywords: 过滤关键词（可选，默认同 keyword）
     """
     from financial_rag.config import config
-    from financial_rag.rss_fetcher import search_news
+    from financial_rag.datasources.rss_fetcher import search_news
 
     # 确定输出目录
     out_dir = output_dir or config.output_dir

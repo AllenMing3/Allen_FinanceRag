@@ -16,10 +16,11 @@ Financial RAG — AI/科技行业智能分析 RAG 系统
   - AnalysisAgent    统一分析 (指标抽取 + K线 + 事件 + 报告)
   - ScoringAgent     全链路评分 + 防幻觉
 
-Function Calling 工具系统:
-  - tools/extraction_tools.py — 5 个抽取工具 (LLM-first + regex fallback)
-  - tools/news_tools.py — 新闻搜索工具
-  - tools/kline_tools.py — K线分析工具
+Function Calling 工具系统（tools/ 按功能分子包）:
+  - tools/extraction/ — 抽取工具 (LLM-first + regex fallback) + PDF/图片解析
+  - tools/data/ — 新闻 / K线 / 指数行情获取
+  - tools/analysis/ — 深度分析 / 事件影响 / 报告 / 评分 / 追问 / 研判台账
+  - tools/kb/ — 知识库读写 + 文档切分
 
 与业务完全脱钩 — 所有核心架构通过抽象接口定义，可替换任意领域
 """
@@ -33,23 +34,23 @@ from financial_rag.agents import (
     IngestionAgent, AnalysisAgent, ScoringAgent,
 )
 from financial_rag.retrievers import HybridRetriever, jieba_tokenizer
-from financial_rag.templates import (
+from financial_rag.output.templates import (
     SlottedTemplate, SlotDef,
     FINANCIAL_REPORT_TEMPLATE, NEWS_BRIEF_TEMPLATE,
     QUICK_QA_TEMPLATE, DEEP_ANALYSIS_TEMPLATE,
     get_template, ALL_TEMPLATES,
 )
-from financial_rag.slot_filler import SlotFiller, SlotResult, FillStats, create_slot_filler
+from financial_rag.output.slot_filler import SlotFiller, SlotResult, FillStats, create_slot_filler
 from financial_rag.tools import (
     FunctionRegistry, FunctionDef, ToolExecutor, ToolCallSession,
     ToolCallStats, ToolCallResult, ToolCallRequest,
     CATEGORIES, create_financial_registry, create_tool_session,
 )
-from financial_rag.rss_fetcher import (
+from financial_rag.datasources.rss_fetcher import (
     search_news, fetch_all_news,
     fetch_ths_news, fetch_sina_finance, fetch_eastmoney_search,
 )
-from financial_rag.tushare_client import (
+from financial_rag.datasources.tushare_client import (
     fetch_stock_kline, fetch_etf_kline, compute_kline_stats,
     compute_technical_indicators, search_stock, search_etf,
     fetch_financial_indicators,

@@ -107,7 +107,7 @@ class SlotFiller:
 
     def fill(
         self,
-        template: "SlottedTemplate",        # from financial_rag.templates
+        template: "SlottedTemplate",        # from financial_rag.output.templates
         query: str,
         context_docs: List[str],            # 检索到的文档文本列表
     ) -> FillStats:
@@ -131,7 +131,7 @@ class SlotFiller:
 
         # 统一 grounding 组装（ContextBuilder 唯一算法：预算 + 句边界 + [N] 标号 + trace）
         # 所有槽位共享同一份参考段，只组装一次
-        from financial_rag.context_builder import ContextBuilder
+        from financial_rag.retrievers.context_builder import ContextBuilder
         items = [
             {"text": d, "source": f"参考{i + 1}", "score": 1.0}
             for i, d in enumerate(context_docs[:5]) if d and d.strip()

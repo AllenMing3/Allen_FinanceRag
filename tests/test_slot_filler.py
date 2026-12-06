@@ -23,8 +23,8 @@ from types import SimpleNamespace
 import pytest
 
 from financial_rag import prompts
-from financial_rag.slot_filler import SlotFiller, SlotResult, FillStats
-from financial_rag.templates import SlotDef, SlottedTemplate
+from financial_rag.output.slot_filler import SlotFiller, SlotResult, FillStats
+from financial_rag.output.templates import SlotDef, SlottedTemplate
 
 pytestmark = pytest.mark.unit
 

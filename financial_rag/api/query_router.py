@@ -47,7 +47,7 @@ def api_pipeline(req: QueryRequest):
     if not _state["has_key"]:
         raise HTTPException(400, "Pipeline 需要 DASHSCOPE_API_KEY")
 
-    from financial_rag.templates import (
+    from financial_rag.output.templates import (
         QUICK_QA_TEMPLATE, FINANCIAL_REPORT_TEMPLATE,
         NEWS_BRIEF_TEMPLATE, DEEP_ANALYSIS_TEMPLATE,
     )
@@ -110,7 +110,7 @@ def api_slot(req: SlotRequest):
     if not _state["has_key"]:
         raise HTTPException(400, "槽位填充需要 DASHSCOPE_API_KEY")
 
-    from financial_rag.templates import get_template, ALL_TEMPLATES
+    from financial_rag.output.templates import get_template, ALL_TEMPLATES
     from financial_rag.core.scorer import PipelineScoreCard
 
     template = get_template(req.template)

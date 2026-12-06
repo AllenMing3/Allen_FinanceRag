@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import pytest
 
 from financial_rag.services.conversation import ConversationManager
-from financial_rag.tools.conversation_tools import (
+from financial_rag.tools.analysis.conversation_tools import (
     answer_followup,
     inject_conversation_deps,
 )

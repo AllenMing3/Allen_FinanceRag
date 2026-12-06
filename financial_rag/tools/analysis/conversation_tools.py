@@ -43,7 +43,7 @@ def assemble_followup_context(session_context: Dict[str, Any],
     - 按 text 内容去重（新检索可能命中档案里已有的同一篇）
     - 块编号 0-based → 1-based，对齐 L3 引用契约；source_items 顺序不变
     """
-    from financial_rag.context_builder import ContextBuilder
+    from financial_rag.retrievers.context_builder import ContextBuilder
 
     items: List[Dict[str, Any]] = []
     seen = set()

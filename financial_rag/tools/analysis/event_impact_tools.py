@@ -75,7 +75,7 @@ def fetch_date_events(
         keyword: 可选关键词过滤（如 'AI'、'芯片'、'茅台'），空则返回所有
         max_events: 最大返回条数，默认 20
     """
-    from financial_rag.rss_fetcher import search_news, fetch_all_news
+    from financial_rag.datasources.rss_fetcher import search_news, fetch_all_news
 
     target_date = date or datetime.now().strftime("%Y-%m-%d")
 
@@ -138,7 +138,7 @@ def fetch_kline_context(
         date: 事件日期 'YYYY-MM-DD'，默认最近交易日
         window_days: 前后各取几个交易日，默认 10
     """
-    from financial_rag.tushare_client import (
+    from financial_rag.datasources.tushare_client import (
         fetch_stock_kline, fetch_etf_kline, compute_kline_stats
     )
 

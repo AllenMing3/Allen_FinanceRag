@@ -105,7 +105,7 @@ def mock_news(monkeypatch):
     """
     import importlib
     config_mod = importlib.import_module("financial_rag.config")
-    mock_mod = importlib.import_module("financial_rag.mock_data")
+    mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
     monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
     monkeypatch.setattr(
         mock_mod, "mock_search_news",
@@ -195,7 +195,7 @@ class TestGuardPassedPassthrough:
     """check_hallucination 丢失 passed 会让高分也显示"未通过"，与及格线解释矛盾"""
 
     def test_passed_matches_service(self):
-        from financial_rag.tools.scoring_tools import check_hallucination
+        from financial_rag.tools.analysis.scoring_tools import check_hallucination
         from financial_rag.guard.service import ReliabilityService
         answer = "英伟达营收增长30%，订单额超50亿美元。"
         sources = [{"text": "据报道，英伟达营收增长30%，订单额超50亿美元。"}]

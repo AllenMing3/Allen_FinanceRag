@@ -457,7 +457,7 @@ def api_ingest_files(req: IngestFilesRequest):
 
 def _parse_pdf_text(path: str) -> str:
     """解析 PDF 为纯文本（复用 document_parse_tools 的 parse_pdf_file）"""
-    from financial_rag.tools.document_parse_tools import parse_pdf_file
+    from financial_rag.tools.extraction.document_parse_tools import parse_pdf_file
     result = parse_pdf_file(path)
     if result.get("_error"):
         logger.warning(f"[Ingest] PDF 解析失败: {result['_error']}")
@@ -467,7 +467,7 @@ def _parse_pdf_text(path: str) -> str:
 
 def _describe_image(llm, path: str) -> str:
     """用多模态模型解析图片（复用 document_parse_tools 的 describe_image_file）"""
-    from financial_rag.tools.document_parse_tools import describe_image_file, inject_document_parse_llm
+    from financial_rag.tools.extraction.document_parse_tools import describe_image_file, inject_document_parse_llm
     # 确保 LLM 已注入闭包
     if llm:
         inject_document_parse_llm(llm)
@@ -668,7 +668,7 @@ def api_ingest_news(req: IngestNewsRequest):
     through preprocessing and get added to KB for retrieval.
     """
     _ensure_init()
-    from financial_rag.tools.news_tools import run_news_pipeline
+    from financial_rag.tools.data.news_tools import run_news_pipeline
 
     logger.info(f"[API] /ingest/news: query={req.query!r}, max_news={req.max_news}")
     data = run_news_pipeline(

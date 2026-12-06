@@ -204,7 +204,7 @@ class TestEndToEndStats:
     def test_topic_no_llm_path_has_stats(self, monkeypatch):
         import importlib
         config_mod = importlib.import_module("financial_rag.config")
-        mock_mod = importlib.import_module("financial_rag.mock_data")
+        mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
         monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
         monkeypatch.setattr(
             mock_mod, "mock_search_news",

@@ -18,7 +18,7 @@ import pytest
 from financial_rag import prompts
 from financial_rag.services import verdict as ledger
 from financial_rag.services.analysis import _default_verification, _normalize_verification
-from financial_rag.tools import verdict_tools
+from financial_rag.tools.analysis import verdict_tools
 
 
 def _structured(**kw):
@@ -232,7 +232,7 @@ class TestPriceRef:
     @pytest.mark.critical
     def test_change_pct_oracle(self, monkeypatch):
         """基准价=研判日当天或之前最近交易日收盘；覆盖交易日数以 K 线行数为准。"""
-        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+        monkeypatch.setattr("financial_rag.datasources.tushare_client.fetch_stock_kline",
                             lambda ts_code, days=30, period="daily": self._df())
         entry = {"created_at": "2026-11-23 10:00:00", "verdict": "bullish",
                  "target_name": "寒武纪", "market": "A",
@@ -246,7 +246,7 @@ class TestPriceRef:
         assert ref["direction_match"] is True      # 仅参考，不代表判对
 
     def test_bearish_direction_and_neutral_null(self, monkeypatch):
-        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+        monkeypatch.setattr("financial_rag.datasources.tushare_client.fetch_stock_kline",
                             lambda ts_code, days=30, period="daily": self._df())
         entry = {"created_at": "2026-11-20", "verdict": "bearish", "verification": {"horizon_days": 5}}
         assert verdict_tools._fetch_a_share_ref(entry, "688256.SH")["direction_match"] is False
@@ -254,7 +254,7 @@ class TestPriceRef:
         assert verdict_tools._fetch_a_share_ref(entry, "688256.SH")["direction_match"] is None
 
     def test_empty_kline_is_honest_unavailable(self, monkeypatch):
-        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+        monkeypatch.setattr("financial_rag.datasources.tushare_client.fetch_stock_kline",
                             lambda ts_code, days=30, period="daily": pd.DataFrame())
         entry = {"created_at": "2026-11-20", "verdict": "bullish", "verification": {}}
         ref = verdict_tools._fetch_a_share_ref(entry, "688256.SH")
@@ -262,7 +262,7 @@ class TestPriceRef:
 
     def test_kline_not_covering_base_day(self, monkeypatch):
         df = pd.DataFrame({"date": pd.to_datetime(["2026-11-25"]), "close": [100.0]})
-        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline",
+        monkeypatch.setattr("financial_rag.datasources.tushare_client.fetch_stock_kline",
                             lambda ts_code, days=30, period="daily": df)
         entry = {"created_at": "2026-11-20", "verdict": "bullish", "verification": {}}
         ref = verdict_tools._fetch_a_share_ref(entry, "688256.SH")
@@ -276,7 +276,7 @@ class TestPriceRef:
         """
         def _boom(*a, **kw):
             raise AssertionError("不该拉个股行情")
-        monkeypatch.setattr("financial_rag.tushare_client.fetch_stock_kline", _boom)
+        monkeypatch.setattr("financial_rag.datasources.tushare_client.fetch_stock_kline", _boom)
         monkeypatch.setattr("financial_rag.services.market.get_index_kline",
                             lambda index_code="000688.SH", days=120, path=None: (self._df(), "mock"))
         entry = {"id": "vd_x", "ts_code": "00020.HK" if market == "HK" else "",

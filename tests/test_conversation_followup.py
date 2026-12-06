@@ -26,7 +26,7 @@ import pytest
 
 from financial_rag.config import config
 from financial_rag.services.conversation import ConversationManager
-from financial_rag.tools.conversation_tools import (
+from financial_rag.tools.analysis.conversation_tools import (
     assemble_followup_context,
     check_followup_answer,
     answer_followup,

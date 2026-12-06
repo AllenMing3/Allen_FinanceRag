@@ -53,7 +53,7 @@ def analyze_news_text(
     Returns:
         dict with assessment, analysis, metrics, entities, doc_type, kb_sources
     """
-    from financial_rag.tools.extraction_tools import (
+    from financial_rag.tools.extraction.extraction_tools import (
         extract_financial_metrics, extract_entities, detect_document_type,
     )
 
@@ -105,7 +105,7 @@ def analyze_news_text(
     logger.info(f"[analyze_news] KB 检索: {len(kb_sources)} sources (raw={kb_search_info.get('total_results', 0)})")
 
     # 2b. 统一组装 grounding（唯一真相源：同一份同时喂 LLM 与 Guard，全程可观测）
-    from financial_rag.context_builder import ContextBuilder
+    from financial_rag.retrievers.context_builder import ContextBuilder
     kb_ctx = ContextBuilder.for_path("deep_analysis").build(kb_sources)
     kb_search_info["context_trace"] = kb_ctx.trace.to_dict()
     logger.info(
@@ -216,12 +216,12 @@ def analyze_topic_research(
     t0 = _time.time()
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_search_news
+        from financial_rag.datasources.mock_data import mock_search_news
         mock_result = mock_search_news(topic, max_news=max_news)
         items = mock_result.get("items", [])
         logger.info(f"[Mock] Topic '{topic}': {len(items)} mock news items")
     else:
-        from financial_rag.tools.news_tools import run_news_pipeline
+        from financial_rag.tools.data.news_tools import run_news_pipeline
         logger.info(f"[analyze_topic] 步骤 1/4: 抓取新闻中...")
         data = run_news_pipeline(llm=llm, query=topic, summarize=False, max_news=max_news)
         items = data.get("items", [])
@@ -240,7 +240,7 @@ def analyze_topic_research(
     search_query = topic
     if llm:
         try:
-            from financial_rag.tools.news_tools import _extract_keywords
+            from financial_rag.tools.data.news_tools import _extract_keywords
             keywords = _extract_keywords(llm, topic)
             search_query = keywords[0] if keywords else topic
         except Exception:
@@ -249,7 +249,7 @@ def analyze_topic_research(
     logger.info(f"[analyze_topic] 步骤 2/4 完成: KB {len(kb_sources)} sources (raw={kb_search_info.get('total_results', 0)}) ({(_time.time()-t1)*1000:.0f}ms)")
 
     # 3b. 统一组装 grounding（唯一真相源 + 全程可观测）
-    from financial_rag.context_builder import ContextBuilder
+    from financial_rag.retrievers.context_builder import ContextBuilder
     kb_ctx = ContextBuilder.for_path("deep_analysis").build(kb_sources)
     kb_search_info["context_trace"] = kb_ctx.trace.to_dict()
     logger.info(f"[analyze_topic] context 组装: 保真率={kb_ctx.trace.fidelity:.1%} ({kb_ctx.trace.kept_chars}/{kb_ctx.trace.available_chars}字)")

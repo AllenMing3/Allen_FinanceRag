@@ -301,7 +301,7 @@ class TestStatsContract:
     def test_topic_no_llm_has_new_fields(self, monkeypatch):
         import importlib
         config_mod = importlib.import_module("financial_rag.config")
-        mock_mod = importlib.import_module("financial_rag.mock_data")
+        mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
         monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
         monkeypatch.setattr(
             mock_mod, "mock_search_news",
@@ -318,7 +318,7 @@ class TestStatsContract:
     def test_topic_fallback_degraded(self, stub_caller, monkeypatch):
         import importlib
         config_mod = importlib.import_module("financial_rag.config")
-        mock_mod = importlib.import_module("financial_rag.mock_data")
+        mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
         monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
         monkeypatch.setattr(
             mock_mod, "mock_search_news",

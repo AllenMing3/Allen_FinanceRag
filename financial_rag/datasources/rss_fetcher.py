@@ -342,7 +342,7 @@ def search_news(
     # Mock 模式
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_search_news
+        from financial_rag.datasources.mock_data import mock_search_news
         return mock_search_news(keyword, max_news=max_news)
 
     t0 = time.time()
@@ -409,7 +409,7 @@ def fetch_all_news(max_per_source: int = 20) -> List[Dict]:
     # Mock 模式
     from financial_rag.config import is_mock_enabled
     if is_mock_enabled():
-        from financial_rag.mock_data import mock_fetch_all_news
+        from financial_rag.datasources.mock_data import mock_fetch_all_news
         return mock_fetch_all_news(max_per_source=max_per_source)
 
     all_items = []

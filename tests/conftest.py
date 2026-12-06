@@ -12,7 +12,7 @@ import pytest
 from financial_rag.config import config as _config
 from financial_rag.observability import tracing as _tracing
 from financial_rag.tools.core import FunctionRegistry, ToolExecutor, create_financial_registry
-from financial_rag.mock_data import MOCK_LONG_ARTICLES
+from financial_rag.datasources.mock_data import MOCK_LONG_ARTICLES
 
 # setdefault 会被 config 导入期的 load_dotenv(override=True) 用 .env 的值覆盖：
 # 若本地 .env 设了 PHOENIX_ENABLED=true，测试会误启用埋点。故导入后强制关闭并
