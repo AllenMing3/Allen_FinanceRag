@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from financial_rag.core.base import BaseAgent, AgentContext, AgentResult
 from financial_rag.tools.kline_tools import STOCK_MAP
+from financial_rag.tools.report_tools import build_fallback_report
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +31,6 @@ class AnalysisAgent(BaseAgent):
     2. 按 intent 委托对应工具链
     3. 统一生成 Markdown 报告
     """
-
-    # AI 行业指标体系 (用于质量评分)
-    AI_METRICS = [
-        "revenue", "net_income", "gross_margin", "rd_expense", "arr",
-        "gpu_count", "training_cluster_size", "inference_cost_per_token",
-        "model_params", "context_window", "api_calls", "customer_count",
-    ]
 
     def __init__(self):
         super().__init__(
@@ -216,7 +210,8 @@ class AnalysisAgent(BaseAgent):
         analysis_text = result.get("analysis", "")
         success = not result.get("error")
 
-        markdown = self._render_structured_news(structured, analysis_text)
+        markdown = self.call_tool("render_analysis_markdown", kind="news",
+                                  structured=structured, analysis_text=analysis_text)
 
         # 为 ScoringAgent 预加工上下文
         scoring_text = self._build_scoring_text(structured, analysis_text)
@@ -290,7 +285,8 @@ class AnalysisAgent(BaseAgent):
         analysis_text = result.get("analysis", "")
         success = not result.get("error")
 
-        markdown = self._render_structured_topic(structured, analysis_text)
+        markdown = self.call_tool("render_analysis_markdown", kind="topic",
+                                  structured=structured, analysis_text=analysis_text)
 
         # 为 ScoringAgent 预加工上下文
         scoring_text = self._build_scoring_text(structured, analysis_text)
@@ -343,50 +339,11 @@ class AnalysisAgent(BaseAgent):
     def _build_scoring_text(self, structured: Dict, analysis_text: str) -> str:
         """从结构化输出重建完整分析文本，供 ScoringAgent 防幻觉校验。
 
-        重建逻辑和 analysis_router._build_full_analysis_text 对齐，
-        确保 Guard 检查的文本和用户看到的一致。
+        委托 analysis_context.build_full_analysis_text（唯一真相源），
+        与 API 层 Guard 检查的文本保持一致。
         """
-        parts = []
-
-        signals = structured.get("key_signals", [])
-        if signals:
-            parts.append("关键信号：")
-            for sig in signals:
-                parts.append(f"  - {sig.get('signal', '')}" if isinstance(sig, dict) else f"  - {sig}")
-
-        impact = structured.get("impact", {})
-        if impact:
-            summaries = [v.get("summary", "") for v in impact.values() if isinstance(v, dict) and v.get("summary")]
-            if summaries:
-                parts.append(f"影响分析：{'；'.join(summaries)}")
-
-        if analysis_text:
-            parts.append(f"综合分析：{analysis_text}")
-
-        sub_topics = structured.get("sub_topics", [])
-        if sub_topics:
-            parts.append("子话题：")
-            for st in sub_topics:
-                if isinstance(st, dict):
-                    parts.append(f"  - {st.get('name', '')}: {st.get('summary', '')}")
-
-        impl = structured.get("investment_implication", "")
-        if impl:
-            parts.append(f"投资启示：{impl}")
-
-        risks = structured.get("risks", [])
-        if risks:
-            parts.append("风险提示：")
-            for r in risks:
-                parts.append(f"  - {r}")
-
-        watch = structured.get("watch_next", [])
-        if watch:
-            parts.append("后续关注：")
-            for w in watch:
-                parts.append(f"  - {w}")
-
-        return "\n".join(parts) if parts else analysis_text
+        from financial_rag.services.analysis_context import build_full_analysis_text
+        return build_full_analysis_text({"structured": structured, "analysis": analysis_text})
 
     # ===================== 抽取 + 报告工具链 =====================
 
@@ -441,15 +398,16 @@ class AnalysisAgent(BaseAgent):
         except Exception as e:
             logger.warning(f"查询生成失败: {e}")
 
-        # 质量评分
-        extraction_score = self._evaluate_extraction(metrics, entities)
-        query_score = self._evaluate_queries(queries)
+        # 质量评分（委托工具）
+        scores = self.call_tool("score_extraction_quality",
+                                metrics=metrics, entities=entities, queries=queries)
 
         return {
             "stage": "extraction",
             "metrics": metrics, "entities": entities, "queries": queries,
             "documents": documents,
-            "_scores": {"extraction": extraction_score, "query_rewrite": query_score},
+            "_scores": {"extraction": scores.get("extraction", 0),
+                        "query_rewrite": scores.get("query_rewrite", 0)},
         }
 
     # ===================== 统一报告生成 =====================
@@ -479,7 +437,7 @@ class AnalysisAgent(BaseAgent):
             )
 
         if stage == "event_impact":
-            answer = self._format_event_answer(findings)
+            answer = self.call_tool("render_analysis_markdown", kind="event", event_data=findings)
             return AgentResult(
                 success=bool(findings.get("events")),
                 message=f"事件影响分析: {findings.get('event_count', 0)} 个事件",
@@ -511,11 +469,12 @@ class AnalysisAgent(BaseAgent):
                 entities=entities if isinstance(entities, dict) else {},
             )
         except Exception as e:
-            report_result = {"report": self._fallback_report(query, sources), "error": str(e)}
+            report_result = {"report": build_fallback_report(query, sources), "error": str(e)}
 
         report_json = report_result.get("report", {})
         check_result = report_result.get("hallucination_check", {})
-        markdown = self._render_markdown(report_json, sources)
+        markdown = self.call_tool("render_analysis_markdown", kind="report",
+                                  report=report_json, sources=sources)
 
         return AgentResult(
             success=True,
@@ -574,256 +533,6 @@ class AnalysisAgent(BaseAgent):
         if final_answer and final_answer.strip():
             documents.append({"text": final_answer, "meta": {"source": "specialist_summary"}})
         return documents
-
-    def _render_markdown(self, report: Dict, sources: List[Dict]) -> str:
-        """将报告 JSON 渲染为带引用的 Markdown"""
-        lines = []
-        title = report.get("title", "新闻分析报告")
-        lines.append(f"# {title}\n")
-
-        findings = report.get("key_findings", [])
-        if findings:
-            lines.append("## 关键发现\n")
-            for f in findings:
-                importance = f.get("importance", "medium")
-                icon = {"high": "🔴", "medium": "🟡", "low": "🟢"}.get(importance, "🟡")
-                refs = f.get("source_refs", [])
-                ref_str = " ".join(f"[{r}]" for r in refs) if refs else ""
-                lines.append(f"- {icon} {f.get('finding', '')} {ref_str}")
-            lines.append("")
-
-        trend = report.get("trend_analysis", "")
-        if trend:
-            lines.append("## 趋势分析\n")
-            lines.append(trend + "\n")
-
-        sentiment = report.get("sentiment", {})
-        if sentiment:
-            overall = sentiment.get("overall", "neutral")
-            label = {"positive": "📈 正面", "negative": "📉 负面",
-                     "neutral": "➡️ 中性", "mixed": "↕️ 混合"}.get(overall, "❓ 未知")
-            lines.append("## 市场情绪\n")
-            lines.append(f"**整体情绪: {label}**\n")
-            if sentiment.get("reasoning"):
-                lines.append(sentiment["reasoning"] + "\n")
-
-        summary = report.get("summary", "")
-        if summary:
-            lines.append("## 总结\n")
-            lines.append(summary + "\n")
-
-        if sources:
-            lines.append("---\n")
-            lines.append("## 来源\n")
-            for s in sources:
-                date_str = f" ({s['date']})" if s.get("date") else ""
-                source_str = f" — {s['source']}" if s.get("source") else ""
-                lines.append(f"[{s['id']}] {s['title'][:80]}{date_str}{source_str}")
-
-        return "\n".join(lines)
-
-    def _render_structured_news(self, structured: Dict, analysis_text: str) -> str:
-        """将深度新闻分析结构化数据渲染为 Markdown"""
-        lines = []
-        verdict = structured.get("verdict", "N/A")
-        v_icon = {"bullish": "📈", "bearish": "📉", "neutral": "➡️"}.get(verdict, "❓")
-        # 置信度不写进报告（2026-12 用户拍板隐藏：重大新闻 KB 无佐证 → 结构性偏低，误导）
-        # 后端仍计算 confidence 并写入台账，只是不向用户展示
-        lines.append(f"## 综合研判: {v_icon} {verdict}\n")
-
-        # 科创50 温度：只对通过重大性门槛的新闻给幅度，未达门槛明说不做预测
-        star50 = structured.get("star50_impact") or {}
-        if star50.get("magnitude_pct"):
-            lo, hi = star50["magnitude_pct"]
-            move = {"bullish": "涨", "bearish": "跌"}.get(star50.get("direction"), "波动")
-            unit = "自然日" if star50.get("horizon_type") == "calendar" else "交易日"
-            # 中性给对称区间（±），不写成「波动 0.24%~0.24%」这种假精确
-            band = (f"{lo:+.2f}% ~ {hi:+.2f}%" if move == "波动"
-                    else f"{abs(lo):.2f}% ~ {abs(hi):.2f}%")
-            lines.append("### 科创50 影响温度\n")
-            lines.append(f"- **{star50.get('index_name', '科创50')}**: 预期{move} {band}"
-                         f"（{star50.get('horizon_days') or '?'} {unit}内）")
-            if star50.get("transmission"):
-                lines.append(f"- 传导: {star50['transmission']}")
-            if star50.get("degraded"):
-                lines.append("- ⚠️ LLM 未给出可用幅度，仅用规则侧估算（降级）")
-            lines.append(f"- 口径: {star50.get('magnitude_basis', '')}\n")
-        elif structured.get("event_type"):
-            lines.append("### 科创50 影响温度\n")
-            lines.append("- 未达重大性门槛，不做指数幅度预测（只给方向与简析）\n")
-
-        # 下一个重要节点：判断完成后明确告知该盯什么、多久之后盯
-        node = structured.get("next_node") or {}
-        if node.get("in_days"):
-            n_unit = "自然日" if node.get("horizon_type") == "calendar" else "交易日"
-            lines.append("### 下一个重要节点\n")
-            lines.append(f"- **{node['in_days']} {n_unit}后**: {node.get('event') or '待补充'}")
-            if node.get("criteria"):
-                lines.append(f"- 届时看: {node['criteria']}")
-            if node.get("source") == "fallback":
-                lines.append("- （系统兜底节点：沿用验证窗口，未给出更值得盯的事件）")
-            lines.append("")
-
-        # 多维影响
-        impact = structured.get("impact", {})
-        if impact:
-            lines.append("### 多维影响\n")
-            for dim in ["industry", "company", "tech", "market"]:
-                d = impact.get(dim, {})
-                if d:
-                    dir_label = {"bullish": "📈 利好", "bearish": "📉 利空", "neutral": "➡️ 中性"}.get(d.get("direction", ""), "❓")
-                    dim_cn = {"industry": "行业", "company": "公司", "tech": "技术", "market": "市场"}.get(dim, dim)
-                    lines.append(f"- **{dim_cn}**: {dir_label} — {d.get('summary', '')}")
-            lines.append("")
-
-        # 关键信号
-        signals = structured.get("key_signals", [])
-        if signals:
-            lines.append("### 关键信号\n")
-            for s in signals:
-                sev = s.get("severity", 3)
-                bar = "■" * sev + "□" * (5 - sev)
-                sig_type = {"positive": "✅", "negative": "⚠️", "neutral": "ℹ️"}.get(s.get("type", ""), "•")
-                lines.append(f"- {sig_type} [{bar}] {s.get('signal', '')}")
-            lines.append("")
-
-        # 综合分析
-        if analysis_text:
-            lines.append("### 综合分析\n")
-            lines.append(analysis_text + "\n")
-
-        # 风险 + 后续关注
-        risks = structured.get("risks", [])
-        watch = structured.get("watch_next", [])
-        if risks:
-            lines.append("### 风险提示\n")
-            for r in risks:
-                lines.append(f"- ⚠️ {r}")
-            lines.append("")
-        if watch:
-            lines.append("### 后续关注\n")
-            for w in watch:
-                lines.append(f"- 👀 {w}")
-            lines.append("")
-
-        return "\n".join(lines)
-
-    def _render_structured_topic(self, structured: Dict, analysis_text: str) -> str:
-        """将深度话题调研结构化数据渲染为 Markdown"""
-        lines = []
-        verdict = structured.get("verdict", "N/A")
-        trend = structured.get("sentiment_trend", "unknown")
-        trend_icon = {"improving": "📈", "deteriorating": "📉", "stable": "➡️", "mixed": "↕️"}.get(trend, "❓")
-        lines.append(f"## 话题调研: {verdict} (情绪趋势: {trend_icon} {trend})\n")
-
-        # 子话题
-        subs = structured.get("sub_topics", [])
-        if subs:
-            lines.append("### 子话题聚类\n")
-            for s in subs:
-                sent = {"positive": "🟢", "negative": "🔴", "neutral": "🟡"}.get(s.get("sentiment", ""), "⚪")
-                lines.append(f"- {sent} **{s.get('name', '')}**: {s.get('summary', '')}")
-            lines.append("")
-
-        # 关键参与者
-        players = structured.get("key_players", [])
-        if players:
-            lines.append("### 关键参与者\n")
-            lines.append("| 名称 | 角色 | 提及次数 |")
-            lines.append("|------|------|---------|")
-            for p in players:
-                lines.append(f"| {p.get('name', '')} | {p.get('role', '')} | {p.get('mentions', 0)} |")
-            lines.append("")
-
-        # 综合分析
-        if analysis_text:
-            lines.append("### 综合分析\n")
-            lines.append(analysis_text + "\n")
-
-        # 投资启示
-        implication = structured.get("investment_implication", "")
-        if implication:
-            lines.append("### 投资启示\n")
-            lines.append(implication + "\n")
-
-        # 反向信号
-        contra = structured.get("contrarian_signals", [])
-        if contra:
-            lines.append("### 反向信号\n")
-            for c in contra:
-                lines.append(f"- 🔍 {c}")
-            lines.append("")
-
-        # 风险
-        risks = structured.get("risks", [])
-        if risks:
-            lines.append("### 风险提示\n")
-            for r in risks:
-                lines.append(f"- ⚠️ {r}")
-            lines.append("")
-
-        return "\n".join(lines)
-
-    def _format_event_answer(self, data: Dict) -> str:
-        """事件影响分析格式化"""
-        lines = []
-        date = data.get("date", "未知日期")
-        stock = data.get("stock_name", "") or data.get("stock_code", "")
-        assessment = data.get("assessment", {})
-
-        lines.append(f"## 事件影响分析: {date}")
-        if stock:
-            lines.append(f"标的: {stock}")
-        lines.append("")
-
-        events = data.get("events", [])
-        lines.append(f"### 当日事件 ({len(events)} 条)")
-        for i, e in enumerate(events[:5], 1):
-            lines.append(f"{i}. {e.get('title', '')[:60]}")
-        lines.append("")
-
-        lines.append("### 综合判断")
-        overall = assessment.get("overall_label", "未知")
-        overall_factor = assessment.get("overall_factor", 0)
-        lines.append(f"**{overall}** (综合影响力: {overall_factor}/10)")
-        if assessment.get("summary"):
-            lines.append(f"> {assessment['summary']}")
-        lines.append("\n*以上分析仅供参考，不构成投资建议。*")
-
-        return "\n".join(lines)
-
-    def _fallback_report(self, query: str, sources: List[Dict]) -> Dict:
-        findings = [{"finding": s["title"][:100], "importance": "medium",
-                      "source_refs": [s["id"]]} for s in sources[:5]]
-        return {
-            "title": query or "新闻分析报告",
-            "key_findings": findings,
-            "trend_analysis": f"共收集 {len(sources)} 条相关新闻",
-            "sentiment": {"overall": "neutral", "reasoning": "需要 LLM"},
-            "summary": f"基于 {len(sources)} 条新闻源的基础分析。",
-        }
-
-    # ===================== 质量评分 =====================
-
-    def _evaluate_extraction(self, metrics: Dict, entities: Dict) -> float:
-        metric_hit = sum(1 for m in self.AI_METRICS if m in metrics)
-        metric_rate = metric_hit / max(len(self.AI_METRICS), 1)
-        entity_categories = ["companies", "persons", "ai_models", "chips_hardware",
-                             "tech_terms", "financial_figures", "event"]
-        entity_hit = sum(
-            1 for cat in entity_categories
-            if entities.get(cat) and str(entities.get(cat)) not in ("[]", "{}")
-        )
-        entity_rate = min(entity_hit / 4.0, 1.0)
-        return 0.6 * metric_rate + 0.4 * entity_rate
-
-    def _evaluate_queries(self, queries: List[str]) -> float:
-        if not queries:
-            return 0.0
-        count_score = min(1.0, len(queries) / 3)
-        lengths = [len(q) for q in queries]
-        diversity = 1.0 if len(set(lengths)) > 1 else 0.6
-        return 0.4 * count_score + 0.6 * diversity
 
     # ===================== 提取辅助 =====================
 

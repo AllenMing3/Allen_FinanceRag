@@ -24,7 +24,6 @@ from financial_rag.api.app_state import (
 )
 from financial_rag.api.models import (
     AnalyzeNewsRequest, AnalyzeTopicRequest, NewsRequest, KlineRequest,
-    ChatFollowupRequest, CreateSessionRequest,
 )
 from financial_rag.api.kb_router import _save_analysis_to_kb
 from financial_rag.core.base import AgentContext
@@ -47,64 +46,11 @@ _CONFIG_TTL = 60.0  # seconds
 def _build_full_analysis_text(result: dict) -> str:
     """Reconstruct a comprehensive analysis text from structured output.
 
-    The Guard checks a single text string, but the LLM outputs structured JSON
-    with separate fields (key_signals, impact, risks, watch_next, etc.).
-    We rebuild a text that mirrors what the user actually sees on screen,
-    so L4 structure matching and L5/L6 semantic auditing work correctly.
+    委托 analysis_context.build_full_analysis_text（唯一真相源，与 Agent 链
+    ScoringAgent 上下文共用），确保 Guard 检查的文本和用户看到的一致。
     """
-    parts = []
-    structured = result.get("structured", {})
-    analysis_text = result.get("analysis", "")
-
-    # Key signals
-    signals = structured.get("key_signals", [])
-    if signals:
-        parts.append("关键信号：")
-        for sig in signals:
-            if isinstance(sig, dict):
-                parts.append(f"  - {sig.get('signal', '')}")
-            else:
-                parts.append(f"  - {sig}")
-
-    # Impact dimensions
-    impact = structured.get("impact", {})
-    if impact:
-        summaries = [v.get("summary", "") for v in impact.values() if isinstance(v, dict) and v.get("summary")]
-        if summaries:
-            parts.append(f"影响分析：{'；'.join(summaries)}")
-
-    # Main analysis text
-    if analysis_text:
-        parts.append(f"综合分析：{analysis_text}")
-
-    # Sub-topics (topic research)
-    sub_topics = structured.get("sub_topics", [])
-    if sub_topics:
-        parts.append("子话题：")
-        for st in sub_topics:
-            if isinstance(st, dict):
-                parts.append(f"  - {st.get('name', '')}: {st.get('summary', '')}")
-
-    # Investment implication (topic research)
-    impl = structured.get("investment_implication", "")
-    if impl:
-        parts.append(f"投资启示：{impl}")
-
-    # Risks
-    risks = structured.get("risks", [])
-    if risks:
-        parts.append("风险提示：")
-        for r in risks:
-            parts.append(f"  - {r}")
-
-    # Watch next
-    watch = structured.get("watch_next", [])
-    if watch:
-        parts.append("后续关注：")
-        for w in watch:
-            parts.append(f"  - {w}")
-
-    return "\n".join(parts) if parts else analysis_text
+    from financial_rag.services.analysis_context import build_full_analysis_text
+    return build_full_analysis_text(result)
 
 
 def _run_hallucination_check(result: dict, extra_sources: list = None):
@@ -159,6 +105,40 @@ def _attach_provenance(result: dict):
     except Exception as e:
         logger.warning(f"Attach provenance failed: {e}")
         result["provenance"] = {}
+
+
+def _finalize_analysis(result: dict, session_type: str, title: str,
+                       extra_context: dict = None, kb_title: str = None):
+    """news/topic 端点共享后处理：会话创建 + KB 保存 + 出处声明。
+
+    差异部分（news 研判建档、topic 新闻 meta 保存）留在各端点。
+    """
+    context = {
+        "structured": result.get("structured", {}),
+        "metrics": result.get("metrics", {}),
+        "entities": result.get("entities", {}),
+        "kb_sources": result.get("kb_sources", []),
+        "assessment": result.get("assessment", ""),
+        "confidence": result.get("confidence", ""),
+    }
+    if extra_context:
+        context.update(extra_context)
+
+    cm = _state.get("conversation_manager")
+    if cm:
+        result["session_id"] = cm.create_session(
+            session_type=session_type, title=title[:50],
+            initial_analysis=_build_full_analysis_text(result),
+            context=context,
+        )
+
+    if result.get("assessment") and result.get("analysis"):
+        _save_analysis_to_kb(kb_title if kb_title is not None else title,
+                            result["assessment"], str(result["analysis"]), session_type,
+                            confidence=result.get("confidence", ""))
+        result["saved_to_kb"] = True
+
+    _attach_provenance(result)
 
 
 def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, parsed_data=None):
@@ -313,7 +293,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         _run_hallucination_check(result, extra_sources=[{"text": text}])
         logger.info(f"[API] /analyze/news [fallback]: assessment={result.get('assessment')}")
 
-    # --- Post-processing: session + KB save ---
+    # --- Post-processing: session + KB save + provenance（与 topic 端点共享）---
     session_topic = req.query or ""
     if not session_topic:
         companies = result.get("entities", {}).get("companies", [])
@@ -323,23 +303,9 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         if not session_topic:
             session_topic = result.get("doc_type", "") or "news"
 
-    cm = _state.get("conversation_manager")
-    if cm:
-        result["session_id"] = cm.create_session(
-            session_type="news", title=session_topic[:50],
-            initial_analysis=_build_full_analysis_text(result),
-            context={
-                "news_text": text, "structured": result.get("structured", {}),
-                "metrics": result.get("metrics", {}), "entities": result.get("entities", {}),
-                "kb_sources": result.get("kb_sources", []),
-                "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
-            },
-        )
-
-    if result.get("assessment") and result.get("analysis"):
-        _save_analysis_to_kb(session_topic[:20], result["assessment"], str(result["analysis"]), "news",
-                            confidence=result.get("confidence", ""))
-        result["saved_to_kb"] = True
+    _finalize_analysis(result, "news", session_topic,
+                       extra_context={"news_text": text},
+                       kb_title=session_topic[:20])
 
     # --- 研判闭环建档：验证窗口 + 到期日，供复盘页回看裁决 ---
     # 建档失败只警告不阻断：闭环是增益，不是分析主链路的依赖
@@ -366,7 +332,6 @@ def api_analyze_news(req: AnalyzeNewsRequest):
     except Exception as e:
         logger.warning(f"[API] /analyze/news 研判建档异常: {e}")
 
-    _attach_provenance(result)
     return result
 
 
@@ -415,24 +380,8 @@ def api_analyze_topic(req: AnalyzeTopicRequest):
                                    extra_sources=[{"text": topic_news_text}] if topic_news_text else [])
         logger.info(f"[API] /analyze/topic [fallback]: assessment={result.get('assessment')}")
 
-    # --- Post-processing: session + KB save ---
-    cm = _state.get("conversation_manager")
-    if cm:
-        result["session_id"] = cm.create_session(
-            session_type="topic", title=topic[:50],
-            initial_analysis=_build_full_analysis_text(result),
-            context={
-                "topic": topic, "structured": result.get("structured", {}),
-                "metrics": result.get("metrics", {}), "entities": result.get("entities", {}),
-                "kb_sources": result.get("kb_sources", []),
-                "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
-            },
-        )
-
-    if result.get("assessment") and result.get("analysis"):
-        _save_analysis_to_kb(topic, result["assessment"], str(result["analysis"]), "topic",
-                            confidence=result.get("confidence", ""))
-        result["saved_to_kb"] = True
+    # --- Post-processing: session + KB save + provenance（与 news 端点共享）---
+    _finalize_analysis(result, "topic", topic, extra_context={"topic": topic})
 
     # Store fetched news as metadata
     from datetime import datetime
@@ -447,7 +396,6 @@ def api_analyze_topic(req: AnalyzeTopicRequest):
             _state["meta_store"] = _state.get("meta_store", []) + meta_items
             _save_meta(_state["meta_store"])
 
-    _attach_provenance(result)
     return result
 
 
@@ -577,80 +525,3 @@ def api_kline(req: KlineRequest):
         "indicators": data.get("indicators", {}),
         "analysis": data.get("analysis", ""),
     }
-
-
-# ===================== Conversation / Chat Endpoints =====================
-
-
-@router.get("/api/chat/sessions")
-async def api_chat_list_sessions():
-    """List all conversation sessions"""
-    await asyncio.to_thread(_ensure_init)
-    cm = _state.get("conversation_manager")
-    if not cm:
-        raise HTTPException(500, "ConversationManager not initialized")
-    return {"sessions": cm.list_sessions()}
-
-
-@router.post("/api/chat/sessions")
-async def api_chat_create_session(req: CreateSessionRequest):
-    """Create a new conversation session"""
-    await asyncio.to_thread(_ensure_init)
-    cm = _state.get("conversation_manager")
-    if not cm:
-        raise HTTPException(500, "ConversationManager not initialized")
-    session_id = cm.create_session(
-        session_type=req.session_type,
-        title=req.title or "新会话",
-        initial_analysis=req.initial_analysis,
-        context=req.context,
-    )
-    return {"session_id": session_id}
-
-
-@router.get("/api/chat/sessions/{session_id}")
-async def api_chat_get_session(session_id: str):
-    """Get session details with message history"""
-    await asyncio.to_thread(_ensure_init)
-    cm = _state.get("conversation_manager")
-    if not cm:
-        raise HTTPException(500, "ConversationManager not initialized")
-    session = cm.get_session(session_id)
-    if not session:
-        raise HTTPException(404, f"会话不存在: {session_id}")
-    return session.to_dict()
-
-
-@router.delete("/api/chat/sessions/{session_id}")
-async def api_chat_delete_session(session_id: str):
-    """Delete a conversation session"""
-    await asyncio.to_thread(_ensure_init)
-    cm = _state.get("conversation_manager")
-    if not cm:
-        raise HTTPException(500, "ConversationManager not initialized")
-    if not cm.delete_session(session_id):
-        raise HTTPException(404, f"会话不存在: {session_id}")
-    return {"ok": True}
-
-
-@router.post("/api/chat/followup")
-async def api_chat_followup(req: ChatFollowupRequest):
-    """Send a follow-up message and get LLM response"""
-    await asyncio.to_thread(_ensure_init)
-    if not _state.get("has_key"):
-        raise HTTPException(400, "追问需要 DASHSCOPE_API_KEY")
-    cm = _state.get("conversation_manager")
-    if not cm:
-        raise HTTPException(500, "ConversationManager not initialized")
-    if not cm.get_session(req.session_id):
-        raise HTTPException(404, f"会话不存在: {req.session_id}")
-
-    logger.info(f"[API] /chat/followup: session={req.session_id}, message={req.message[:80]!r}")
-    # 委托注册工具（开卷追问: KB 检索 + 档案组装 + LLM + L1-L4 Guard）
-    registry = _state.get("registry")
-    tool = registry.get("answer_followup") if registry else None
-    if not tool:
-        raise HTTPException(500, "answer_followup 工具未注册")
-    result = await asyncio.to_thread(
-        tool.callback, session_id=req.session_id, message=req.message)
-    return result

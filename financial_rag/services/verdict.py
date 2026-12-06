@@ -366,7 +366,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
 
     科创50 温度与重大性一并落盘，供复盘时对照「当时预期幅度 vs 实际」。
     """
-    from financial_rag.services.analysis import _default_verification
+    from financial_rag.services.analysis_contract import _default_verification
 
     structured = structured or {}
     verification = structured.get("verification")

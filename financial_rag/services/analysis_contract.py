@@ -1,0 +1,226 @@
+"""
+Financial RAG — Analysis Output Contract
+
+研判输出的程序化校验与规范化（从 services/analysis.py 拆出）。
+全软错原则：clamp/回落 + 警告，不阻断主链路；硬错（非法枚举）由调用方重试。
+
+Functions:
+    _validate_assessment   — 研判输出校验入口（hard_errors, warnings）
+    _normalize_verification — 验证窗口规范化
+    _normalize_next_node   — 下一个重要节点规范化（含空转节点识别）
+    _check_star50_impact   — 科创50 幅度区间校验
+    _default_verification  — 诚实默认验证窗口
+    _fallback_next_node    — 节点兜底（不编造事件与日期）
+"""
+import re
+import logging
+
+logger = logging.getLogger(__name__)
+
+_VERDICT_ENUM = {"bullish", "bearish", "neutral"}
+_CONFIDENCE_ENUM = {"high", "medium", "low"}
+_HORIZON_TYPE_ENUM = {"trading", "calendar"}
+_VERIFICATION_DEFAULT_DAYS = 5
+
+# 绝对日期（年月日 / ISO）：next_node 契约只允许相对窗口，系统不查日历
+_ABS_DATE_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{2}-\d{2}")
+# 空转节点识别：把验证窗口本身包装成「事件」不是节点，是计时器（2026-12 修复）
+_SPIN_NODE_RE = re.compile(r"窗口到期|验证窗口|窗口结束|window expir|verification window", re.IGNORECASE)
+
+
+def _check_star50_impact(data: dict, warns: list) -> None:
+    """校验 event_type 与 LLM 幅度区间（全软错：警告不阻断，融合层负责丢弃非法值）。"""
+    from financial_rag.services.judgment import EVENT_TYPES, normalize_llm_magnitude
+
+    et = (data.get("event_type") or "").strip()
+    if et and et not in EVENT_TYPES:
+        warns.append(f"event_type 非法枚举: {et!r}（已回落规则识别）")
+    impact = data.get("star50_impact")
+    if impact is None:
+        return
+    if not isinstance(impact, dict):
+        warns.append("star50_impact 非对象，已忽略")
+        return
+    _, mag_warns = normalize_llm_magnitude(impact.get("magnitude_pct"), data.get("verdict", ""))
+    warns.extend(mag_warns)
+    if not (impact.get("basis") or "").strip():
+        warns.append("star50_impact.basis 为空，幅度依据缺失")
+
+
+def _default_verification() -> dict:
+    """LLM 未给验证窗口时的诚实默认：只给窗口长度，不编造验证口径。
+
+    source=default 供前端提示"系统默认窗口，可手动调整"，不假装是模型判断。
+    """
+    return {
+        "horizon_days": _VERIFICATION_DEFAULT_DAYS,
+        "horizon_type": "trading",
+        "criteria": "",
+        "target": "",
+        "source": "default",
+    }
+
+
+def _normalize_verification(data: dict, source_text: str, warns: list) -> None:
+    """校验并规范化 verification（全软错：clamp/回落 + 警告，不触发重试）。
+
+    窗口越界不值得重跑一次 LLM，但必须留警告让用户知道口径被修正过。
+    """
+    v = data.get("verification")
+    if not isinstance(v, dict) or not v:
+        data["verification"] = _default_verification()
+        warns.append("verification 缺失，已补默认验证窗口（5 个交易日，口径待人工补充）")
+        return
+
+    days = v.get("horizon_days")
+    if not isinstance(days, int) or isinstance(days, bool):
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            days = _VERIFICATION_DEFAULT_DAYS
+        warns.append(f"verification.horizon_days 非整数: {v.get('horizon_days')!r}，已回落默认值")
+    if not 1 <= days <= 60:
+        warns.append(f"verification.horizon_days 越界: {days}（契约 1-60），已 clamp")
+        days = max(1, min(60, days))
+    v["horizon_days"] = days
+
+    htype = v.get("horizon_type")
+    if htype not in _HORIZON_TYPE_ENUM:
+        warns.append(f"verification.horizon_type 非法: {htype!r}，已回落 trading")
+        htype = "trading"
+    v["horizon_type"] = htype
+
+    criteria = (v.get("criteria") or "").strip()
+    if not criteria:
+        warns.append("verification.criteria 为空，到期需人工补充验证口径")
+    v["criteria"] = criteria[:200]
+
+    target = (v.get("target") or "").strip()
+    if target and target not in source_text:
+        warns.append(f"verification.target 未在原文找到: {target[:30]!r}")
+    v["target"] = target[:50]
+    v["source"] = "llm"
+
+
+def _fallback_next_node(verification: dict, watch_next: list = None) -> dict:
+    """LLM 未给节点时的诚实兜底，不编造事件与日期。
+
+    优先从 watch_next 提升第一条观察点为节点事件（窗口沿用验证窗口，时间非模型判断）；
+    无观察点则用验证窗口本身。source=fallback 供前端提示“系统兜底节点”。
+    """
+    v = verification or {}
+    days = v.get("horizon_days")
+    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 60:
+        days = _VERIFICATION_DEFAULT_DAYS
+    htype = v.get("horizon_type")
+    if htype not in _HORIZON_TYPE_ENUM:
+        htype = "trading"
+    wn = [w.strip() for w in (watch_next or [])
+          if isinstance(w, str) and w.strip() and not _SPIN_NODE_RE.search(w)]
+    return {
+        "in_days": days,
+        "horizon_type": htype,
+        "event": wn[0][:100] if wn else "验证窗口到期",
+        "criteria": (v.get("criteria") or "").strip()[:200],
+        "source": "fallback",
+    }
+
+
+def _normalize_next_node(data: dict, warns: list) -> None:
+    """校验并规范化 next_node（全软错：clamp/回落 + 警告，不触发重试）。
+
+    只给相对窗口；LLM 写了绝对日期也不静默吞掉，留警告告知未经日历核实。
+    """
+    n = data.get("next_node")
+    if not isinstance(n, dict) or not n:
+        data["next_node"] = _fallback_next_node(
+            data.get("verification"), data.get("watch_next"))
+        warns.append("next_node 缺失，已回落系统兜底节点")
+        return
+
+    days = n.get("in_days")
+    if not isinstance(days, int) or isinstance(days, bool):
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            days = _VERIFICATION_DEFAULT_DAYS
+        warns.append(f"next_node.in_days 非整数: {n.get('in_days')!r}，已回落默认值")
+    if not 1 <= days <= 60:
+        warns.append(f"next_node.in_days 越界: {days}（契约 1-60），已 clamp")
+        days = max(1, min(60, days))
+    n["in_days"] = days
+
+    htype = n.get("horizon_type")
+    if htype not in _HORIZON_TYPE_ENUM:
+        warns.append(f"next_node.horizon_type 非法: {htype!r}，已回落 trading")
+        htype = "trading"
+    n["horizon_type"] = htype
+
+    event = (n.get("event") or "").strip()
+    if not event:
+        warns.append("next_node.event 为空，节点事件待人工补充")
+    criteria = (n.get("criteria") or "").strip()
+    if not criteria:
+        warns.append("next_node.criteria 为空，届时判据待人工补充")
+    if _ABS_DATE_RE.search(event + " " + criteria):
+        warns.append("next_node 写了绝对日期（契约只允许相对窗口），该日期未经日历核实")
+    # 内容校验（2026-12 修复）：格式合法不等于内容有效。
+    # 空转词（窗口到期类）或与验证窗口同窗同型且判据雷同 → 判无效，回落系统兜底。
+    v = data.get("verification") or {}
+    spin = bool(_SPIN_NODE_RE.search(event))
+    same_window = (days == v.get("horizon_days") and htype == v.get("horizon_type")
+                   and (spin or criteria == (v.get("criteria") or "").strip()))
+    if spin or same_window:
+        warns.append("next_node 只是验证窗口的包装（空转节点），已回落系统兜底")
+        data["next_node"] = _fallback_next_node(v, data.get("watch_next"))
+        return
+    n["event"] = event[:100]
+    n["criteria"] = criteria[:200]
+    n["source"] = "llm"
+
+
+def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tuple:
+    """研判输出程序化校验（rubric 一致性不再只靠 prompt 自觉）。
+
+    Returns: (hard_errors, warnings)
+      hard_errors — verdict/confidence 非法枚举 → 调用方重试，仍失败降级
+      warnings — evidence 不在原文/severity 越界/条数超界 → 透出前端不阻断
+    evidence 契约：逐字摘录原文；'知识库:' 前缀与空串豁免（prompt 允许）。
+    """
+    errors, warns = [], []
+    if data.get("verdict") not in _VERDICT_ENUM:
+        errors.append(f"verdict 非法: {data.get('verdict')!r}")
+    if data.get("confidence") not in _CONFIDENCE_ENUM:
+        errors.append(f"confidence 非法: {data.get('confidence')!r}")
+
+    def _check_evidence(items, label):
+        for i, it in enumerate(items):
+            if not isinstance(it, dict):
+                continue
+            ev = (it.get("evidence") or "").strip()
+            if not ev or ev.startswith("知识库:") or ev.startswith("知识库："):
+                continue
+            if ev not in source_text:
+                warns.append(f"{label}[{i}] evidence 未在原文找到逐字依据: {ev[:30]!r}")
+
+    if kind == "news":
+        sigs = data.get("key_signals") or []
+        if not 2 <= len(sigs) <= 4:
+            warns.append(f"key_signals 条数越界: {len(sigs)}（契约 2-4）")
+        for i, s in enumerate(sigs):
+            if not isinstance(s, dict):
+                continue
+            sev = s.get("severity")
+            if not isinstance(sev, int) or not 1 <= sev <= 5:
+                warns.append(f"key_signals[{i}] severity 越界: {sev!r}（契约 1-5 整数）")
+        _check_evidence(sigs, "key_signals")
+        _normalize_verification(data, source_text, warns)
+        _normalize_next_node(data, warns)
+        _check_star50_impact(data, warns)
+    else:
+        subs = data.get("sub_topics") or []
+        for i, st in enumerate(subs):
+            if isinstance(st, dict) and st.get("sentiment") not in {"positive", "negative", "neutral"}:
+                warns.append(f"sub_topics[{i}] sentiment 非法: {st.get('sentiment')!r}")
+        _check_evidence(subs, "sub_topics")
+    return errors, warns

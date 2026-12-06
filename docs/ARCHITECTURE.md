@@ -25,7 +25,8 @@
 │  质量评估页签(eval_panel.js): AI 预分析卡片，当前示例数据(mock) │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ API 层 (api/) ──────────▼───────────────────────────────────┐
-│  analysis_router | kb_router | ingest_router | query_router  │
+│  analysis_router | chat_router | kb_router | ingest_router   │
+│  query_router                                              │
 │  app_state: 全局单例 (_state: llm/retriever/registry/        │
 │             filler/conversation_mgr)；重端点同步 def 走       │
 │             FastAPI 线程池，orchestrator/scheduler 每请求新建 │
@@ -40,7 +41,7 @@
 │  Agent 只做编排，重活全部 call_tool() 委托                    │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 工具层 (tools/) ────────▼───────────────────────────────────┐
-│  FunctionRegistry: 40 tools / 14 模块 / 5 分类               │
+│  FunctionRegistry: 42 tools / 14 模块 / 5 分类               │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 基础设施 ───────────────▼───────────────────────────────────┐
 │  retrievers/ 混合检索(BM25 FTS5+Chroma+RRF+Rerank+扩词)      │
@@ -75,7 +76,7 @@ graph TD
 
     subgraph CAP["③ 能力层"]
         AGENTS["3 Agent 链<br/>Ingestion → Analysis → Scoring"]
-        TOOLS["40 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
+        TOOLS["42 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
     end
 
     subgraph INFRA["④ 基础设施"]
@@ -118,7 +119,7 @@ graph TD
     class A p0;
 ```
 
-> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 40 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
+> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 42 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
 > ⭐ **A 新闻解读是 P0**（红框）；实线=走 Orchestrator 编排，虚线=旁路（KB问答直连检索、K线直连 AnalysisAgent、复盘直调台账工具）；深度研究(Bp) 独有 5 阶段 Pipeline；F 是 A 的验证回路（建档→到期→人工裁决）。
 
 ### 通路 A：新闻解读 ⭐ 最高优先级
@@ -264,11 +265,11 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 
 （‖ = ThreadPoolExecutor 并行调用）
 
-## 6. 工具清单（40 个 / 14 模块 / 5 分类，tools/）
+## 6. 工具清单（42 个 / 14 模块 / 5 分类，tools/）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
-| analysis | 17 | analyze_news_deep, analyze_topic_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict |
+| analysis | 19 | analyze_news_deep, analyze_topic_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict |
 | data | 10 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file, fetch_index_kline |
 | kb | 7 | kb_load, kb_save, kb_add, kb_remove, kb_stats, chunk_document, chunk_documents_batch |
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
@@ -291,7 +292,9 @@ verdict_tools / market_tools 无 LLM 依赖，不需注入）。
   防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）：qwen3.8-flash 等新多模态模型不在原生文本
   Generation 端点提供服务（400 "url error"），兼容端点新旧模型全支持。
   Embedding/Rerank/图片理解仍走原生 SDK 端点。
-- **services/**：analysis(新闻/话题分析 fallback 实现)、conversation(会话管理)、persistence(KB 持久化)、
+- **services/**：analysis(新闻/话题分析编排入口 + 门面 re-export，职责拆至 assessment(LLM 评判引擎)/
+  assessment_fallback(降级兜底)/analysis_contract(输出契约校验)/analysis_context(prompt 上下文与完整文本组装))、
+  conversation(会话管理)、persistence(KB 持久化)、
   market(指数行情数据层：用户每日 feed→mock 兜底，交易日历反推 + 市场状态快照，source 层 data/market/)、
   verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
   **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单（中英双语关键词，英文词带字母边界防误命中）

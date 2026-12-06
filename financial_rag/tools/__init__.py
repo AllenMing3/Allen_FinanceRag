@@ -66,6 +66,7 @@ from financial_rag.tools.scoring_tools import (
     evaluate_pipeline_quality,
     check_hallucination,
     generate_score_report,
+    score_extraction_quality,
     SCORING_TOOLS,
 )
 from financial_rag.tools.kline_tools import (
@@ -79,6 +80,8 @@ from financial_rag.tools.kline_tools import (
 )
 from financial_rag.tools.report_tools import (
     synthesize_report,
+    render_analysis_markdown,
+    build_fallback_report,
     inject_report_llm,
     REPORT_TOOLS,
 )
@@ -141,12 +144,15 @@ __all__ = [
     "KLINE_ANALYSIS_PROMPT",
     # report_tools
     "synthesize_report",
+    "render_analysis_markdown",
+    "build_fallback_report",
     "inject_report_llm",
     "REPORT_TOOLS",
     # scoring_tools
     "evaluate_pipeline_quality",
     "check_hallucination",
     "generate_score_report",
+    "score_extraction_quality",
     "SCORING_TOOLS",
     # analysis_tools
     "analyze_news_deep",
