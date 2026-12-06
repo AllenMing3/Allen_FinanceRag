@@ -14,8 +14,8 @@ Financial RAG — 自研评判机制（重大新闻 → 科创50 影响量化）
 传导强弱由「事件影响面」分档决定，不再依赖成分股命中与权重。
 
 诚实边界（不可美化）：
-  - 幅度 = 经验基线 × 强度 × 影响面分档，经 KB 佐证校准（零命中不校准）与 LLM 预期融合，非实测
-  - 幅度区间宽度随不确定度自适应（重大性裕度/硬数据/LLM 缺失），宽度传达确定程度
+  - 幅度 = 经验基线 × 强度 × 影响面分档 × grade 乘数，经 KB 佐证校准（零命中不校准）与 LLM 预期融合，非实测
+  - 方向性区间非对称：下限承诺方向（不贴 0），上限随不确定度放宽（重大性裕度/硬数据/LLM 缺失）；中性对称
   - 影响面分档是粗粒度近似（板块级/硬数据/行业级措辞/弱），不区分龙头与尾部公司
   - 澄清/否认/传闻语境降重大性（未经证实不等于事件落地）；分类对标题/导语加权
   - LLM 没给幅度 → 只用规则侧并标 degraded；不编造精确数字
@@ -479,27 +479,36 @@ def _sign(verdict: str) -> int:
     return 1 if verdict == "bullish" else (-1 if verdict == "bearish" else 0)
 
 
-def rule_magnitude(event_type: str, verdict: str, materiality: dict,
-                   uncertainty: float = 0.0) -> list:
-    """自研规则幅度：经验基线 × 强度系数 × 影响面传导系数，符号取自 verdict。
+# verdict_grade → 幅度强度乘数：强度分层传导进温度，重大利好与轻微利好必须拉开差距
+# 与重大性强度系数并存不合并：重大性 = 证据硬度（规则量），grade = LLM 综合强度判断
+_GRADE_MAG_FACTOR = {"major": 1.6, "moderate": 1.0, "minor": 0.55}
 
-    区间宽度随不确定度自适应：uncertainty=0 → [0.6c, 1.4c]（旧口径）；
-    uncertainty=1 → [0.2c, 1.8c]（证据弱/重大性裕度小/LLM 缺幅度时诚实放宽）。
-    温度是区间不是点估计，宽度本身传达"我们有多确定"。
+
+def rule_magnitude(event_type: str, verdict: str, materiality: dict,
+                   uncertainty: float = 0.0, grade: str = "") -> list:
+    """自研规则幅度：经验基线 × 强度系数 × 影响面传导系数 × grade 乘数，符号取自 verdict。
+
+    方向性区间非对称：方向已由 verdict 判定，不确定的是"动多少"不是"往哪动"——
+    近端（方向承诺侧）固定 0.65c 不随不确定度放宽，远端随 u 放宽（0.4c → 0.8c）。
+    下限是方向兑现的保守估计（不贴 0），上限宽度传达"我们有多确定"。
+    grade 缺失/非法 → 乘数 1.0，回落纯重大性口径（降级路径诚实）。
+    中性保持对称 ±0.3(1+u)：无方向承诺，两侧同等放宽。
     """
     lo, hi = EVENT_TYPES.get(event_type, EVENT_TYPES["other"])[2]
     mid = (lo + hi) / 2.0
     intensity = 0.6 + 0.7 * (materiality.get("score", 0) / 100.0)
     factor = transmission_factor(event_type, materiality)
+    grade_factor = _GRADE_MAG_FACTOR.get(grade, 1.0)
     u = max(0.0, min(1.0, uncertainty))
     s = _sign(verdict)
     if s == 0:
         w = 0.3 * (1 + u)
         return [round(-w, 2), round(w, 2)]
-    center = mid * intensity * factor * s
-    half = abs(center) * 0.4 * (1 + u)
-    # 负方向时 center-half 可能大于 center+half，排序保证 [下限, 上限] 语义
-    return sorted([round(center - half, 2), round(center + half, 2)])
+    center = mid * intensity * factor * grade_factor * s
+    half_near = abs(center) * 0.35
+    half_far = abs(center) * 0.4 * (1 + u)
+    # 负方向时近/远端翻转，排序保证 [下限, 上限] 语义
+    return sorted([round(center - half_near * s, 2), round(center + half_far * s, 2)])
 
 
 def kb_magnitude(rule_range: list, kb_support: dict) -> list:
@@ -645,7 +654,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     llm_u = 1.0 if l_range is None else 0.0
     uncertainty = round(0.5 * margin_u + 0.2 * quant_u + 0.3 * llm_u, 3)
 
-    r_range = rule_magnitude(event_type, verdict, materiality, uncertainty)
+    grade = structured.get("verdict_grade") or ""
+    grade_factor = _GRADE_MAG_FACTOR.get(grade, 1.0)
+    r_range = rule_magnitude(event_type, verdict, materiality, uncertainty, grade=grade)
     k_range = kb_magnitude(r_range, kb_support)
 
     degraded = l_range is None
@@ -680,10 +691,10 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "confidence": confidence_label(conf_score),
         "degraded": degraded,
         "magnitude_basis": (
-            f"经验基线×强度×影响面分档（规则侧 {r_range}）经 KB 佐证校准（{k_range}），"
+            f"经验基线×强度×影响面分档×grade乘数({grade_factor})（规则侧 {r_range}）经 KB 佐证校准（{k_range}），"
             f"与 LLM 预期（{l_range if l_range else '缺失，仅用规则侧'}）按 {w_kb:.0%}/{w_self:.0%} 融合"
             + ("（KB 零命中弃权：不校准、不占权重）" if kb_abstain else "") + "；"
-            f"区间宽度随不确定度自适应（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失）；"
+            f"方向性区间非对称：下限承诺方向、上限随不确定度放宽（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失）；"
             "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),
         "warnings": mag_warns,
@@ -692,6 +703,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "skipped": False, "rule_range": r_range, "kb_range": k_range,
         "llm_range": l_range, "self_range": self_range, "fused_range": fused,
         "intensity_factor": round(0.6 + 0.7 * (materiality["score"] / 100.0), 4),
+        "grade_factor": grade_factor,
         "transmission_factor": transmission_factor(event_type, materiality),
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
         "uncertainty": uncertainty,

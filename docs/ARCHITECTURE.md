@@ -145,7 +145,7 @@ POST /api/analyze/news (analysis_router.py)
             + verification{horizon_days,horizon_type,criteria,target}
             + next_node{in_days,horizon_type,event,criteria} 或 null（只给相对窗口，无真实事件给 null）
          4  judgment.synthesize 融合：KB 佐证 20%（零命中弃权）+ (规则质量 50% + LLM 置信 50%) 80%
-            → 置信度标签；幅度 = 规则基线×强度×影响面分档 → KB 校准（零命中不校准）→ 与 LLM 预期加权融合
+            → 置信度标签；幅度 = 规则基线×强度×影响面分档×grade乘数 → KB 校准（零命中不校准）→ 与 LLM 预期加权融合
             → 覆盖 structured.star50_impact；未达门槛则删除该字段（不伪造幅度）
          4b next_node 兜底：LLM 未给则优先提升 watch_next 首条观察点，否则回落验证窗口到期节点
             （source=fallback，规则路径也有）
@@ -313,8 +313,9 @@ LLM 依赖经 inject_* 函数注入；verdict_tools / market_tools 无 LLM 依�
   澄清/否认/传闻语境 −25，未经证实不等于事件落地)
   / 影响面传导分档 transmission_factor(板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5)
   / KB 佐证分 / 规则质量分 / 20-80 置信度与幅度融合（KB 零命中弃权：不占权重、不校准）
-  (MAGNITUDE_CAP=20%，非法幅度丢弃不截断；幅度区间宽度随不确定度自适应：
-  重大性裕度小/无硬数据/LLM 缺幅度 → 诚实放宽，u=0 等价旧 [0.6c,1.4c] 口径)；
+  (MAGNITUDE_CAP=20%，非法幅度丢弃不截断；方向性区间非对称：下限承诺方向恒为 0.65×中心不贴 0，
+  上限随不确定度放宽（重大性裕度小/无硬数据/LLM 缺幅度）；中性对称；
+  verdict_grade 乘数 major 1.6 / moderate 1.0 / minor 0.55，缺失回落 1.0)；
   前后置重大性结论翻转留痕 gate_mismatch；零 LLM、零网络。
   **不做个股映射**：清单资产只用于指数元信息与词典注入，不参与计分与传导。
   指数行情已接入（services/market.py，2026-12）：用户每日 feed 优先 → mock 兜底（显式标 data_source），
@@ -353,7 +354,7 @@ LLM 依赖经 inject_* 函数注入；verdict_tools / market_tools 无 LLM 依�
 4. **科创50 温度是经验推算，非实测**（2026-12 探针实测）：Tushare 全接口无访问权限。
    2026-12 用户拍板**不做个股映射**后，成分股清单退出计算（只留词典注入与指数元信息），
    幅度 = 事件经验基线 × 强度 × **影响面粗粒度分档**（板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或
-   行业级措辞 0.6 / 其余 0.5），**不区分龙头与尾部公司**，无历史实证校准；重大性硬门槛因此从 55 重算为 40
+   行业级措辞 0.6 / 其余 0.5）× grade 乘数，**不区分龙头与尾部公司**，无历史实证校准；重大性硬门槛因此从 55 重算为 40
    （旧分数里成分股命中占 20 分，抽掉会漏判短重大快讯）。
    指数行情数据层已接入（services/market.py：用户每日 feed 优先 → mock 兜底，显式标 data_source），
    复盘验证主口径已对齐科创50指数（个股降为辅助参考）；但 feed/mock 非实时真实源，
