@@ -30,6 +30,9 @@ export const VERDICT_MAP = {
   unknown: ['分析失败', '#f59e0b'],
 };
 
+// 强度分层（verdict_grade）：方向×强度组合渲染，如"重大利好"；无 grade 回退三值
+export const GRADE_MAP = { major: '重大', moderate: '温和', minor: '轻微' };
+
 export const CONFIDENCE_MAP = {
   high: ['高置信', '#6bcb77'], medium: ['中置信', '#f59e0b'], low: ['低置信', '#ff6b6b'],
 };
@@ -75,12 +78,19 @@ export function star50Magnitude(imp) {
 // ── 徽章组件（全局注册，模板里直接用）──
 
 export const VerdictBadge = {
-  props: { value: String },
+  props: { value: String, grade: { type: String, default: '' } },
   setup(props) {
-    const meta = computed(() => VERDICT_MAP[props.value] || VERDICT_MAP.neutral);
+    const meta = computed(() => {
+      const base = VERDICT_MAP[props.value] || VERDICT_MAP.neutral;
+      const g = GRADE_MAP[props.grade];
+      const label = (g && props.value !== 'neutral' && props.value !== 'unknown') ? g + base[0] : base[0];
+      // 强度越高底色/描边越饱和（hex 拼 alpha，major 深、minor 浅）
+      const alpha = props.grade === 'major' ? ['2e', '77'] : props.grade === 'minor' ? ['0d', '33'] : ['18', '44'];
+      return { label, hex: base[1], bg: alpha[0], border: alpha[1] };
+    });
     return { meta };
   },
-  template: `<span class="verdict-badge" :style="{ background: meta[1]+'18', color: meta[1], borderColor: meta[1]+'44' }">{{ meta[0] }}</span>`,
+  template: `<span class="verdict-badge" :style="{ background: meta.hex+meta.bg, color: meta.hex, borderColor: meta.hex+meta.border }">{{ meta.label }}</span>`,
 };
 
 export const ConfidenceBadge = {

@@ -6,6 +6,7 @@ LLM 不可用/输出降级时的解析与规则兜底（从 services/analysis.py
 
 Functions:
     _parse_verdict            — free-text 提取 bullish/bearish/neutral
+    _parse_verdict_grade      — free-text 提取强度分层 major/moderate/minor
     _extract_confidence       — free-text 提取置信度
     _text_to_structured_news  — 新闻 free-text → 结构化（降级解析器）
     _text_to_structured_topic — 话题 free-text → 结构化（降级解析器）
@@ -27,6 +28,10 @@ _NEGATIVE_RE = re.compile("|".join(re.escape(k) for k in _NEGATIVE_KW))
 
 _PROMPT_TEXT_LIMIT = 3000
 _TRUNCATION_MARKER = "\n\n[注：原文超过3000字已截断，以上为前3000字；结论仅基于可见部分，信息不足时请降低置信度]"
+
+# 强度分层标签：与降级 prompt 【判断】七选一对齐（中性无强度）
+_GRADE_LABEL_RE = re.compile(r"(重大|温和|轻微)(?:利好|利空)")
+_GRADE_LABEL_MAP = {"重大": "major", "温和": "moderate", "轻微": "minor"}
 
 
 def _truncate_for_prompt(text: str) -> str:
@@ -64,6 +69,16 @@ def _parse_verdict(text: str) -> str:
     return "neutral"
 
 
+def _parse_verdict_grade(text: str) -> str:
+    """Extract major/moderate/minor from free-text（七选一标签）.
+
+    取最后一次出现的「重大/温和/轻微 + 利好/利空」组合（与 _parse_verdict 同口径）；
+    解析不出返回空串，诚实降级不伪造强度。
+    """
+    matches = _GRADE_LABEL_RE.findall(text)
+    return _GRADE_LABEL_MAP.get(matches[-1], "") if matches else ""
+
+
 def _extract_confidence(text: str) -> str:
     """Extract confidence level from LLM response."""
     # Support both half-width colon (:), full-width colon (：), and bracket (】)
@@ -76,7 +91,7 @@ def _extract_confidence(text: str) -> str:
     return ""
 
 
-def _text_to_structured_news(text: str, verdict: str, confidence: str) -> dict:
+def _text_to_structured_news(text: str, verdict: str, confidence: str, grade: str = "") -> dict:
     """Convert free-text LLM response to structured dict (fallback parser).
 
     诚实降级：只填真实解析出的字段，不伪造 impact 四维/severity/套话；
@@ -114,10 +129,12 @@ def _text_to_structured_news(text: str, verdict: str, confidence: str) -> dict:
         "risks": risks[:2],
         # 降级路径不解析验证窗口，只给诚实默认（criteria 空，不编造）
         "verification": _default_verification(),
+        # 强度分层：解析出才填，不伪造
+        **({"verdict_grade": grade} if grade else {}),
     }
 
 
-def _text_to_structured_topic(text: str, verdict: str, confidence: str, items: list) -> dict:
+def _text_to_structured_topic(text: str, verdict: str, confidence: str, items: list, grade: str = "") -> dict:
     """Convert free-text LLM response to structured dict (fallback parser)."""
     import re as _re
 
@@ -158,6 +175,7 @@ def _text_to_structured_topic(text: str, verdict: str, confidence: str, items: l
         "analysis": analysis_text,
         "investment_implication": investment,
         "risks": risks[:2],
+        **({"verdict_grade": grade} if grade else {}),
     }
 
 
@@ -200,6 +218,16 @@ def _heuristic_assessment(text: str, doc_type: str, metrics: dict, entities: dic
     else:
         assessment = "neutral"
 
+    # 强度分层（规则路径）：信号强度分档，neutral 不填（诚实降级）
+    grade = ""
+    if assessment != "neutral":
+        if abs(score) >= 4 or any(s.get("severity", 0) >= 4 for s in signal_list):
+            grade = "major"
+        elif abs(score) >= 2:
+            grade = "moderate"
+        else:
+            grade = "minor"
+
     if not signal_list:
         if assessment == "bullish":
             signal_list.append({"signal": "整体指标偏向积极", "severity": 2, "type": "positive"})
@@ -224,5 +252,6 @@ def _heuristic_assessment(text: str, doc_type: str, metrics: dict, entities: dic
         "risks": ["无 LLM 时分析深度有限"],
         # 规则路径无真实观察点，不填套话（避免被提升为 next_node 节点事件）
         "verification": _default_verification(),
+        **({"verdict_grade": grade} if grade else {}),
     }
     return assessment, structured

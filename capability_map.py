@@ -62,7 +62,7 @@ CAPABILITY_MAP = {
         "tools": ["analyze_news_deep", "analyze_topic_deep"],
         "入口": "financial_rag/tools/analysis/analysis_tools.py",
         "实现": "financial_rag/services/analysis.py",
-        "说明": "新闻解读 + 话题调研。Agent链: AnalysisAgent → ScoringAgent",
+        "说明": "新闻解读 + 话题调研。Agent链: AnalysisAgent → ScoringAgent；verdict 输出方向×强度分层（verdict_grade: major/moderate/minor）",
     },
     "研判复盘闭环": {
         "tools": ["record_news_verdict", "fetch_verdict_price_ref", "review_news_verdict"],

@@ -18,7 +18,7 @@ import logging
 from financial_rag.services.analysis_contract import _validate_assessment
 from financial_rag.services.assessment_fallback import (
     _PROMPT_TEXT_LIMIT, _truncate_for_prompt,
-    _parse_verdict, _extract_confidence,
+    _parse_verdict, _parse_verdict_grade, _extract_confidence,
     _text_to_structured_news, _text_to_structured_topic,
 )
 
@@ -34,7 +34,7 @@ def _run_llm_assessment(
 ) -> tuple:
     """共享评判脚手架：JSON 主路径（硬错重试一次，软错记警告）+ free-text 降级。
 
-    parse_freetext: (content, verdict, confidence) -> structured dict
+    parse_freetext: (content, verdict, confidence, grade) -> structured dict
     source_text: 契约校验的原文依据（evidence 逐字比对）
     """
     from financial_rag.llm.caller import LLMCaller
@@ -97,9 +97,10 @@ def _run_llm_assessment(
         stats["finish_reason"] = getattr(resp, "finish_reason", "") or stats["finish_reason"]
         stats["model"] = getattr(resp, "model", "") or stats["model"]
         verdict = _parse_verdict(resp.content)
+        grade = _parse_verdict_grade(resp.content)
         confidence = _extract_confidence(resp.content)
-        # 包装为结构化格式
-        structured = parse_freetext(resp.content, verdict, confidence)
+        # 包装为结构化格式（grade 解析不出为空串，解析器不填该字段）
+        structured = parse_freetext(resp.content, verdict, confidence, grade)
         return verdict, structured, confidence, "llm_freetext", _finish("llm_freetext")
     except Exception as e:
         logger.warning(f"LLM {kind} analysis failed: {e}")
@@ -166,6 +167,6 @@ def _llm_topic_assessment(llm, topic: str, items: list, combined_text: str, kb_g
         fallback_system=TOPIC_ASSESSMENT_FALLBACK_SYSTEM,
         json_instruction="请输出 JSON 研判结果。", fallback_instruction="请给出综合研判。",
         json_max_tokens=1500, fallback_max_tokens=1000,
-        parse_freetext=lambda content, v, c: _text_to_structured_topic(content, v, c, items),
+        parse_freetext=lambda content, v, c, g="": _text_to_structured_topic(content, v, c, items, grade=g),
         input_text_len=len(combined_text),
     )

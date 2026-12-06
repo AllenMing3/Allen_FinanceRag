@@ -137,7 +137,9 @@ POST /api/analyze/news (analysis_router.py)
             分析维度/传导链条/常见陷阱/幅度参考）+ verdict.find_similar_verdicts
             （台账同类历史研判佐证，零编造：同 event_type、排除同资料、同标的/有实证优先）
          2  KB 单发检索 grounding（kb_sources + kb_search_info 供佐证打分）
-         3  LLM 结构化分析（star50_context + event_framework + historical_cases 注入 USER）→ verdict/key_signals/impact/
+         3  LLM 结构化分析（star50_context + event_framework + historical_cases 注入 USER）→ verdict/verdict_grade
+            （强度分层 major/moderate/minor，四维判据：影响面×数据硬度×预期差×确认状态；neutral 时 null，
+            前端组合渲染"重大利好/温和利好/轻微利好"；缺量化数据只降置信度不强推中性）/key_signals/impact/
             risks/watch_next + verdict_reasoning/confidence_reasoning/reasoning_plan（50-100字思考步骤）/原文 evidence
             + event_type + star50_impact{magnitude_pct,basis,transmission}
             + verification{horizon_days,horizon_type,criteria,target}

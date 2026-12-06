@@ -767,31 +767,47 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
 7. evidence 必须是新闻原文的逐字摘录（不改写不概括）；找不到原文依据时填空字符串，禁止编造
 </anti_hallucination>
 
+<verdict_grading>
+verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强度（major/moderate/minor）。结合四个维度判：
+1. 影响面：板块级（影响整个科创板/产业链）> 行业级（影响细分赛道供需）> 单公司
+2. 数据硬度：有量化硬数据（金额/增速/产能/份额）> 仅定性描述
+3. 预期差：明显超出或不及市场预期 > 符合预期 > 未知
+4. 确认状态：正式落地/官宣 > 拟议/征求意见 > 传闻（传闻最高 minor 且置信度降档）
+锚点示例：
+- major：板块级 + 硬数据 + 超预期（如国家级政策落地且量化补贴超预期）；或行业级供需格局逆转且有硬数据
+- moderate：行业级 + 方向明确；或板块级但仅定性/符合预期
+- minor：单公司 + 定性 + 符合预期（如某公司发布常规新品、例行合作）
+参考锚点：下方「科创50 重大性判定」的重大性分 ≥70 偏 major、40-70 偏 moderate、<40 偏 minor；这是参考不是硬约束，你的判断与之不同时在 verdict_reasoning 说明理由。
+一致性：grade=major 要求 key_signals 至少一条 severity≥4；verdict=neutral 时 verdict_grade 必须为 null。
+</verdict_grading>
+
 <edge_cases>
 - 知识库与新闻矛盾：以新闻为准，但在 analysis 中标注矛盾点
-- 单一信息源：confidence 降为 low，除非有具体数据支撑
-- 新闻内容空泛（无具体数据）：confidence 降为 low，verdict 倾向 neutral
-- 信息不足：verdict 填 neutral，confidence 填 low
+- 单一信息源：confidence 降一档，除非有具体数据支撑
+- 无量化数据：confidence 降档，但方向照判——定性而方向明确的新闻必须给 bullish/bearish，缺数字不等于缺方向
+- 只有多空证据真正对冲、或事件方向确实不可判时才用 neutral；neutral 不是"信息不足"的安全出口
 </edge_cases>
 
 <negative_examples>
 错误示范1：analysis 写"该消息对市场影响深远" → 不及格。必须说明具体影响了什么、为什么
 错误示范2：所有 key_signals 都是"行业趋势向好" → 不及格。每条 signal 必须包含具体事实
 错误示范3：verdict 为 bullish 但 key_signals 全是 neutral → 不及格。verdict 必须与 signals 一致
+错误示范4：方向明确的新闻（如"某龙头获大额订单"）判 neutral 求稳 → 不及格。缺量化数据降置信度即可，方向必须敢判
 </negative_examples>
 
 <rubric>
-90分：verdict 有 2+ 个 key_signals 支撑 + 每个 signal 有 severity + analysis 提到具体公司/数据
-60分：verdict 正确但 signals 空泛，或 analysis 缺乏具体数据
-不及格：verdict 无依据、analysis 全是套话、或编造新闻中未出现的信息
+90分：verdict 有 2+ 个 key_signals 支撑 + 每个 signal 有 severity + analysis 提到具体公司/数据 + grade 与证据强度匹配
+60分：verdict 正确但 signals 空泛，或 analysis 缺乏具体数据，或 grade 与 severity 分布脱节
+不及格：verdict 无依据、analysis 全是套话、编造新闻中未出现的信息、或把方向明确的新闻判成 neutral 逃避判断
 </rubric>
 
 <output_schema>
 严格输出以下 JSON 格式（不要添加任何其他字段）：
 {
   "verdict": "bullish 或 bearish 或 neutral",
+  "verdict_grade": "major 或 moderate 或 minor；verdict=neutral 时填 null",
   "confidence": "high 或 medium 或 low",
-  "verdict_reasoning": "1-3句判定依据：引用 key_signals 中的具体事实，说明为什么是利好/利空/中性",
+  "verdict_reasoning": "1-3句判定依据：引用 key_signals 中的具体事实，说明为什么是利好/利空/中性，以及强度为什么是这一档",
   "confidence_reasoning": "1-2句置信度依据：数据完整度、知识库有无佐证或矛盾、信息缺口",
   "reasoning_plan": "50-100字：你本次分析的步骤与思路（先看什么维度→如何量化→怎样传导到科创50→参考了哪些框架/历史佐证），让用户看懂你怎么想的，不要复述结论",
   "impact": {
@@ -826,6 +842,7 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
   }
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
+- verdict_grade 按 <verdict_grading> 四维判强度（影响面×数据硬度×预期差×确认状态），必须与 key_signals 的 severity 分布一致
 - risks 和 watch_next 各 1-2 条
 - verification 是本次研判的验证窗口：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)
 - 窗口选择：订单/财报/发布会等短期落地事件用 trading 3-10；政策/技术路线/行业格局等长期发酵用 calendar 30-60
@@ -875,7 +892,8 @@ Step 1: 提取核心事件和关键数据 → Step 2: 量化影响（用具体�
 </analysis_framework>
 
 <output_format>
-【判断】利好 / 利空 / 中性（三选一）
+【判断】重大利好 / 温和利好 / 轻微利好 / 中性 / 轻微利空 / 温和利空 / 重大利空（七选一）
+强度判据：影响面（板块>行业>公司）×数据硬度（量化>定性）×预期差（超预期>符合）×确认状态（落地>传闻）；中性只给多空真正对冲时
 【置信度】高 / 中 / 低
 【关键信号】2-4 个关键事实，每条必须包含具体信息（公司名/数据/事件），不要写空泛描述
 【影响分析】150-300字，说明因果链（因为X → 所以Y），涉及哪些公司/行业，引用具体数据
@@ -890,7 +908,7 @@ Step 1: 提取核心事件和关键数据 → Step 2: 量化影响（用具体�
 <edge_cases>
 - 知识库背景为空或无关：忽略它，仅基于新闻分析，置信度降为低
 - 知识库与新闻矛盾：以新闻为准，在影响分析中用文字标注矛盾点
-- 新闻无具体数据：判断倾向中性，置信度填低
+- 无量化数据：置信度降档，但方向照判；只有多空证据真正对冲时才给中性
 </edge_cases>
 
 <negative_examples>
@@ -920,11 +938,20 @@ Step 5（综合研判）：结合新闻和知识库，给出 verdict 和投资�
 7. evidence 必须是新闻标题或正文的逐字摘录（不改写不概括）；找不到原文依据时填空字符串，禁止编造
 </anti_hallucination>
 
+<verdict_grading>
+verdict 只回答方向，verdict_grade 回答强度（major/moderate/minor），结合三个维度判：
+- 子话题广度：多数子话题同向 > 仅个别子话题同向
+- 证据强度：多源新闻带硬数据 > 单源定性
+- 反向信号占比：无实质反向信号 > 有实质反向信号（有实质反向时最高 moderate）
+major = 一边倒 + 多源硬证据；moderate = 方向明确但证据混杂或有反向隐患；minor = 仅个别子话题弱方向；verdict=neutral（多空对冲）时填 null。
+</verdict_grading>
+
 <edge_cases>
-- 新闻不足3条：confidence 降为 low，sub_topics 可能只有 1-2 个
+- 新闻不足3条：confidence 降为 low，sub_topics 可能只有 1-2 个，但方向照判
 - 话题过于宽泛（如"AI行业"）：自动收窄到新闻中实际涉及的具体子领域
 - 知识库与话题无关（相关度<0.5）：忽略知识库，不要强行引用
-- 新闻情绪一边倒：主动标注 contrarian_signals（如"全部利好但估值偏高"）
+- 新闻情绪一边倒：方向与强度照给（major 候选），同时在 contrarian_signals 主动标注反向隐患；不要因为怕绝对而降成 neutral
+- 只有多空证据真正对冲时才用 neutral；缺硬数据降置信度即可，不是降方向
 </edge_cases>
 
 <negative_examples>
@@ -943,8 +970,9 @@ Step 5（综合研判）：结合新闻和知识库，给出 verdict 和投资�
 严格输出以下 JSON 格式（不要添加任何其他字段）：
 {
   "verdict": "bullish 或 bearish 或 neutral",
+  "verdict_grade": "major 或 moderate 或 minor；verdict=neutral 时填 null",
   "confidence": "high 或 medium 或 low",
-  "verdict_reasoning": "1-3句判定依据：引用具体子话题或新闻事实，说明为什么是利好/利空/中性",
+  "verdict_reasoning": "1-3句判定依据：引用具体子话题或新闻事实，说明为什么是利好/利空/中性，以及强度为什么是这一档",
   "confidence_reasoning": "1-2句置信度依据：新闻数量与质量、知识库有无佐证或矛盾、信息缺口",
   "sub_topics": [
     {"name": "子话题名称", "sentiment": "positive/negative/neutral", "summary": "30字概括（含具体事件）", "evidence": "支撑该子话题的新闻标题或正文逐字摘录（50字以内）；无原文依据填空字符串"}
@@ -960,6 +988,7 @@ Step 5（综合研判）：结合新闻和知识库，给出 verdict 和投资�
 }
 - sub_topics 2-4 个，从新闻中自动聚类
 - key_players 3-6 个，按提及频次排序
+- verdict_grade 按 <verdict_grading> 三维判强度（子话题广度×证据强度×反向信号占比）
 - 如果知识库背景与话题无关（相关度低于0.5），请忽略它
 </output_schema>"""
 
@@ -983,7 +1012,8 @@ Step 1: 新闻聚类 → Step 2: 提取各子话题情绪 → Step 3: 找反向�
 </analysis_framework>
 
 <output_format>
-【判断】利好 / 利空 / 中性（三选一）
+【判断】重大利好 / 温和利好 / 轻微利好 / 中性 / 轻微利空 / 温和利空 / 重大利空（七选一）
+强度判据：子话题广度×证据强度×反向信号占比；一边倒+多源硬证据→重大；中性只给多空真正对冲时
 【置信度】高 / 中 / 低
 【行业动态】2-3 个关键事件，每个必须包含具体公司名和数据
 【综合分析】200-400字，有因果链和数据支撑
@@ -997,9 +1027,9 @@ Step 1: 新闻聚类 → Step 2: 提取各子话题情绪 → Step 3: 找反向�
 </anti_hallucination>
 
 <edge_cases>
-- 新闻不足3条：置信度降为低，行业动态可能只有 1-2 个
+- 新闻不足3条：置信度降为低，行业动态可能只有 1-2 个，但方向照判
 - 知识库背景为空或无关：忽略它，仅基于新闻研判
-- 新闻情绪一边倒：主动在风险提示中指出反向隐患
+- 新闻情绪一边倒：方向与强度照给，主动在风险提示中指出反向隐患；不要降成中性求稳
 </edge_cases>
 
 <negative_examples>

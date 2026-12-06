@@ -333,3 +333,85 @@ class TestStatsContract:
         assert r["analysis_path"] == "llm_freetext"
         assert r["structured"]["degraded"] is True
         assert r["structured"]["investment_implication"] != "配置 API Key 获取投资建议"
+
+
+# ======================================================================
+# ④ 回归锁定：verdict_grade 强度分层（additive 字段，全软错不重试）
+# ======================================================================
+
+class TestVerdictGrade:
+    def test_schema_declares_grade(self):
+        from financial_rag import prompts
+        for sys_prompt in (prompts.NEWS_ASSESSMENT_SYSTEM, prompts.TOPIC_ASSESSMENT_SYSTEM):
+            assert "verdict_grade" in sys_prompt
+            assert "<verdict_grading>" in sys_prompt
+
+    def test_illegal_grade_soft_ignored(self, stub_caller):
+        stub_caller.json_results = [_valid_data(verdict_grade="huge")]
+        r = svc.analyze_news_text(_NEWS_TEXT, llm=object(),
+                                  retriever=None, kb_built=False)
+        assert r["analysis_path"] == "llm_json"      # 软错不重试
+        assert stub_caller.json_calls == 1
+        assert r["structured"]["verdict_grade"] is None
+        assert any("verdict_grade 非法枚举" in w
+                   for w in r["assessment_stats"]["validation_warnings"])
+
+    def test_neutral_grade_nulled(self, stub_caller):
+        stub_caller.json_results = [_valid_data(verdict="neutral", verdict_grade="major")]
+        r = svc.analyze_news_text(_NEWS_TEXT, llm=object(),
+                                  retriever=None, kb_built=False)
+        assert r["structured"]["verdict_grade"] is None
+        assert any("应为 null" in w for w in r["assessment_stats"]["validation_warnings"])
+
+    def test_major_without_severity_warns(self, stub_caller):
+        data = _valid_data(verdict_grade="major")
+        for s in data["key_signals"]:
+            s["severity"] = 2
+        stub_caller.json_results = [data]
+        r = svc.analyze_news_text(_NEWS_TEXT, llm=object(),
+                                  retriever=None, kb_built=False)
+        assert r["analysis_path"] == "llm_json"
+        assert any("强度与证据脱节" in w
+                   for w in r["assessment_stats"]["validation_warnings"])
+
+    def test_valid_major_zero_grade_warnings(self, stub_caller):
+        stub_caller.json_results = [_valid_data(verdict_grade="major")]
+        r = svc.analyze_news_text(_NEWS_TEXT, llm=object(),
+                                  retriever=None, kb_built=False)
+        assert r["structured"]["verdict_grade"] == "major"
+        assert not any("verdict_grade" in w
+                       for w in r["assessment_stats"]["validation_warnings"])
+
+    def test_grade_mismatch_materiality_warns(self, stub_caller):
+        stub_caller.json_results = [_valid_data(verdict_grade="major")]
+        r = svc.analyze_news_text("某公司宣布例行合作。", llm=object(),
+                                  retriever=None, kb_built=False)
+        assert any("强度分层与规则锚点不一致" in w
+                   for w in r["assessment_stats"]["validation_warnings"])
+
+    def test_parse_grade_labels(self):
+        pg = svc._parse_verdict_grade
+        assert pg("【判断】重大利好") == "major"
+        assert pg("【判断】温和利空") == "moderate"
+        assert pg("【判断】轻微利好") == "minor"
+        assert pg("【判断】中性") == ""
+        assert pg("无标签文本") == ""
+        assert pg("先说轻微利好，后改重大利空") == "major"   # 取最后一次
+
+    def test_freetext_grade_passthrough(self, stub_caller):
+        stub_caller.json_error = ValueError("bad json")
+        stub_caller.text_content = "【判断】重大利好\n【置信度】高\n【影响分析】正文"
+        r = svc.analyze_news_text(_NEWS_TEXT, llm=object(),
+                                  retriever=None, kb_built=False)
+        assert r["analysis_path"] == "llm_freetext"
+        assert r["structured"]["verdict_grade"] == "major"
+
+    def test_heuristic_grade_tiers(self):
+        a, s = svc._heuristic_assessment("增长 突破 融资 超预期 获批 盈利", "新闻", {}, {})
+        assert a == "bullish" and s["verdict_grade"] == "major"
+        a, s = svc._heuristic_assessment("增长 突破", "新闻", {}, {})
+        assert a == "bullish" and s["verdict_grade"] == "moderate"
+
+    def test_heuristic_neutral_no_grade(self):
+        a, s = svc._heuristic_assessment("例行公告", "新闻", {}, {})
+        assert a == "neutral" and "verdict_grade" not in s

@@ -149,6 +149,11 @@ def analyze_news_text(
             f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
             f"后置采纳 LLM 事件「{mismatch['final_event']}」{mismatch['final_score']}分"
             f"(material={mismatch['final_material']})；幅度与建档以后置为准")
+    # grade 与重大性参考锚点脱节（major 但重大性未达门槛）→ 留痕不翻转，方向与强度仍以 LLM 为准
+    if structured.get("verdict_grade") == "major" and pre_materiality["score"] < judgment.MATERIALITY_THRESHOLD:
+        assessment_stats["validation_warnings"].append(
+            f"verdict_grade=major 但重大性仅 {pre_materiality['score']}分"
+            f"(<{judgment.MATERIALITY_THRESHOLD})，强度分层与规则锚点不一致，以 LLM 判断为准")
     structured["event_type"] = judged["materiality"]["event_type"]
     if judged["star50_impact"]:
         # 融合后的温度覆盖 LLM 原始估计（原始值留在 judgment_trace.magnitude.llm_range）
@@ -318,14 +323,14 @@ from financial_rag.services.assessment import (  # noqa: F401, E402
 from financial_rag.services.assessment_fallback import (  # noqa: F401, E402
     _POSITIVE_KW, _NEGATIVE_KW, _POSITIVE_RE, _NEGATIVE_RE,
     _PROMPT_TEXT_LIMIT, _TRUNCATION_MARKER, _truncate_for_prompt,
-    _parse_verdict, _extract_confidence,
+    _parse_verdict, _parse_verdict_grade, _extract_confidence,
     _text_to_structured_news, _text_to_structured_topic,
     _heuristic_assessment,
 )
 from financial_rag.services.analysis_contract import (  # noqa: F401, E402
-    _VERDICT_ENUM, _CONFIDENCE_ENUM, _HORIZON_TYPE_ENUM, _VERIFICATION_DEFAULT_DAYS,
+    _VERDICT_ENUM, _GRADE_ENUM, _CONFIDENCE_ENUM, _HORIZON_TYPE_ENUM, _VERIFICATION_DEFAULT_DAYS,
     _ABS_DATE_RE, _SPIN_NODE_RE,
-    _check_star50_impact, _default_verification, _normalize_verification,
+    _check_star50_impact, _check_verdict_grade, _default_verification, _normalize_verification,
     _fallback_next_node, _normalize_next_node, _validate_assessment,
 )
 from financial_rag.services.analysis_context import (  # noqa: F401, E402

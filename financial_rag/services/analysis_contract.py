@@ -18,6 +18,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 _VERDICT_ENUM = {"bullish", "bearish", "neutral"}
+_GRADE_ENUM = {"major", "moderate", "minor"}
 _CONFIDENCE_ENUM = {"high", "medium", "low"}
 _HORIZON_TYPE_ENUM = {"trading", "calendar"}
 _VERIFICATION_DEFAULT_DAYS = 5
@@ -179,6 +180,35 @@ def _normalize_next_node(data: dict, warns: list) -> None:
     n["source"] = "llm"
 
 
+def _check_verdict_grade(data: dict, warns: list, kind: str = "news") -> None:
+    """校验 verdict_grade 强度分层（additive 可选字段，全软错不重试）。
+
+    非法枚举→警告+忽略；neutral 带非 null grade→警告+置 null；
+    major 但 key_signals 无 severity≥4→警告（grade 与证据强度脱节）。
+    """
+    if "verdict_grade" not in data:
+        return
+    grade = data.get("verdict_grade")
+    verdict = data.get("verdict", "")
+    if grade is None:
+        if verdict in ("bullish", "bearish"):
+            warns.append("verdict_grade 为 null 但方向非中性，强度分层缺失")
+        return
+    if grade not in _GRADE_ENUM:
+        warns.append(f"verdict_grade 非法枚举: {grade!r}，已忽略")
+        data["verdict_grade"] = None
+        return
+    if verdict == "neutral":
+        warns.append("verdict=neutral 时 verdict_grade 应为 null，已置 null")
+        data["verdict_grade"] = None
+        return
+    if grade == "major" and kind == "news":
+        sigs = data.get("key_signals") or []
+        if not any(isinstance(s, dict) and isinstance(s.get("severity"), int)
+                   and s["severity"] >= 4 for s in sigs):
+            warns.append("verdict_grade=major 但 key_signals 无 severity≥4，强度与证据脱节")
+
+
 def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tuple:
     """研判输出程序化校验（rubric 一致性不再只靠 prompt 自觉）。
 
@@ -192,6 +222,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         errors.append(f"verdict 非法: {data.get('verdict')!r}")
     if data.get("confidence") not in _CONFIDENCE_ENUM:
         errors.append(f"confidence 非法: {data.get('confidence')!r}")
+    _check_verdict_grade(data, warns, kind)
 
     def _check_evidence(items, label):
         for i, it in enumerate(items):

@@ -220,7 +220,7 @@ export const AnalyzePanel = {
       <div class="az-hero" :class="{ 'az-hero-single': !hasHeroSide(newsResult) }" :style="heroStyle(newsResult.assessment)">
         <div class="az-hero-main">
           <div class="az-verdict-row">
-            <verdict-badge :value="newsResult.assessment"></verdict-badge>
+            <verdict-badge :value="newsResult.assessment" :grade="sOf(newsResult).verdict_grade || ''"></verdict-badge>
             <span v-if="newsResult.materiality && newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
             <span v-if="newsResult.materiality" class="az-chip" :style="{ color: newsResult.materiality.is_material ? 'var(--ok)' : 'var(--text3)' }">{{ newsResult.materiality.is_material ? '重大节点' : '非重大' }} {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
           </div>
@@ -388,7 +388,7 @@ export const AnalyzePanel = {
       <div class="az-hero az-hero-single" :style="heroStyle(topicResult.assessment)">
         <div class="az-hero-main">
           <div class="az-verdict-row">
-            <verdict-badge :value="topicResult.assessment"></verdict-badge>
+            <verdict-badge :value="topicResult.assessment" :grade="sOf(topicResult).verdict_grade || ''"></verdict-badge>
             <span class="az-chip">📰 {{ topicResult.news_count }} 条新闻</span>
             <span class="az-chip">情绪趋势 <direction-arrow :dir="sOf(topicResult).sentiment_trend || 'mixed'"></direction-arrow> {{ TREND_LABELS[sOf(topicResult).sentiment_trend || 'mixed'] || (sOf(topicResult).sentiment_trend || 'mixed') }}</span>
           </div>
