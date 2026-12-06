@@ -160,9 +160,9 @@ const Root = {
       </template>
       <div class="sidebar-footer">
         <div style="font-size:10px;color:var(--text3);line-height:1.6">
-          BM25 + ChromaDB Hybrid<br>
-          4-Layer Rule Guard<br>
-          Multi-Agent Pipeline
+          Multi-Agent Orchestration<br>
+          Function Calling Tools<br>
+          Hybrid Retrieval Support
         </div>
       </div>
     </div>

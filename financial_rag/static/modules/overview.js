@@ -45,7 +45,7 @@ export const OverviewPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>系统概览</h2>
-      <p>FinRAG — 重大新闻 → 科创50 影响研判：自研评判机制 + LLM 80% + 知识库佐证 20%（零命中弃权），重大性硬门槛只做大节点 · 多 Agent 协作 + 混合检索 + L1-L4 规则护栏 + 复盘闭环</p>
+      <p>FinRAG — 多 Agent 金融分析系统：AgentRouter 理解意图，编排 Ingestion / Analysis / Scoring 三个 Agent 协作，通过 Function Calling 自主调度数据获取、K线技术分析、新闻研判与知识校验 · 核心场景：重大新闻 → 科创50 影响研判（自研评判 + LLM 80% + 知识库佐证 20%，零命中弃权）· 混合检索与 L1-L4 规则护栏作为支撑能力，配合复盘闭环持续进化</p>
     </div>
 
     <div class="overview-stats">
@@ -58,22 +58,7 @@ export const OverviewPanel = {
     </div>
 
     <div class="ov-section">
-      <h3 class="ov-title">5-Phase Pipeline</h3>
-      <div class="pipeline-vis">
-        <div class="pv-step"><div class="pv-icon">📡</div><div class="pv-name">Fetch</div><div class="pv-desc">Function Calling 自动选择数据源获取数据</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">📚</div><div class="pv-name">Index</div><div class="pv-desc">BM25 + ChromaDB 双通道索引 + 文本预处理</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🧠</div><div class="pv-name">Process</div><div class="pv-desc">AgentRouter 意图分类 → Agent 链执行分析</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">📝</div><div class="pv-name">Output</div><div class="pv-desc">SlotFiller 槽位填充（Agent 已有输出时跳过）</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🛡️</div><div class="pv-name">Evolve</div><div class="pv-desc">ScoreCard 全链路评分 + L1-L4 防幻觉校验</div></div>
-      </div>
-    </div>
-
-    <div class="ov-section">
-      <h3 class="ov-title">Agent-Tool 协作映射</h3>
+      <h3 class="ov-title">Agent-Tool 协作映射（系统核心）</h3>
       <div class="agent-row">
         <div class="agent-card">
           <div class="agent-icon">📥</div><div class="agent-name">Ingestion</div>
@@ -102,10 +87,29 @@ export const OverviewPanel = {
           <div class="agent-tools"><span class="tool-tag">evaluate_pipeline_quality</span><span class="tool-tag">check_hallucination</span><span class="tool-tag">generate_score_report</span></div>
         </div>
       </div>
+      <div class="routing-examples" style="margin-top:10px">
+        <strong>🔀 意图路由示例</strong> — 用户只需输入问题，AgentRouter 自动决定执行路径<br>
+        "茅台走势" → K线分析链 &nbsp;|&nbsp; "收购是利好还是利空" → 事件影响链 &nbsp;|&nbsp; "最新AI动态" → 完整分析链
+      </div>
     </div>
 
     <div class="ov-section">
-      <h3 class="ov-title">Hybrid Retrieval Pipeline</h3>
+      <h3 class="ov-title">5-Phase Pipeline（Agent 执行流程）</h3>
+      <div class="pipeline-vis">
+        <div class="pv-step"><div class="pv-icon">📡</div><div class="pv-name">Fetch</div><div class="pv-desc">Function Calling 自动选择数据源获取数据</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">📚</div><div class="pv-name">Index</div><div class="pv-desc">BM25 + ChromaDB 双通道索引 + 文本预处理</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">🧠</div><div class="pv-name">Process</div><div class="pv-desc">AgentRouter 意图分类 → Agent 链执行分析</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">📝</div><div class="pv-name">Output</div><div class="pv-desc">SlotFiller 槽位填充（Agent 已有输出时跳过）</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">🛡️</div><div class="pv-name">Evolve</div><div class="pv-desc">ScoreCard 全链路评分 + L1-L4 防幻觉校验</div></div>
+      </div>
+    </div>
+
+    <div class="ov-section">
+      <h3 class="ov-title">知识支撑 · Hybrid Retrieval</h3>
       <div class="retrieval-chain">
         <div class="rc-node"><div class="rc-icon">🔤</div><div class="rc-name">BM25</div><div class="rc-detail">jieba 分词 · FTS5 增量索引<br>权重 0.5</div></div>
         <div class="rc-plus">+</div>
@@ -117,6 +121,7 @@ export const OverviewPanel = {
         <div class="rc-arrow">→</div>
         <div class="rc-node"><div class="rc-icon">🏷️</div><div class="rc-name">Metadata Filter</div><div class="rc-detail">来源/日期/类型<br>QueryParser 自动提取</div></div>
       </div>
+      <p style="font-size:10px;color:var(--text3);margin-top:8px">混合检索是 Agent 按需调用的工具能力之一，为研判提供知识库佐证（20% 权重，零命中弃权）——系统主体是多 Agent 协作，而非检索本身</p>
     </div>
 
     <div class="ov-section">
@@ -146,9 +151,5 @@ export const OverviewPanel = {
       </div>
     </div>
 
-    <div class="routing-examples">
-      <strong>🔀 意图路由示例</strong> — 用户只需输入问题，系统自动决定执行路径<br>
-      "茅台走势" → K线分析链 &nbsp;|&nbsp; "收购是利好还是利空" → 事件影响链 &nbsp;|&nbsp; "最新AI动态" → 完整分析链
-    </div>
   </div>`,
 };
