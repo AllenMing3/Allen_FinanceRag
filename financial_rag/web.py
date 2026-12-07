@@ -58,9 +58,24 @@ async def lifespan(app: FastAPI):
 # ---------------------------------------------------------------------------
 app = FastAPI(title="Financial RAG", version="2.0.0", lifespan=lifespan)
 
+
+class RevalidateStaticFiles(StaticFiles):
+    """静态资源强制协商缓存：no-cache + 保留父类 ETag/Last-Modified。
+
+    浏览器每次必须回源校验：未变 304（零传输成本），变了立即拿新版。
+    默认 StaticFiles 只发 etag/last-modified 不发 cache-control，浏览器会
+    启发式缓存——前端重构后老访客可能长时间看到旧 CSS/JS（实测撞到）。
+    """
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 _static_dir = os.path.join(os.path.dirname(__file__), "static")
 os.makedirs(_static_dir, exist_ok=True)
-app.mount("/static", StaticFiles(directory=_static_dir), name="static")
+app.mount("/static", RevalidateStaticFiles(directory=_static_dir), name="static")
 
 # ---------------------------------------------------------------------------
 # Register routers
@@ -94,7 +109,7 @@ def index():
         html_path = os.path.join(_static_dir, "index.html")
         with open(html_path, "r", encoding="utf-8") as f:
             _index_html = f.read()
-    return HTMLResponse(_index_html)
+    return HTMLResponse(_index_html, headers={"Cache-Control": "no-cache"})
 
 
 # ---------------------------------------------------------------------------
