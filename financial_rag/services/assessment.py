@@ -107,7 +107,7 @@ def _run_llm_assessment(
         return "unknown", {"analysis": f"LLM 分析失败: {e}", "verdict": "unknown"}, "", "llm_failed", _finish("llm_failed")
 
 
-def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, kb_grounding: str, star50_context: str = "", event_framework: str = "", historical_cases: str = "") -> tuple:
+def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, kb_grounding: str, star50_context: str = "", event_framework: str = "", historical_cases: str = "", market_context: str = "") -> tuple:
     """LLM-powered news assessment with structured JSON output — via LLMCaller.
 
     Returns: (assessment, structured, confidence, path, stats) — 见模块 docstring。
@@ -129,6 +129,7 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         star50_context=star50_context or "（无映射信息）",
         event_framework=event_framework or "（无专项框架，按通用维度分析）",
         historical_cases=historical_cases or "（暂无历史同类样本）",
+        market_context=market_context or "（两市成交额数据暂缺）",
     )
     return _run_llm_assessment(
         llm, kind="news", user_kwargs=user_kwargs, source_text=user_kwargs["text"],

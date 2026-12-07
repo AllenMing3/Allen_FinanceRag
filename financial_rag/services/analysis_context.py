@@ -112,6 +112,25 @@ def _build_historical_cases(cases: list) -> str:
     return "\n".join(lines)
 
 
+def _build_market_context(state: dict) -> str:
+    """把两市成交额快照渲染为注入 prompt 的流动性背景（输入支撑输出）。
+
+    纯渲染：state 由调用方从 market.market_turnover_state() 取。
+    成交额是市场环境不是新闻事件，明确禁止当作 key_signal 的原文证据。
+    """
+    if not state or not state.get("available"):
+        return "（两市成交额数据暂缺，无法判断流动性环境；禁止编造成交额数字）"
+    src = ("用户每日 feed" if state.get("data_source") == "user_feed"
+           else "模拟数据（mock，仅演示能力）")
+    return (
+        f"两市成交额（沪深合计）：最新 {state['latest_amount']:.0f} 亿元（{state['last_date']}），"
+        f"近{state['lookback_days']}日均值 {state['avg_amount']:.0f} 亿元，"
+        f"较均值 {state['ratio_vs_avg_pct']:+.1f}%（{state['trend']}）。数据源：{src}。\n"
+        "用法：放量环境承接力强，利好易放大、利空易消化；缩量环境承接力弱，利好易受抑、利空易放大。"
+        "判幅度与写 basis 时须结合此流动性背景；但成交额本身不是新闻事件，不得当作 key_signal 的原文证据。"
+    )
+
+
 def build_full_analysis_text(result: dict) -> str:
     """Reconstruct a comprehensive analysis text from structured output.
 

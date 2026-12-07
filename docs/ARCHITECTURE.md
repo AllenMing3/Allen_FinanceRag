@@ -41,7 +41,7 @@
 │  Agent 只做编排，重活全部 call_tool() 委托                    │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 工具层 (tools/) ────────▼───────────────────────────────────┐
-│  FunctionRegistry: 42 tools / 14 模块 / 5 分类               │
+│  FunctionRegistry: 43 tools / 14 模块 / 5 分类               │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 基础设施 ───────────────▼───────────────────────────────────┐
 │  retrievers/ 混合检索(BM25 FTS5+Chroma+RRF+Rerank+扩词)      │
@@ -76,7 +76,7 @@ graph TD
 
     subgraph CAP["③ 能力层"]
         AGENTS["3 Agent 链<br/>Ingestion → Analysis → Scoring"]
-        TOOLS["42 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
+        TOOLS["43 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
     end
 
     subgraph INFRA["④ 基础设施"]
@@ -119,7 +119,7 @@ graph TD
     class A p0;
 ```
 
-> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 42 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
+> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 43 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
 > ⭐ **A 新闻解读是 P0**（红框）；实线=走 Orchestrator 编排，虚线=旁路（KB问答直连检索、K线直连 AnalysisAgent、复盘直调台账工具）；深度研究(Bp) 独有 5 阶段 Pipeline；F 是 A 的验证回路（建档→到期→人工裁决）。
 
 ### 通路 A：新闻解读 ⭐ 最高优先级
@@ -136,8 +136,11 @@ POST /api/analyze/news (analysis_router.py)
          1c 判断增强：prompts.render_event_framework（按事件类型给金融常识框架：
             分析维度/传导链条/常见陷阱/幅度参考）+ verdict.find_similar_verdicts
             （台账同类历史研判佐证，零编造：同 event_type、排除同资料、同标的/有实证优先）
+         1d 市场环境：market.market_turnover_state（两市成交额 feed→mock，最新/近20日均值/放量缩量）
+            → _build_market_context 渲染流动性背景（输入支撑输出，判幅度时参考；非新闻事件不得当 evidence）
          2  KB 单发检索 grounding（kb_sources + kb_search_info 供佐证打分）
-         3  LLM 结构化分析（star50_context + event_framework + historical_cases 注入 USER）→ verdict/verdict_grade
+         3  LLM 结构化分析（star50_context + event_framework + historical_cases + market_context 注入 USER；
+            SYSTEM 含 <self_check> 输出前自检清单）→ verdict/verdict_grade
             （强度分层 major/moderate/minor，四维判据：影响面×数据硬度×预期差×确认状态；neutral 时 null，
             前端组合渲染"重大利好/温和利好/轻微利好"；缺量化数据只降置信度不强推中性）/key_signals/impact/
             risks/watch_next + verdict_reasoning/confidence_reasoning/reasoning_plan（50-100字思考步骤）/原文 evidence
@@ -159,7 +162,7 @@ POST /api/analyze/news (analysis_router.py)
     + 委托 record_news_verdict 建档（**重大性达标才建**，非重大返回 skipped → verdict_skipped；
       失败只警告不阻断）+ _attach_provenance
     (返回附 analysis_path + provenance{model/provider/kb_hits/kb_documents/generated_at}
-     + materiality/star50_impact/judgment_trace/next_node/reasoning_plan/historical_cases
+     + materiality/star50_impact/judgment_trace/next_node/reasoning_plan/historical_cases/market_turnover
      + verdict_id/verification/verdict_due_at)
 ```
 
@@ -271,12 +274,12 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 
 （‖ = ThreadPoolExecutor 并行调用）
 
-## 6. 工具清单（42 个 / 4 子包 + core / 5 分类，tools/）
+## 6. 工具清单（43 个 / 4 子包 + core / 5 分类，tools/）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
 | analysis | 19 | analyze_news_deep, analyze_topic_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict |
-| data | 10 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file, fetch_index_kline |
+| data | 11 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file, fetch_index_kline, fetch_market_turnover |
 | kb | 7 | kb_load, kb_save, kb_add, kb_remove, kb_stats, chunk_document, chunk_documents_batch |
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 | retrieval | 1 | search_financial_data |
@@ -308,7 +311,7 @@ LLM 依赖经 inject_* 函数注入；verdict_tools / market_tools 无 LLM 依�
   assessment_fallback(降级兜底)/analysis_contract(输出契约校验)/analysis_context(prompt 上下文与完整文本组装))、
   conversation(会话管理)、persistence(KB 持久化)、
   info_filter(信息减法层：话题批次转载合并 + 台账旧闻剔除，复用 verdict shingle 资产)、
-  market(指数行情数据层：用户每日 feed→mock 兜底，交易日历反推 + 市场状态快照，source 层 data/market/)、
+  market(指数行情+两市成交额数据层：用户每日 feed→mock 兜底，交易日历反推 + 市场状态快照 + 成交额放量/缩量，source 层 data/market/)、
   verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
   **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单（中英双语关键词，英文词带字母边界防误命中）
   / 事件分类 classify_event（标题/导语命中 ×3 + 正文命中边际递减封顶 3，重复刷词不劫持分类）

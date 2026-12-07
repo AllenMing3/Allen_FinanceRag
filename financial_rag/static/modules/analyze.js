@@ -279,6 +279,10 @@ export const AnalyzePanel = {
         <span v-if="newsResult.saved_to_kb">💾 结论已存入知识库</span>
         <span v-if="(newsResult.kb_sources || []).length">📚 知识库参考 {{ newsResult.kb_sources.length }} 条</span>
         <span v-else>📚 知识库未命中</span>
+        <span v-if="(newsResult.market_turnover || {}).available"
+              :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · '+(newsResult.market_turnover.data_source==='mock'?'模拟数据':'用户每日feed')">
+          💹 两市成交额 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : '' }}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%
+        </span>
       </div>
 
       <div v-if="((newsResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">

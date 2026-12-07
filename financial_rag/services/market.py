@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 # 用户每日数据 feed（相对项目根 CWD，与 config.data_dir 同约定；path 参数可覆盖供测试隔离）
 MARKET_FEED_PATH = os.path.join("data", "market", "index_daily.json")
+# 两市成交额每日 feed（沪深合计，单位亿元；与指数 feed 同策略：user_feed → mock）
+TURNOVER_FEED_PATH = os.path.join("data", "market", "turnover_daily.json")
 
 DEFAULT_INDEX = "000688.SH"
 INDEX_NAMES = {
@@ -158,4 +160,84 @@ def market_state(index_code: str = DEFAULT_INDEX, lookback: int = 20,
         "lookback_days": len(df) - 1,
         f"change_{lookback}d_pct": round(change, 2),
         "daily_vol_pct": round(vol, 2),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 两市成交额（沪深合计，流动性环境）——与指数同策略：user_feed → mock
+# ---------------------------------------------------------------------------
+
+def append_turnover_rows(rows: List[dict], path: Optional[str] = None) -> dict:
+    """写入用户提供的每日两市成交额（亿元，按日期 upsert 合并，原子写）。
+
+    rows: [{"date": "YYYY-MM-DD", "amount": 亿元}]。date 与 amount 必填，
+    缺失行跳过不伪造。feed 结构 {"turnover": [rows]}，与指数 feed 共用 _load_feed。
+    """
+    p = path or TURNOVER_FEED_PATH
+    feed = _load_feed(p)
+    existing = {r["date"]: r for r in feed.get("turnover", []) if r.get("date")}
+    added = updated = skipped = 0
+    for r in rows or []:
+        d = str(r.get("date", ""))[:10]
+        if not d or r.get("amount") is None:
+            skipped += 1
+            continue
+        try:
+            amt = float(r["amount"])
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        if d in existing:
+            updated += 1
+        else:
+            added += 1
+        existing[d] = {"date": d, "amount": round(amt, 2)}
+    feed["turnover"] = sorted(existing.values(), key=lambda x: x["date"])
+    os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(feed, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
+    logger.info(f"[market] 成交额 feed 写入: +{added} ~{updated} 跳过{skipped} → {p}")
+    return {"added": added, "updated": updated, "skipped": skipped,
+            "total": len(feed["turnover"]), "path": p}
+
+
+def get_market_turnover(days: int = 120, path: Optional[str] = None) -> Tuple[pd.DataFrame, str]:
+    """两市成交额日线唯一入口。返回 (DataFrame[date/amount（亿元）], 数据源标签)。
+
+    feed 有数据 → user_feed；否则 mock。按日期升序。
+    """
+    feed = _load_feed(path)
+    rows = feed.get("turnover") or []
+    if rows:
+        df = pd.DataFrame(rows[-days:])
+        df["date"] = pd.to_datetime(df["date"])
+        df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0)
+        df = df.sort_values("date").reset_index(drop=True)
+        return df, "user_feed"
+    from financial_rag.datasources.mock_data import mock_market_turnover
+    return mock_market_turnover(days=days), "mock"
+
+
+def market_turnover_state(lookback: int = 20, path: Optional[str] = None) -> dict:
+    """两市成交额快照：最新成交额 / 近 lookback 日均值 / 较均值放量缩量（研判流动性背景）。"""
+    df, source = get_market_turnover(days=lookback + 1, path=path)
+    if df.empty or len(df) < 2:
+        return {"available": False, "data_source": source,
+                "reason": "两市成交额数据不足，无法计算流动性环境"}
+    amts = df["amount"].astype(float)
+    latest = float(amts.iloc[-1])
+    avg = float(amts.iloc[:-1].mean())
+    ratio = (latest / avg - 1) * 100 if avg else 0.0
+    trend = "放量" if ratio > 10 else ("缩量" if ratio < -10 else "持平")
+    return {
+        "available": True,
+        "data_source": source,
+        "last_date": df["date"].iloc[-1].strftime("%Y-%m-%d"),
+        "latest_amount": round(latest, 0),
+        "avg_amount": round(avg, 0),
+        "ratio_vs_avg_pct": round(ratio, 1),
+        "trend": trend,
+        "lookback_days": len(df) - 1,
     }

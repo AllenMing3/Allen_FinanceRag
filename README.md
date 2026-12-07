@@ -103,7 +103,7 @@ python -m financial_rag.main toolcall -l    # 列出全部已注册工具
    │
 Agent 层   Ingestion（摄取） → Analysis（分析） → Scoring（评分 + 防幻觉）
    │
-能力层     42 个已注册工具（分析 / 数据 / KB / 抽取 / 检索）
+能力层     43 个已注册工具（分析 / 数据 / KB / 抽取 / 检索）
    │
 基础设施   混合检索(BM25 + Chroma + RRF + Rerank) · DashScope Qwen · L1-L4 防幻觉 · 自研 judgment 评判 · KB
 ```

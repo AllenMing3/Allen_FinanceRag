@@ -136,6 +136,23 @@ def mock_index_kline(index_code: str = "000688.SH", days: int = 120) -> pd.DataF
     return df
 
 
+def mock_market_turnover(days: int = 120) -> pd.DataFrame:
+    """模拟沪深两市成交额日线（单位：亿元，与真实 feed 同构：date/amount）。
+
+    固定生成 250 个交易日长序列再取尾部 days 行：同一天内不同 days 请求的
+    历史成交额一致（快照不因回溯窗口长短而漂移）。量级取真实 A 股区间。
+    """
+    dates = pd.bdate_range(end=datetime.now(), periods=250, freq="B")
+    np.random.seed(20261207)
+    base = 10000.0  # 亿元中枢
+    noise = np.random.lognormal(0, 0.18, 250)
+    cycle = 1 + 0.25 * np.sin(np.linspace(0, 6 * np.pi, 250))  # 牛熊成交起伏
+    amounts = np.round(base * noise * cycle, 0)
+    df = pd.DataFrame({"date": dates, "amount": amounts}).tail(days).reset_index(drop=True)
+    logger.info(f"[Mock] 两市成交额: {len(df)} 条（亿元）")
+    return df
+
+
 def mock_search_stock(keyword: str, limit: int = 10) -> List[Dict]:
     """模拟股票搜索"""
     results = []
