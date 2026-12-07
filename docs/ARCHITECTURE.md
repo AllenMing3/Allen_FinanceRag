@@ -182,6 +182,10 @@ KB问答:   POST /api/kb-query (kb_router.py)
 POST /api/analyze/topic → _run_analysis_via_agent_chain(intent="deep_topic")
   → AnalysisAgent._run_deep_topic_chain → call_tool("analyze_topic_deep")
   ⚠️ deep_topic 不在 AgentRouter 意图表里，由 API 直接注入（历史旁路）
+  信息减法层（services/info_filter.py，2026-12）：抓取的新闻批次先做减法再进 LLM——
+  批内同稿转载合并为一条代表 + coverage_count（N 家同报=热度信号非 N 条独立证据），
+  台账已研判旧闻整簇剔除（shingle 包含度 0.55 与台账同口径，比对用全集不受存储采样 cap 拖累）；
+  保 combined_text 6000 字预算给独立增量信息；stats 恒等式 raw=kept+merged+stale 透出
 ```
 
 ### 通路 D：数据摄取
@@ -303,6 +307,7 @@ LLM 依赖经 inject_* 函数注入；verdict_tools / market_tools 无 LLM 依�
 - **services/**：analysis(新闻/话题分析编排入口 + 门面 re-export，职责拆至 assessment(LLM 评判引擎)/
   assessment_fallback(降级兜底)/analysis_contract(输出契约校验)/analysis_context(prompt 上下文与完整文本组装))、
   conversation(会话管理)、persistence(KB 持久化)、
+  info_filter(信息减法层：话题批次转载合并 + 台账旧闻剔除，复用 verdict shingle 资产)、
   market(指数行情数据层：用户每日 feed→mock 兜底，交易日历反推 + 市场状态快照，source 层 data/market/)、
   verdict(研判台账：标的解析/到期计算/状态派生/命中率，source 层单文件 JSON + RLock + 原子写)、
   **judgment(自研评判机制，2026-12 新增)**：12 类事件白名单（中英双语关键词，英文词带字母边界防误命中）

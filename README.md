@@ -136,14 +136,14 @@ Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由�
 
 **V1.0 —— 转向成熟产品开发：新功能与体验优先，测试作为质量保障安全网。**
 
-功能面已铺开（多 Agent 路由、混合检索、Web UI），质量用测试度量、而非用文字断言：RAG 流水线 Step 0-7 已逐步验证，**607 个离线测试**（无需 API key）钉住已修复的回归。加固期内 CI 门禁临时改为手动触发。
+功能面已铺开（多 Agent 路由、混合检索、Web UI），质量用测试度量、而非用文字断言：RAG 流水线 Step 0-7 已逐步验证，**633 个离线测试**（无需 API key）钉住已修复的回归。加固期内 CI 门禁临时改为手动触发。
 
 ---
 
 ## 开发与测试
 
 ```bash
-python -m pytest tests/ -q          # 607 passed，离线，无需 API key
+python -m pytest tests/ -q          # 633 passed，离线，无需 API key
 python -m pytest -m critical -q     # P0 命脉快跑：静默正确性/防幻觉/主链/评估尺子/回归锁
 python -m financial_rag.eval.runner # L1 检索评估：分通道 IR 指标 + 基线回归锁
 python -m financial_rag.eval.output_runner          # L2 输出评估：质量指标 + 区分度 + 基线锁

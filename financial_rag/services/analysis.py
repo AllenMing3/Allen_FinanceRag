@@ -232,12 +232,26 @@ def analyze_topic_research(
         items = data.get("items", [])
     logger.info(f"[analyze_topic] 步骤 1/4 完成: {len(items)} 条新闻 ({(_time.time()-t0)*1000:.0f}ms)")
 
-    # 2. Combine news content
+    # 1b. 信息减法层：批内转载合并 + 台账旧闻剔除（shingle 包含度，与台账同口径）
+    #     转载热度 ≠ 证据强度；保 6000 字预算给独立增量信息
+    from financial_rag.services import verdict as _verdict
+    from financial_rag.services.info_filter import filter_news_batch
+    known = [e.get("news_shingles") or [] for e in _verdict.list_entries(limit=10000)]
+    kept, filter_stats = filter_news_batch(items, known)
+    logger.info(f"[analyze_topic] 信息减法: {filter_stats['raw']}条 → 保留{filter_stats['kept']} "
+                f"(合并转载{filter_stats['merged']} / 剔除旧闻{filter_stats['stale']})")
+
+    # 2. Combine news content（减法后的代表；合并条目标注同报热度）
     t1 = _time.time()
-    combined_text = "\n\n".join(
-        f"{item.get('title', '')}: {item.get('content', '')}"
-        for item in items if item.get("title") or item.get("content")
-    )[:6000]
+    parts = []
+    for item in kept:
+        if not (item.get("title") or item.get("content")):
+            continue
+        cov = item.get("coverage_count", 1)
+        title = item.get("title", "") + (f"（{cov}家媒体同报）" if cov > 1 else "")
+        parts.append(f"{title}: {item.get('content', '')}")
+    # 截断单一真相源：不在此预切，统一由 _truncate_for_prompt（_PROMPT_TEXT_LIMIT）截断+标记
+    combined_text = "\n\n".join(parts)
 
     # 3. KB search（单发轻量：2026-12 RAG 降级，与新闻通路同口径，自主循证循环已移除；
     #    有 LLM 时抽关键词提升命中率）
@@ -263,7 +277,7 @@ def analyze_topic_research(
     logger.info(f"[analyze_topic] 步骤 3/4: LLM 研判...")
     t2 = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_topic_assessment(llm, topic, items, combined_text, kb_ctx.grounding_text)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_topic_assessment(llm, topic, kept, combined_text, kb_ctx.grounding_text)
     else:
         assessment = "neutral"
         confidence = ""
@@ -296,14 +310,17 @@ def analyze_topic_research(
         "confidence": confidence,
         "topic": topic,
         "news_count": len(items),
+        "news_kept": len(kept),
+        "info_filter_stats": filter_stats,
         "news": [
             {
                 "title": item.get("title", ""),
                 "source": item.get("source", ""),
                 "publish_time": item.get("publish_time", ""),
                 "content": item.get("content", "")[:200],
+                "coverage_count": item.get("coverage_count", 1),
             }
-            for item in items[:10]
+            for item in kept[:10]
         ],
         "kb_sources": kb_sources,
         "kb_grounding": kb_ctx.source_items,

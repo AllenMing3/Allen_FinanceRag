@@ -272,14 +272,28 @@ def _news_fingerprint(text: str) -> str:
     return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:16] if norm else ""
 
 
-def _news_shingles(text: str) -> list:
-    """内容 10-gram 的 min-hash 采样：与位置无关，同一资料加了标题/样板仍可匹配。"""
+def _news_shingles(text: str, cap=_SHINGLE_CAP) -> list:
+    """内容 10-gram 的 min-hash 采样：与位置无关，同一资料加了标题/样板仍可匹配。
+
+    cap 是台账存储的采样上限；传 None 取全集（信息减法层批次比对用，
+    长样板变体在采样下会稀释包含度，比对不该受存储优化拖累）。
+    """
     norm = _norm_text(text)
     if len(norm) < _SHINGLE_K:
         return []
     grams = {hashlib.sha1(norm[i:i + _SHINGLE_K].encode("utf-8")).hexdigest()[:10]
              for i in range(len(norm) - _SHINGLE_K + 1)}
-    return sorted(grams)[:_SHINGLE_CAP]
+    return sorted(grams)[:cap]
+
+
+def news_shingles(text: str, cap=_SHINGLE_CAP) -> list:
+    """公共包装：内容 shingle 采样（信息减法层 info_filter 共用，与台账同口径）。"""
+    return _news_shingles(text, cap)
+
+
+def shingle_containment(a: list, b: list) -> float:
+    """公共包装：shingle 包含度 |A∩B|/min(|A|,|B|)，空集 → 0（无证据 ≠ 重复）。"""
+    return len(set(a) & set(b)) / min(len(a), len(b)) if a and b else 0.0
 
 
 def _same_material(entry: dict, fingerprint: str, shingles: list, excerpt: str) -> bool:

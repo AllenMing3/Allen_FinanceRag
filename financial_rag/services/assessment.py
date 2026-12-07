@@ -151,7 +151,8 @@ def _llm_topic_assessment(llm, topic: str, items: list, combined_text: str, kb_g
 
     news_preview = "\n".join(
         f"  - [{item.get('source', '')}] {item.get('title', '')}"
-        for item in items[:15]
+        + (f"（{item['coverage_count']}家同报）" if item.get("coverage_count", 1) > 1 else "")
+        for item in items[:20]
     ) or "  (未获取到相关新闻)"
 
     # grounding 已由 ContextBuilder 统一组装（句边界截断 + 预算控制），此处直接注入
