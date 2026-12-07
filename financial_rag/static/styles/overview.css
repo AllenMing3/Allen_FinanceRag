@@ -194,3 +194,85 @@
   line-height: 1.8;
 }
 .routing-examples strong { color: var(--text); }
+
+/* ── Judgment pipeline caption ── */
+.pipe-caption {
+  margin-top: 10px;
+  padding: 10px 14px;
+  background: var(--surface2);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--text2);
+  line-height: 1.7;
+}
+.pipe-caption strong { color: var(--text); }
+
+/* ── Verdict loop backflow banner ── */
+.loop-back {
+  margin-top: 10px;
+  padding: 10px 14px;
+  border: 1px dashed rgba(78, 205, 196, .35);
+  border-radius: var(--radius);
+  background: rgba(78, 205, 196, .05);
+  font-size: 11px;
+  color: var(--accent2);
+  line-height: 1.7;
+}
+
+/* ── Support capabilities (collapsed by default) ── */
+.ov-support {
+  margin-bottom: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.ov-support summary {
+  cursor: pointer;
+  padding: 14px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text2);
+  letter-spacing: .5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+  transition: color var(--transition), background var(--transition);
+}
+.ov-support summary::-webkit-details-marker { display: none; }
+.ov-support summary::before {
+  content: '▸';
+  color: var(--accent);
+  display: inline-block;
+  transition: transform var(--transition);
+}
+.ov-support[open] summary::before { transform: rotate(90deg); }
+.ov-support summary:hover { color: var(--text); background: var(--surface2); }
+.ov-support-hint {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text3);
+}
+.ov-support-body {
+  padding: 4px 18px 18px;
+  border-top: 1px solid var(--border);
+}
+.ov-subtitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text2);
+  text-transform: uppercase;
+  letter-spacing: .5px;
+  margin: 18px 0 10px;
+  display: flex;
+  align-items: center;
+}
+.ov-note {
+  font-size: 10px;
+  color: var(--text3);
+  margin-top: 8px;
+  line-height: 1.7;
+}

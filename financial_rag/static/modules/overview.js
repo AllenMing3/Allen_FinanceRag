@@ -6,7 +6,7 @@ const { ref, reactive, computed, onActivated } = Vue;
 
 export const OverviewPanel = {
   setup() {
-    const stats = reactive({ agents: 3, tools: 39, tests: 615, docs: '-', index: '-', model: '-' });
+    const stats = reactive({ agents: 3, tools: 43, tests: 633, docs: '-', index: '-', model: '-' });
     const live = reactive({ docs: '-', index: '-', chroma: '-', meta: '-' });
 
     const sources = computed(() => store.kb.sources || {});
@@ -45,7 +45,7 @@ export const OverviewPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>系统概览</h2>
-      <p>FinRAG — 多 Agent 金融分析系统：AgentRouter 理解意图，编排 Ingestion / Analysis / Scoring 三个 Agent 协作，通过 Function Calling 自主调度数据获取、K线技术分析、新闻研判与知识校验 · 核心场景：重大新闻 → 科创50 影响研判（自研评判 + LLM 80% + 知识库佐证 20%，零命中弃权）· 混合检索与 L1-L4 规则护栏作为支撑能力，配合复盘闭环持续进化</p>
+      <p>FinRAG — 金融研判 Agent：<strong>重大新闻 → 科创50（000688.SH）影响研判</strong>。AgentRouter 理解意图，编排 Ingestion / Analysis / Scoring 三个 Agent 协作，通过 Function Calling 自主调度数据获取、K线技术分析、新闻研判与知识校验。判断由自研评判机制 + LLM 主导（80%），知识库只是辅助证据源（20%，零命中弃权）；每次研判经防幻觉护栏校验后建档复盘，历史研判回流为下一次判断的实证佐证</p>
     </div>
 
     <div class="overview-stats">
@@ -55,6 +55,24 @@ export const OverviewPanel = {
       <div class="stat-chip"><span class="stat-num">{{ stats.docs }}</span><span class="stat-label">KB Docs</span></div>
       <div class="stat-chip"><span class="stat-num">{{ stats.index }}</span><span class="stat-label">Index</span></div>
       <div class="stat-chip"><span class="stat-num">{{ stats.model }}</span><span class="stat-label">LLM</span></div>
+    </div>
+
+    <div class="ov-section">
+      <h3 class="ov-title">核心研判通路 · 重大新闻 → 科创50</h3>
+      <div class="pipeline-vis">
+        <div class="pv-step"><div class="pv-icon">📰</div><div class="pv-name">新闻输入</div><div class="pv-desc">粘贴 / 抓取 · 多格式解析（PDF / 图片）</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">🚦</div><div class="pv-name">重大性门控</div><div class="pv-desc">自研中英双语规则 · 硬门槛 40 分<br>只做大节点，不硬凑数字</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">🧭</div><div class="pv-name">判断增强</div><div class="pv-desc">事件金融常识框架（维度/传导/陷阱）<br>+ 台账历史同类佐证（零编造）</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">🧠</div><div class="pv-name">LLM 研判</div><div class="pv-desc">方向 / 幅度区间 / 思考计划<br>/ 下一个重要节点</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">⚖️</div><div class="pv-name">规则融合</div><div class="pv-desc">自研 + LLM 80% · KB 佐证 20%<br>零命中弃权，非法幅度丢弃</div></div>
+        <div class="pv-arrow">→</div>
+        <div class="pv-step"><div class="pv-icon">🛡️</div><div class="pv-name">护栏校验</div><div class="pv-desc">L1-L4 确定性规则<br>零 LLM · 毫秒级</div></div>
+      </div>
+      <div class="pipe-caption">🚦 重大性是硬门槛：达标新闻才给指数幅度区间并建档复盘；小新闻只给方向与简析。每次判断后给<strong>下一个重要节点</strong>（相对窗口 + 事件 + 届时判据，不给绝对日期）。</div>
     </div>
 
     <div class="ov-section">
@@ -94,50 +112,49 @@ export const OverviewPanel = {
     </div>
 
     <div class="ov-section">
-      <h3 class="ov-title">5-Phase Pipeline（Agent 执行流程）</h3>
+      <h3 class="ov-title">研判实证闭环 · 台账</h3>
       <div class="pipeline-vis">
-        <div class="pv-step"><div class="pv-icon">📡</div><div class="pv-name">Fetch</div><div class="pv-desc">Function Calling 自动选择数据源获取数据</div></div>
+        <div class="pv-step"><div class="pv-icon">📒</div><div class="pv-name">建档</div><div class="pv-desc">重大性达标才建 · 同一份资料去重<br>预测幅度 + 验证窗口留证</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">📚</div><div class="pv-name">Index</div><div class="pv-desc">BM25 + ChromaDB 双通道索引 + 文本预处理</div></div>
+        <div class="pv-step"><div class="pv-icon">⏳</div><div class="pv-name">到期</div><div class="pv-desc">交易日历由指数 K 线反推<br>相对窗口，到期自动提醒</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🧠</div><div class="pv-name">Process</div><div class="pv-desc">AgentRouter 意图分类 → Agent 链执行分析</div></div>
+        <div class="pv-step"><div class="pv-icon">📈</div><div class="pv-name">行情验证</div><div class="pv-desc">科创50 指数主口径（个股仅辅助）<br>预期幅度 vs 实际涨跌偏差对照</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">📝</div><div class="pv-name">Output</div><div class="pv-desc">SlotFiller 槽位填充（Agent 已有输出时跳过）</div></div>
+        <div class="pv-step"><div class="pv-icon">👤</div><div class="pv-name">人工裁决</div><div class="pv-desc">判对 / 判错 / 无法判定<br>涨跌 ≠ 判断对错</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🛡️</div><div class="pv-name">Evolve</div><div class="pv-desc">ScoreCard 全链路评分 + L1-L4 防幻觉校验</div></div>
+        <div class="pv-step"><div class="pv-icon">🎯</div><div class="pv-name">命中率</div><div class="pv-desc">correct / (correct + wrong)<br>无法判定不进分母</div></div>
       </div>
+      <div class="loop-back">↺ 历史同类研判（当时预测 vs 指数实际走势 + 人工裁决）回流进新新闻的「判断增强」环节——样本越积越准，零编造，空样本诚实标「暂无」</div>
+      <div class="pipe-caption">行情口径：用户每日 feed 优先 → mock 兜底，全程显式标注数据来源，不伪装实时行情；拿不到行情只给原因不填 0。</div>
     </div>
 
-    <div class="ov-section">
-      <h3 class="ov-title">知识支撑 · Hybrid Retrieval</h3>
-      <div class="retrieval-chain">
-        <div class="rc-node"><div class="rc-icon">🔤</div><div class="rc-name">BM25</div><div class="rc-detail">jieba 分词 · FTS5 增量索引<br>权重 0.5</div></div>
-        <div class="rc-plus">+</div>
-        <div class="rc-node"><div class="rc-icon">🧮</div><div class="rc-name">ChromaDB</div><div class="rc-detail">HNSW ANN 语义检索<br>1024-dim · 权重 0.5</div></div>
-        <div class="rc-arrow">→</div>
-        <div class="rc-node"><div class="rc-icon">🔀</div><div class="rc-name">RRF Fusion</div><div class="rc-detail">Reciprocal Rank Fusion<br>k=60 · MD5 去重</div></div>
-        <div class="rc-arrow">→</div>
-        <div class="rc-node"><div class="rc-icon">🎯</div><div class="rc-name">qwen3-rerank</div><div class="rc-detail">精排重排序<br>无 API 时降级 RRF</div></div>
-        <div class="rc-arrow">→</div>
-        <div class="rc-node"><div class="rc-icon">🏷️</div><div class="rc-name">Metadata Filter</div><div class="rc-detail">来源/日期/类型<br>QueryParser 自动提取</div></div>
-      </div>
-      <p style="font-size:10px;color:var(--text3);margin-top:8px">混合检索是 Agent 按需调用的工具能力之一，为研判提供知识库佐证（20% 权重，零命中弃权）——系统主体是多 Agent 协作，而非检索本身</p>
-    </div>
+    <details class="ov-support">
+      <summary>支撑能力 · 混合检索 / 防幻觉护栏 / 知识库状态<span class="ov-support-hint">辅助证据与质量防线，不是系统主体</span></summary>
+      <div class="ov-support-body">
+        <h4 class="ov-subtitle">Hybrid Retrieval — KB 佐证通道（研判权重 20%，零命中弃权）</h4>
+        <div class="retrieval-chain">
+          <div class="rc-node"><div class="rc-icon">🔤</div><div class="rc-name">BM25</div><div class="rc-detail">jieba 分词 · FTS5 增量索引<br>权重 0.5</div></div>
+          <div class="rc-plus">+</div>
+          <div class="rc-node"><div class="rc-icon">🧮</div><div class="rc-name">ChromaDB</div><div class="rc-detail">HNSW ANN 语义检索<br>1024-dim · 权重 0.5</div></div>
+          <div class="rc-arrow">→</div>
+          <div class="rc-node"><div class="rc-icon">🔀</div><div class="rc-name">RRF Fusion</div><div class="rc-detail">Reciprocal Rank Fusion<br>k=60 · MD5 去重</div></div>
+          <div class="rc-arrow">→</div>
+          <div class="rc-node"><div class="rc-icon">🎯</div><div class="rc-name">qwen3-rerank</div><div class="rc-detail">精排重排序<br>无 API 时降级 RRF</div></div>
+          <div class="rc-arrow">→</div>
+          <div class="rc-node"><div class="rc-icon">🏷️</div><div class="rc-name">Metadata Filter</div><div class="rc-detail">来源/日期/类型<br>QueryParser 自动提取</div></div>
+        </div>
+        <p class="ov-note">混合检索是 Agent 按需调用的工具能力之一，为研判提供知识库佐证——系统主体是 Agent 研判与实证闭环，而非检索本身。深度研究通路（/api/pipeline）仍用 5 阶段 Pipeline：Fetch → Index → Process → Output → Evolve。</p>
 
-    <div class="ov-section">
-      <h3 class="ov-title">4-Layer Rule-Based Hallucination Guard</h3>
-      <div class="guard-layers">
-        <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:100%;background:var(--accent)"></div></div><div class="gl-info"><span class="gl-name">L1 来源锚定</span><span class="gl-weight">42%</span><span class="gl-desc">jieba 分词 → 逐句 token 重叠率 ≥ 30% 视为有来源支撑</span></div></div>
-        <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:60%;background:var(--accent2)"></div></div><div class="gl-info"><span class="gl-name">L2 数值一致</span><span class="gl-weight">25%</span><span class="gl-desc">提取「数字+单位」对，交叉比对检索源，防止编造数据</span></div></div>
-        <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:40%;background:var(--ok)"></div></div><div class="gl-info"><span class="gl-name">L3 引用完整</span><span class="gl-weight">17%</span><span class="gl-desc">[N] 标记存在且 N 对应有效来源，防止伪引用（深度分析接受文字引用）</span></div></div>
-        <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:40%;background:var(--warn)"></div></div><div class="gl-info"><span class="gl-name">L4 结构规范</span><span class="gl-weight">17%</span><span class="gl-desc">检测摘要/要点/分析/风险等预期段落是否存在</span></div></div>
-      </div>
-      <p style="font-size:10px;color:var(--text3);margin-top:8px">L1-L4 确定性规则层（零 LLM、毫秒级）每层得分透明嵌入最终输出 · 深度语义评判由离线 RAGAS faithfulness 评估承担</p>
-    </div>
+        <h4 class="ov-subtitle">L1-L4 防幻觉护栏（零 LLM · 毫秒级 · 每层恒跑）</h4>
+        <div class="guard-layers">
+          <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:100%;background:var(--accent)"></div></div><div class="gl-info"><span class="gl-name">L1 来源锚定</span><span class="gl-weight">42%</span><span class="gl-desc">jieba 分词 → 逐句 token 重叠率 ≥ 30% 视为有来源支撑</span></div></div>
+          <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:60%;background:var(--accent2)"></div></div><div class="gl-info"><span class="gl-name">L2 数值一致</span><span class="gl-weight">25%</span><span class="gl-desc">提取「数字+单位」对，交叉比对检索源，防止编造数据</span></div></div>
+          <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:40%;background:var(--ok)"></div></div><div class="gl-info"><span class="gl-name">L3 引用完整</span><span class="gl-weight">17%</span><span class="gl-desc">[N] 标记存在且 N 对应有效来源，防止伪引用（深度分析接受文字引用）</span></div></div>
+          <div class="gl-row"><div class="gl-bar-wrap"><div class="gl-bar" style="width:40%;background:var(--warn)"></div></div><div class="gl-info"><span class="gl-name">L4 结构规范</span><span class="gl-weight">17%</span><span class="gl-desc">检测摘要/要点/分析/风险等预期段落是否存在</span></div></div>
+        </div>
+        <p class="ov-note">护栏默默工作：拦截幻觉 + 标出未核实内容；深度语义评判由离线 RAGAS faithfulness 评估承担。</p>
 
-    <div class="ov-section">
-      <h3 class="ov-title">Knowledge Base <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h3>
-      <div>
+        <h4 class="ov-subtitle">Knowledge Base <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h4>
         <div class="kb-live-grid">
           <div class="kbl-item"><span class="kbl-label">文档总数</span><strong>{{ live.docs }}</strong></div>
           <div class="kbl-item"><span class="kbl-label">索引状态</span><strong>{{ live.index }}</strong></div>
@@ -149,7 +166,7 @@ export const OverviewPanel = {
           <span v-else style="color:var(--text3)">暂无文档来源</span>
         </div>
       </div>
-    </div>
+    </details>
 
   </div>`,
 };
