@@ -28,7 +28,7 @@ _SENT_END = re.compile(r'(?<=[。！？；!?;\n])')
 
 # 各通路预算预设（chars）——同一算法，只差预算，杜绝 ad-hoc 截断
 BUDGET_PRESETS: Dict[str, int] = {
-    "deep_analysis": 3000,   # 深度分析（原 [:150]*3 = 450，腰斩重灾区）
+    "deep_analysis": 6000,   # 深度分析（2026-12 模型升级后 3000→6000，与 _PROMPT_TEXT_LIMIT 同口径）
     "quick_qa": 4000,        # KB 问答
     "synthesis": 6000,       # 新闻综合解读
 }

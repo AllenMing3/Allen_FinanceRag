@@ -274,7 +274,7 @@ export const AnalyzePanel = {
           <span>⏱ {{ secs(newsResult.assessment_stats.elapsed_ms) }}s</span>
           <span v-if="newsResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ newsResult.assessment_stats.attempts - 1 }} 次</span>
           <span v-if="newsResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
-          <span v-if="newsResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超3000字已截断</span>
+          <span v-if="newsResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
         </template>
         <span v-if="newsResult.saved_to_kb">💾 结论已存入知识库</span>
         <span v-if="(newsResult.kb_sources || []).length">📚 知识库参考 {{ newsResult.kb_sources.length }} 条</span>
@@ -401,7 +401,7 @@ export const AnalyzePanel = {
           <span>⏱ {{ secs(topicResult.assessment_stats.elapsed_ms) }}s</span>
           <span v-if="topicResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ topicResult.assessment_stats.attempts - 1 }} 次</span>
           <span v-if="topicResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
-          <span v-if="topicResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超3000字已截断</span>
+          <span v-if="topicResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
         </template>
         <span v-if="topicResult.saved_to_kb">💾 研判结论已存入知识库</span>
       </div>

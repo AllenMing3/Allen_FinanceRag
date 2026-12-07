@@ -8,7 +8,7 @@
      watch_next 固定套话，假数据冒充真分析
 
 契约：
-  - _truncate_for_prompt: >3000 字截断并追加标记；≤3000 恒等
+  - _truncate_for_prompt: >_PROMPT_TEXT_LIMIT（6000）字截断并追加标记；≤限额恒等
   - _validate_assessment: 硬错（verdict/confidence 非法枚举）→ 重试一次
     （use_cache=False 防缓存命中同一错误响应），仍失败走 free-text 降级；
     软错（evidence 不在原文/severity 越界/条数超界）→ stats.validation_warnings
@@ -114,24 +114,25 @@ class TestTruncationMarker:
     def test_short_text_identity(self):
         assert svc._truncate_for_prompt("短文本") == "短文本"
 
-    def test_boundary_3000_identity(self):
-        text = "字" * 3000
+    def test_boundary_limit_identity(self):
+        text = "字" * svc._PROMPT_TEXT_LIMIT
         assert svc._truncate_for_prompt(text) == text
 
     def test_long_text_has_marker(self):
-        out = svc._truncate_for_prompt("字" * 4000)
-        assert out.startswith("字" * 3000)
-        assert "截断" in out[3000:]
+        limit = svc._PROMPT_TEXT_LIMIT
+        out = svc._truncate_for_prompt("字" * (limit + 1000))
+        assert out.startswith("字" * limit)
+        assert "截断" in out[limit:]
 
     def test_news_prompt_carries_marker(self, stub_caller):
         stub_caller.json_results = [_valid_data()]
-        svc.analyze_news_text("长" * 4000 + _NEWS_TEXT, llm=object(),
+        svc.analyze_news_text("长" * (svc._PROMPT_TEXT_LIMIT + 1000) + _NEWS_TEXT, llm=object(),
                               retriever=None, kb_built=False)
         assert "截断" in stub_caller.prompts[0]
 
     def test_news_stats_input_truncated(self, stub_caller):
         stub_caller.json_results = [_valid_data()]
-        r = svc.analyze_news_text("长" * 4000, llm=object(),
+        r = svc.analyze_news_text("长" * (svc._PROMPT_TEXT_LIMIT + 1000), llm=object(),
                                   retriever=None, kb_built=False)
         assert r["assessment_stats"]["input_truncated"] is True
 

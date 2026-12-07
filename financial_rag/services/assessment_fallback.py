@@ -26,8 +26,11 @@ _NEGATIVE_KW = ["下降", "亏损", "裁员", "下滑", "风险", "制裁", "暴
 _POSITIVE_RE = re.compile("|".join(re.escape(k) for k in _POSITIVE_KW))
 _NEGATIVE_RE = re.compile("|".join(re.escape(k) for k in _NEGATIVE_KW))
 
-_PROMPT_TEXT_LIMIT = 3000
-_TRUNCATION_MARKER = "\n\n[注：原文超过3000字已截断，以上为前3000字；结论仅基于可见部分，信息不足时请降低置信度]"
+_PROMPT_TEXT_LIMIT = 6000  # 2026-12 模型升级（qwen3.8-flash）后放宽：3000→6000
+_TRUNCATION_MARKER = (
+    f"\n\n[注：原文超过{_PROMPT_TEXT_LIMIT}字已截断，以上为前{_PROMPT_TEXT_LIMIT}字；"
+    "结论仅基于可见部分，信息不足时请降低置信度]"
+)
 
 # 强度分层标签：与降级 prompt 【判断】七选一对齐（中性无强度）
 _GRADE_LABEL_RE = re.compile(r"(重大|温和|轻微)(?:利好|利空)")

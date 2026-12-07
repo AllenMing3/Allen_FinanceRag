@@ -49,7 +49,7 @@ class TestGroundingNotGutted:
         # 旧行为（analysis.py 原 L388）：kb_sources[:3] 各 text[:150]
         old_kept = sum(min(len(it["text"]), 150) for it in items[:3])
         old_items = min(3, len(items))
-        # 新行为：ContextBuilder 统一组装（deep_analysis 预算 3000）
+        # 新行为：ContextBuilder 统一组装（deep_analysis 预算 6000）
         ctx = ContextBuilder.for_path("deep_analysis").build(items)
 
         # ① 纳入条数：旧只取 3 条，新在预算内全取
