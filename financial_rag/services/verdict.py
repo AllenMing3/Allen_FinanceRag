@@ -27,9 +27,11 @@ logger = logging.getLogger(__name__)
 
 _lock = threading.RLock()
 
-# 裁决枚举：inconclusive 单列，不进命中率分母（不美化数字）
-REVIEW_ENUM = {"correct", "wrong", "inconclusive"}
+# 裁决枚举：inconclusive/unfermented/superseded 单列，不进命中率分母（不美化数字）
+# unfermented=未发酵/被降温（方向可能对但影响未兑现）；superseded=被后续事件覆盖
+REVIEW_ENUM = {"correct", "wrong", "inconclusive", "unfermented", "superseded"}
 STATUS_ENUM = {"pending", "due", "reviewed"}
+_CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
 
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
 
@@ -186,6 +188,12 @@ def _decorate(entry: dict, today: str = None) -> dict:
     out = dict(entry)
     out["status"] = derive_status(entry, today)
     out["days_left"] = days_left(entry, today)
+    ferment_due = entry.get("ferment_due_at") or ""
+    if ferment_due:
+        t = today or date.today().strftime("%Y-%m-%d")
+        out["ferment_days_left"] = (_parse_dt(ferment_due).date() - _parse_dt(t).date()).days
+    else:
+        out["ferment_days_left"] = None
     return out
 
 
@@ -233,10 +241,11 @@ def list_entries(status: str = "all", limit: int = 50,
 def summarize(entries: list) -> dict:
     """汇总 + 命中率。命中率 = correct/(correct+wrong)，inconclusive 不进分母。
 
+    unfermented（未发酵/被降温）与 superseded（被覆盖）同样不进分母，单列计数。
     无明确裁决时 hit_rate=None（前端显示"—"，不显示 0%）。
     """
     counts = {"pending": 0, "due": 0, "reviewed": 0}
-    reviews = {"correct": 0, "wrong": 0, "inconclusive": 0}
+    reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
     for e in entries:
         st = e.get("status") or derive_status(e)
         if st in counts:
@@ -368,9 +377,100 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
     return cases[:limit] if limit else cases
 
 
+def find_active_related(event_type: str, target_name: str = "", news_text: str = "",
+                        limit: int = 3, path: str = VERDICT_LEDGER_PATH) -> list:
+    """找观察期内的在途相关研判，供新事件分析时注入前情（事件链）。
+
+    匹配口径：未裁决且创建 60 天内；同 event_type（other 太泛跳过）或同标的
+    或 shingle 包含度≥0.2（主题相关）；排除同一份资料（去重层已处理）。
+    宁多勿漏：相关性最终由 LLM 判 independent 兜底。按创建时间倒序取前 limit。
+    """
+    fingerprint = _news_fingerprint(news_text)
+    shingles = _news_shingles(news_text)
+    excerpt = (news_text or "")[:300]
+    target = (target_name or "").strip()
+    et = (event_type or "").strip()
+    cutoff = (date.today() - timedelta(days=60)).strftime("%Y-%m-%d")
+
+    with _lock:
+        entries = list(load_ledger(path)["entries"].values())
+
+    today = date.today().strftime("%Y-%m-%d")
+    matched = []
+    for e in entries:
+        if e.get("review"):
+            continue
+        created = (e.get("created_at") or "")[:10]
+        if not created or created < cutoff:
+            continue
+        if _same_material(e, fingerprint, shingles, excerpt):
+            continue
+        mat = e.get("materiality") or {}
+        same_type = bool(et) and et != "other" and (mat.get("event_type") or "") == et
+        same_target = bool(target) and (e.get("target_name") or "") == target
+        topical = shingle_containment(shingles, e.get("news_shingles") or []) >= 0.2
+        if not (same_type or same_target or topical):
+            continue
+        imp = e.get("star50_impact") or {}
+        matched.append({
+            "id": e.get("id", ""),
+            "created_at": created,
+            "topic": e.get("topic", ""),
+            "news_excerpt": (e.get("news_excerpt", "") or "")[:60],
+            "verdict": e.get("verdict", ""),
+            "verdict_grade": e.get("verdict_grade", ""),
+            "target_name": e.get("target_name", ""),
+            "predicted_pct": imp.get("magnitude_pct"),
+            "due_at": e.get("due_at", ""),
+            "days_left": days_left(e, today),
+            "ferment_due_at": e.get("ferment_due_at", ""),
+            "next_node": e.get("next_node"),
+        })
+    matched.sort(key=lambda c: c["created_at"], reverse=True)
+    return matched[:limit] if limit else matched
+
+
 # ---------------------------------------------------------------------------
 # 建档 / 裁决 / 改窗口 / 行情快照
 # ---------------------------------------------------------------------------
+
+def _apply_chain(data: dict, entry: dict, chain_relation: dict, created_at: str) -> None:
+    """事件链落盘（须在 _lock 内调用）：新条目记前情，被关联条目追加反向链接。
+
+    软错：relation 非法/目标不存在/自关联 → 丢弃 chain 不阻断建档。
+    override 不自动关闭旧条目：机器给证据，人裁决 superseded。
+    """
+    entry["chain"] = None
+    if not isinstance(chain_relation, dict) or not chain_relation:
+        return
+    rel = chain_relation.get("relation", "")
+    rid = chain_relation.get("related_verdict_id", "")
+    if rel not in _CHAIN_RELATION_ENUM or not rid or rid == entry.get("id"):
+        logger.warning(f"[Verdict] 事件链关联无效（relation={rel!r}, id={rid!r}），已丢弃")
+        return
+    target = data["entries"].get(rid)
+    if not target:
+        logger.warning(f"[Verdict] 事件链目标不存在: {rid}，已丢弃关联")
+        return
+    # 重析换链：先从旧目标摘掉本条目的反向链接，避免残留
+    old = entry.get("chain") or {}
+    old_rid = old.get("related_verdict_id")
+    if old_rid and old_rid != rid:
+        old_target = data["entries"].get(old_rid)
+        if old_target:
+            old_target["chain_links"] = [l for l in (old_target.get("chain_links") or [])
+                                         if l.get("id") != entry.get("id")]
+    entry["chain"] = {
+        "related_verdict_id": rid,
+        "relation": rel,
+        "reason": chain_relation.get("reason", ""),
+        "combined_view": chain_relation.get("combined_view", ""),
+    }
+    links = target.get("chain_links") or []
+    if not any(l.get("id") == entry.get("id") for l in links):
+        links = links + [{"id": entry.get("id"), "relation": rel, "created_at": created_at}]
+    target["chain_links"] = links
+
 
 def record(session_id: str, topic: str, news_text: str, structured: dict,
            assessment: str = "", confidence: str = "", analysis_path: str = "",
@@ -379,14 +479,22 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
 
     科创50 温度与重大性一并落盘，供复盘时对照「当时预期幅度 vs 实际」。
+    双阶段观察：短期反应窗（verification）+ 发酵窗（fermentation，缺失补默认 30 自然日）。
+    事件链：chain_relation 指向在途前情，非法关联丢弃不阻断建档。
     """
-    from financial_rag.services.analysis_contract import _default_verification
+    from financial_rag.services.analysis_contract import _default_verification, _default_fermentation
 
     structured = structured or {}
     verification = structured.get("verification")
     if not isinstance(verification, dict) or not verification:
         verification = _default_verification()
     verification = dict(verification)
+
+    # 发酵窗：只有重大新闻才建档，缺失时补诚实默认（不编造兑现判据）
+    fermentation = structured.get("fermentation")
+    if not isinstance(fermentation, dict) or not fermentation:
+        fermentation = _default_fermentation()
+    fermentation = dict(fermentation)
 
     # 标的：LLM 给的 target 优先，否则取抽取到的首个公司名
     target_name = (verification.get("target") or "").strip()
@@ -398,7 +506,9 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     ts_code, market = resolve_target(target_name)
 
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    due_at, is_estimate = compute_due(created_at, verification, calendar=_trading_calendar_safe())
+    calendar = _trading_calendar_safe()
+    due_at, is_estimate = compute_due(created_at, verification, calendar=calendar)
+    ferment_due_at, ferment_is_estimate = compute_due(created_at, fermentation, calendar=calendar)
     verdict_id = f"vd_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
     fingerprint = _news_fingerprint(news_text)
     shingles = _news_shingles(news_text)
@@ -413,6 +523,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "news_fingerprint": fingerprint,
         "news_shingles": shingles,
         "verdict": structured.get("verdict") or assessment or "",
+        "verdict_grade": structured.get("verdict_grade", ""),
         "confidence": confidence or structured.get("confidence", ""),
         "verdict_reasoning": structured.get("verdict_reasoning", ""),
         "reasoning_plan": structured.get("reasoning_plan", ""),
@@ -425,12 +536,20 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "due_at": due_at,
         "due_is_estimate": is_estimate,
         "price_ref": None,
+        # 双阶段观察：发酵窗（中期兑现）独立到期日与行情快照位
+        "fermentation": fermentation,
+        "ferment_due_at": ferment_due_at,
+        "ferment_due_is_estimate": ferment_is_estimate,
+        "ferment_price_ref": None,
         "review": None,
         "window_edited": False,
         # 自研评判：指数温度（非实测，影响面分档）+ 重大性得分 + 下一个节点
         "star50_impact": structured.get("star50_impact"),
         "materiality": materiality or None,
         "next_node": structured.get("next_node"),
+        # 事件链：前情关联（chain）与后续事件反向链接（chain_links）
+        "chain": None,
+        "chain_links": [],
     }
 
     with _lock:
@@ -447,6 +566,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
             dup.update({
                 "session_id": session_id or dup.get("session_id", ""),
                 "verdict": entry["verdict"],
+                "verdict_grade": entry["verdict_grade"],
                 "confidence": entry["confidence"],
                 "verdict_reasoning": entry["verdict_reasoning"],
                 "reasoning_plan": entry["reasoning_plan"],
@@ -467,6 +587,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                     "ts_code": ts_code, "market": market,
                     "due_at": due_at, "due_is_estimate": is_estimate,
                 })
+            # 事件链跟随新结论刷新（发酵窗锚定首次建档日，不随重析漂移）
+            _apply_chain(data, dup, structured.get("chain_relation"), created_at)
             _save_ledger(data, path)
             logger.info(f"[Verdict] 同一资料复用建档: {dup['id']} "
                         f"(重析 {dup['reanalyze_count']} 次) → {dup['verdict']}")
@@ -474,6 +596,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
             out["deduplicated"] = True
             return out
         data["entries"][verdict_id] = entry
+        _apply_chain(data, entry, structured.get("chain_relation"), created_at)
         _save_ledger(data, path)
     logger.info(f"[Verdict] 建档: {verdict_id} {topic!r} → {entry['verdict']} "
                 f"(到期 {due_at}, 标的 {target_name or '无'}/{market})")
@@ -484,7 +607,7 @@ def save_review(verdict_id: str, human_verdict: str, note: str = "",
                 path: str = VERDICT_LEDGER_PATH) -> dict:
     """人工裁决落盘。非法枚举抛 ValueError；条目不存在返回 {}。"""
     if human_verdict not in REVIEW_ENUM:
-        raise ValueError(f"非法裁决: {human_verdict!r}（须为 correct/wrong/inconclusive）")
+        raise ValueError(f"非法裁决: {human_verdict!r}（须为 correct/wrong/inconclusive/unfermented/superseded）")
     with _lock:
         data = load_ledger(path)
         entry = data["entries"].get(verdict_id)
@@ -535,14 +658,18 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
     return _decorate(entry)
 
 
-def save_price_ref(verdict_id: str, ref: dict,
+def save_price_ref(verdict_id: str, ref: dict, phase: str = "reaction",
                    path: str = VERDICT_LEDGER_PATH) -> dict:
-    """行情参考快照落盘（留证，允许先看行情再裁决）。"""
+    """行情参考快照落盘（留证，允许先看行情再裁决）。
+
+    phase=reaction 落 price_ref（短期反应窗）；phase=fermentation 落 ferment_price_ref（发酵窗）。
+    """
+    field = "ferment_price_ref" if phase == "fermentation" else "price_ref"
     with _lock:
         data = load_ledger(path)
         entry = data["entries"].get(verdict_id)
         if not entry:
             return {}
-        entry["price_ref"] = ref
+        entry[field] = ref
         _save_ledger(data, path)
     return _decorate(entry)

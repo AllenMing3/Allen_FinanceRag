@@ -196,6 +196,8 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "next_node": data.get("next_node"),
         # 判断增强：历史同类佐证（台账实证）；reasoning_plan 随 structured 透传
         "historical_cases": data.get("historical_cases", []),
+        # 事件链：在途前情列表；chain_relation 随 structured 透传
+        "active_events": data.get("active_events", []),
         # Topic-specific fields
         "topic": data.get("topic"),
         "news_count": data.get("news_count"),
@@ -325,6 +327,8 @@ def api_analyze_news(req: AnalyzeNewsRequest):
                 result["verdict_id"] = rec["verdict_id"]
                 result["verification"] = rec["verification"]
                 result["verdict_due_at"] = rec["due_at"]
+                result["fermentation"] = rec.get("fermentation")
+                result["ferment_due_at"] = rec.get("ferment_due_at", "")
                 if rec.get("deduplicated"):
                     result["verdict_reused"] = True   # 同一份资料复用既有建档，前端提示不新增
             elif rec:

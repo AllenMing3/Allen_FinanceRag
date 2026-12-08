@@ -24,6 +24,7 @@ from financial_rag.services.assessment_fallback import _heuristic_assessment
 from financial_rag.services.analysis_contract import _fallback_next_node
 from financial_rag.services.analysis_context import (
     _search_kb, _build_star50_context, _build_historical_cases, _build_market_context,
+    _build_active_events,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,7 +97,10 @@ def analyze_news_text(
         _target_hint = (_first.get("name", "") if isinstance(_first, dict) else str(_first)).strip()
     hist_cases = verdict_ledger.find_similar_verdicts(pre_event, target_name=_target_hint, news_text=text)
     historical_cases = _build_historical_cases(hist_cases)
-    logger.info(f"[analyze_news] 判断增强: 事件框架={pre_event}, 历史同类佐证={len(hist_cases)}条")
+    # 事件链前情：观察期内的在途相关研判注入，LLM 判增强/削弱/覆盖/独立（chain_relation）
+    active_cases = verdict_ledger.find_active_related(pre_event, target_name=_target_hint, news_text=text)
+    active_events = _build_active_events(active_cases)
+    logger.info(f"[analyze_news] 判断增强: 事件框架={pre_event}, 历史同类佐证={len(hist_cases)}条, 在途前情={len(active_cases)}条")
 
     # 1d. 市场环境：两市成交额流动性背景（输入支撑输出，LLM 判幅度/写 basis 时参考）
     from financial_rag.services import market
@@ -125,7 +129,7 @@ def analyze_news_text(
     import time as _time
     _t_assess = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, kb_ctx.grounding_text, star50_context, event_framework, historical_cases, market_context=market_context)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, kb_ctx.grounding_text, star50_context, event_framework, historical_cases, market_context=market_context, active_events=active_events)
     else:
         assessment, structured = _heuristic_assessment(text, doc_type, metrics_clean, entities_clean)
         confidence = ""
@@ -195,6 +199,8 @@ def analyze_news_text(
         # 判断增强：LLM 思考计划（可见+优化抓手，随 structured 透传）+ 历史同类佐证（台账实证）
         "reasoning_plan": structured.get("reasoning_plan", ""),
         "historical_cases": hist_cases,
+        # 事件链：在途前情列表（chain_relation 随 structured 自动透传）
+        "active_events": active_cases,
         # 市场环境：两市成交额快照（输入支撑输出，前端可展示流动性背景）
         "market_turnover": turnover_state,
     }

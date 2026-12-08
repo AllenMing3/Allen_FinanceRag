@@ -7,9 +7,12 @@ Financial RAG — Analysis Output Contract
 Functions:
     _validate_assessment   — 研判输出校验入口（hard_errors, warnings）
     _normalize_verification — 验证窗口规范化
+    _normalize_fermentation — 发酵窗规范化（双阶段观察的中期兑现窗）
+    _normalize_chain_relation — 事件链关系规范化（id 真实性由台账建档时校验）
     _normalize_next_node   — 下一个重要节点规范化（含空转节点识别）
     _check_star50_impact   — 科创50 幅度区间校验
     _default_verification  — 诚实默认验证窗口
+    _default_fermentation  — 诚实默认发酵窗
     _fallback_next_node    — 节点兜底（不编造事件与日期）
 """
 import re
@@ -22,6 +25,8 @@ _GRADE_ENUM = {"major", "moderate", "minor"}
 _CONFIDENCE_ENUM = {"high", "medium", "low"}
 _HORIZON_TYPE_ENUM = {"trading", "calendar"}
 _VERIFICATION_DEFAULT_DAYS = 5
+_FERMENT_DEFAULT_DAYS = 30
+_CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
 
 # 绝对日期（年月日 / ISO）：next_node 契约只允许相对窗口，系统不查日历
 _ABS_DATE_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{2}-\d{2}")
@@ -101,6 +106,80 @@ def _normalize_verification(data: dict, source_text: str, warns: list) -> None:
         warns.append(f"verification.target 未在原文找到: {target[:30]!r}")
     v["target"] = target[:50]
     v["source"] = "llm"
+
+
+def _default_fermentation() -> dict:
+    """重大新闻未给发酵窗时的诚实默认：只给窗口长度，不编造兑现判据。
+
+    发酵窗固定自然日（看中期兑现不受交易日历约束）；source=default 供前端提示。
+    """
+    return {
+        "horizon_days": _FERMENT_DEFAULT_DAYS,
+        "horizon_type": "calendar",
+        "criteria": "",
+        "source": "default",
+    }
+
+
+def _normalize_fermentation(data: dict, warns: list) -> None:
+    """校验并规范化 fermentation（全软错：clamp/回落 + 警告，不触发重试）。
+
+    缺失/None 保持 None（是否补默认由建档层按重大性决定）；非法结构置 None。
+    """
+    f = data.get("fermentation")
+    if f is None:
+        return
+    if not isinstance(f, dict) or not f:
+        warns.append("fermentation 非对象，已忽略")
+        data["fermentation"] = None
+        return
+
+    days = f.get("horizon_days")
+    if not isinstance(days, int) or isinstance(days, bool):
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            days = _FERMENT_DEFAULT_DAYS
+        warns.append(f"fermentation.horizon_days 非整数: {f.get('horizon_days')!r}，已回落默认值")
+    if not 15 <= days <= 60:
+        warns.append(f"fermentation.horizon_days 越界: {days}（契约 15-60），已 clamp")
+        days = max(15, min(60, days))
+    f["horizon_days"] = days
+    f["horizon_type"] = "calendar"   # 发酵窗固定自然日，不设可选型
+
+    criteria = (f.get("criteria") or "").strip()
+    if not criteria:
+        warns.append("fermentation.criteria 为空，发酵期兑现判据待人工补充")
+    f["criteria"] = criteria[:200]
+    f["source"] = "llm"
+
+
+def _normalize_chain_relation(data: dict, warns: list) -> None:
+    """校验并规范化 chain_relation（全软错：非法丢弃 + 警告，不阻断主链路）。
+
+    只校格式与枚举；related_verdict_id 是否真实存在由台账建档时校验（台账是 id 真相源）。
+    """
+    c = data.get("chain_relation")
+    if c is None:
+        return
+    if not isinstance(c, dict) or not c:
+        warns.append("chain_relation 非对象，已忽略")
+        data["chain_relation"] = None
+        return
+    rel = (c.get("relation") or "").strip()
+    rid = (c.get("related_verdict_id") or "").strip()
+    if rel not in _CHAIN_RELATION_ENUM:
+        warns.append(f"chain_relation.relation 非法: {rel!r}，已丢弃事件链关联")
+        data["chain_relation"] = None
+        return
+    if not rid:
+        warns.append("chain_relation.related_verdict_id 为空，已丢弃事件链关联")
+        data["chain_relation"] = None
+        return
+    c["relation"] = rel
+    c["related_verdict_id"] = rid
+    c["reason"] = (c.get("reason") or "").strip()[:200]
+    c["combined_view"] = (c.get("combined_view") or "").strip()[:300]
 
 
 def _fallback_next_node(verification: dict, watch_next: list = None) -> dict:
@@ -246,6 +325,8 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
                 warns.append(f"key_signals[{i}] severity 越界: {sev!r}（契约 1-5 整数）")
         _check_evidence(sigs, "key_signals")
         _normalize_verification(data, source_text, warns)
+        _normalize_fermentation(data, warns)
+        _normalize_chain_relation(data, warns)
         _normalize_next_node(data, warns)
         _check_star50_impact(data, warns)
     else:

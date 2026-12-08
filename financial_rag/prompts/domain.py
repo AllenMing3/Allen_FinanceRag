@@ -766,6 +766,7 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
 5. 使用知识库背景信息时用文字注明（如"知识库背景显示…"），不要标 [N] 编号
 6. verdict_reasoning 必须引用 key_signals 中的具体事实，禁止只写"综合判断为利空"这类无依据结论
 7. evidence 必须是新闻原文的逐字摘录（不改写不概括）；找不到原文依据时填空字符串，禁止编造
+8. chain_relation.related_verdict_id 只能取自「在途相关重大事件研判」注入列表中的 id，禁止编造 id；列表为空时 chain_relation 输出 null
 </anti_hallucination>
 
 <verdict_grading>
@@ -810,6 +811,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 4. 幅度合理：区间与 verdict 同号、与 grade 拉开差距，并结合「市场环境」成交额放量/缩量说明流动性放大或抑制
 5. 传导具体：事件→板块/产业链→科创50 链条具体可懂，basis 不写“影响较大”空话
 6. 节点可核对：next_node 是具体事件+相对窗口+可核对判据，没有编造绝对日期
+7. 双窗不重复：fermentation 判据看中期兑现，与 verification 的短期价格反应判据不写同一句话；chain_relation 的 id 来自在途注入列表
 </self_check>
 
 <output_schema>
@@ -836,9 +838,19 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   "verification": {
     "horizon_days": 1到60的整数,
     "horizon_type": "trading 或 calendar",
-    "criteria": "1-2句：到期看什么才算兑现（具体指标/事件/价格反应）",
+    "criteria": "1-2句：短期反应窗内看什么才算市场已定价（具体价格反应/情绪指标）",
     "target": "主要验证标的公司名；无明确标的填空字符串"
   },
+  "fermentation": {
+    "horizon_days": 15到60的整数,
+    "criteria": "1-2句：发酵期看什么才算影响真正兑现（政策细则落地/业绩兑现/持续性价格反应，区别于短期情绪）"
+  } 或 null（未达重大门槛时）,
+  "chain_relation": {
+    "related_verdict_id": "在途列表中最相关一条的 id（必须来自注入列表，禁止编造）",
+    "relation": "reinforce 或 weaken 或 override 或 independent",
+    "reason": "1句：本事件如何改变前事件的影响",
+    "combined_view": "1-2句：串联后对科创50的合成影响判断（方向与量级看法）"
+  } 或 null（无在途相关事件或确实独立时）,
   "next_node": {
     "in_days": 1到60的整数,
     "horizon_type": "trading 或 calendar",
@@ -855,8 +867,12 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
 - verdict_grade 按 <verdict_grading> 四维判强度（影响面×数据硬度×预期差×确认状态），必须与 key_signals 的 severity 分布一致
 - risks 和 watch_next 各 1-2 条
-- verification 是本次研判的验证窗口：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)
-- 窗口选择：订单/财报/发布会等短期落地事件用 trading 3-10；政策/技术路线/行业格局等长期发酵用 calendar 30-60
+- verification 是本次研判的短期反应窗（市场即时定价）：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)
+- 窗口选择：verification 一律给短期反应窗 trading 3-10；长期发酵交给 fermentation（15-60 自然日，看影响是否真正兑现而非短期情绪）
+- 两窗 criteria 必须区分：verification 写短期价格反应判据，fermentation 写中期兑现判据（政策细则/业绩/持续性反应），禁止两窗写同一句话
+- fermentation 只在达到重大门槛时给；未达门槛输出 null。重大事件的影响可能滞后发酵或被人为降温，发酵窗就是用来区分"没发酵"与"判错"的
+- chain_relation 回答本事件与在途重大事件的关系：reinforce(增强前事件影响)/weaken(削弱)/override(覆盖，前事件影响被本事件取代)/independent(虽相关但影响独立)；
+  在途列表为空时输出 null；combined_view 给串联后的合成看法，不要求精确数字，禁止编造前事件不存在的信息
 - criteria 必须具体可核对（如"看Q3财报营收是否兑现30%增长""看5个交易日内股价是否上行"），禁止写"观察市场反应""持续关注"这类空话
 - target 必须是新闻原文中出现的公司名；行业/政策类无明确标的时填空字符串
 - next_node 是本次判断完成后「下一个重要节点」，只给一个：选最近且最能改变本次判断的那个
@@ -895,6 +911,9 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 
 历史同类研判佐证（台账实证，仅供参考校准幅度；样本可能为空，禁止编造历史事件或照搬数字）：
 {historical_cases}
+
+在途相关重大事件研判（观察期内的前情，判断本事件是增强/削弱/覆盖还是独立于它们；列表可能为空，禁止编造前情）：
+{active_events}
 
 市场环境（两市成交额，流动性背景，作为支撑你判断的重要资料）：
 {market_context}

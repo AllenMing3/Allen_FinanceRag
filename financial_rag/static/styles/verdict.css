@@ -68,3 +68,10 @@
 .vd-toggle { font-size: 10px; color: var(--text3); cursor: pointer; background: none; border: none; padding: 0; }
 .vd-toggle:hover { color: var(--accent); }
 .vd-busy { font-size: 11px; color: var(--text3); }
+
+/* 事件链：前情关联与后续事件（增强/削弱/覆盖/独立） */
+.vd-chain { font-size: 11px; color: var(--text2); line-height: 1.8; background: var(--surface2); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); padding: 6px 12px; margin-bottom: 8px; }
+.vd-chain-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vd-chain-tag { font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 8px; border: 1px solid; white-space: nowrap; }
+.vd-chain-combined { width: 100%; font-size: 11px; color: var(--text1); }
+.vd-price-ferment { border-style: solid; border-color: var(--border); }

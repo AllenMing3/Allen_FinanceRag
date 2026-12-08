@@ -339,3 +339,124 @@ class TestContracts:
         store = next(s for s in data_layer.STORE_REGISTRY if s["id"] == "verdict_ledger")
         assert store["layer"] == "source" and store["regenerable"] is False
         assert store["owner"] == "services/verdict.py"
+
+
+# ===================== 双阶段观察（短期反应窗 + 发酵窗） =====================
+
+@pytest.mark.unit
+class TestDualPhaseObservation:
+    def test_new_review_enums_accepted(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        e = _record(p)
+        for hv in ("unfermented", "superseded"):
+            reviewed = ledger.save_review(e["id"], hv, path=p)
+            assert reviewed["review"]["human_verdict"] == hv
+
+    def test_unfermented_superseded_outside_hit_rate(self, tmp_path):
+        """未发酵/被覆盖与无法判定一样不进命中率分母（不美化数字）。"""
+        p = str(tmp_path / "led.json")
+        a = _record(p, news_text="资料A：寒武纪获大额订单")
+        b = _record(p, news_text="资料B：海光信息发布新一代芯片")
+        c = _record(p, news_text="资料C：中芯国际产能扩张")
+        ledger.save_review(a["id"], "correct", path=p)
+        ledger.save_review(b["id"], "unfermented", path=p)
+        ledger.save_review(c["id"], "superseded", path=p)
+        s = ledger.summarize(ledger.list_entries(path=p))
+        assert s["hit_rate"] == 1.0
+        assert s["unfermented"] == 1 and s["superseded"] == 1
+
+    def test_ferment_due_default_calendar_30(self, tmp_path):
+        """发酵窗缺失补诚实默认 30 自然日，到期精确（calendar 不需交易日历）。"""
+        from datetime import datetime, timedelta
+        p = str(tmp_path / "led.json")
+        e = _record(p)
+        assert e["fermentation"]["source"] == "default"
+        assert e["fermentation"]["horizon_days"] == 30
+        assert e["fermentation"]["horizon_type"] == "calendar"
+        base = datetime.strptime(e["created_at"], "%Y-%m-%d %H:%M:%S")
+        assert e["ferment_due_at"] == (base + timedelta(days=30)).strftime("%Y-%m-%d")
+        assert e["ferment_due_is_estimate"] is False
+        assert e["ferment_price_ref"] is None
+        assert isinstance(e["ferment_days_left"], int)
+
+    def test_normalize_fermentation_clamps_and_forces_calendar(self):
+        from financial_rag.services.analysis_contract import _normalize_fermentation
+        data = {"fermentation": {"horizon_days": 90, "criteria": ""}}
+        warns = []
+        _normalize_fermentation(data, warns)
+        f = data["fermentation"]
+        assert f["horizon_days"] == 60 and f["horizon_type"] == "calendar" and f["source"] == "llm"
+        assert len(warns) >= 2
+        data2 = {"fermentation": "非法结构"}
+        _normalize_fermentation(data2, [])
+        assert data2["fermentation"] is None
+
+
+@pytest.mark.integration
+class TestFermentPriceRef:
+    def test_ferment_phase_calendar_deadline(self, monkeypatch):
+        """发酵窗按自然日截止：数据未越过截止日→窗口未走完；幅度预期针对短期窗不做对照。"""
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-11-20", "2026-11-23", "2026-11-24"]),
+            "close": [100.0, 105.0, 110.0],
+        })
+        monkeypatch.setattr("financial_rag.services.market.get_index_kline",
+                            lambda index_code="000688.SH", days=120, path=None: (df, "mock"))
+        entry = {"created_at": "2026-11-20", "verdict": "bullish",
+                 "verification": {"horizon_days": 5, "horizon_type": "trading"},
+                 "fermentation": {"horizon_days": 15, "horizon_type": "calendar"}}
+        ref = verdict_tools._fetch_index_ref(entry, phase="fermentation")
+        assert ref["available"] is True and ref["phase"] == "fermentation"
+        assert ref["window_complete"] is False      # 数据只到 11-24，未到 15 自然日截止
+        assert ref["change_pct"] == 10.0            # (110-100)/100*100
+        assert ref["magnitude_check"] is None       # 发酵窗不做短期幅度偏差对照
+
+
+# ===================== 事件链（在途前情注入 + 台账关联） =====================
+
+@pytest.mark.integration
+class TestEventChain:
+    def _chain(self, rid, relation="reinforce"):
+        return {"related_verdict_id": rid, "relation": relation,
+                "reason": "细则强化前事件", "combined_view": "利好放大"}
+
+    def test_chain_record_and_backlink(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        a = _record(p, topic="前情", news_text="前情事件：国家级补贴政策落地，量化规模超预期")
+        b = _record(p, topic="后续", news_text="后续事件：政策细则发布，补贴范围扩大",
+                    structured=_structured(chain_relation=self._chain(a["id"])))
+        assert b["chain"]["related_verdict_id"] == a["id"]
+        assert b["chain"]["relation"] == "reinforce"
+        got_a = ledger.get_entry(a["id"], path=p)
+        assert got_a["chain_links"][0]["id"] == b["id"]
+        assert got_a["chain_links"][0]["relation"] == "reinforce"
+
+    def test_invalid_related_id_dropped_not_blocking(self, tmp_path):
+        """编造/不存在的前情 id：丢弃关联但建档不受影响（软错）。"""
+        p = str(tmp_path / "led.json")
+        b = _record(p, structured=_structured(chain_relation=self._chain("vd_不存在的id")))
+        assert b["id"] and b["chain"] is None
+        bad = _record(p, news_text="另一份资料：行业价格战爆发",
+                      structured=_structured(chain_relation={"related_verdict_id": b["id"], "relation": "非法枚举"}))
+        assert bad["chain"] is None
+
+    def test_override_does_not_auto_close_old_entry(self, tmp_path):
+        """覆盖不自动关闭旧条目：机器给证据，人裁决 superseded。"""
+        p = str(tmp_path / "led.json")
+        a = _record(p, news_text="前情事件：某龙头获大额订单")
+        _record(p, news_text="后续事件：订单取消公告",
+                structured=_structured(chain_relation=self._chain(a["id"], "override")))
+        got_a = ledger.get_entry(a["id"], path=p)
+        assert got_a["review"] is None and got_a["status"] != "reviewed"
+
+    def test_find_active_related_matching_and_exclusions(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        mat = {"event_type": "policy_regulation", "score": 70, "is_material": True}
+        a = _record(p, news_text="政策A：国家级算力补贴政策正式落地", materiality=mat)
+        # 同事件类型命中；同一份资料排除
+        hits = ledger.find_active_related("policy_regulation", news_text="政策B：补贴细则出台", path=p)
+        assert [c["id"] for c in hits] == [a["id"]]
+        assert ledger.find_active_related("policy_regulation", news_text="政策A：国家级算力补贴政策正式落地", path=p) == []
+        # 已裁决排除
+        ledger.save_review(a["id"], "correct", path=p)
+        assert ledger.find_active_related("policy_regulation", news_text="政策B：补贴细则出台", path=p) == []

@@ -4,8 +4,8 @@
 Endpoints:
 - GET  /api/verdicts                      台账列表 + 命中率汇总
 - GET  /api/verdicts/{id}                 单条详情
-- POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池）
-- POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定）
+- POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池；phase 双阶段）
+- POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定/未发酵/被覆盖）
 - POST /api/verdicts/{id}/window          改验证窗口/口径，重算到期日
 
 写端点经注册工具委托（与 /api/chat/followup 同 precedent）；
@@ -70,14 +70,15 @@ async def api_get_verdict(verdict_id: str):
 
 # 重端点用同步 def：拉行情可能数秒，FastAPI 自动扔进线程池，不阻塞事件循环。
 @router.post("/api/verdicts/{verdict_id}/price-ref")
-def api_verdict_price_ref(verdict_id: str):
+def api_verdict_price_ref(verdict_id: str, phase: str = "reaction"):
     """拉取研判日至今的涨跌幅作客观参考。
 
+    phase=reaction 短期反应窗（默认）；phase=fermentation 发酵窗（中期兑现）。
     行情只作证据，不等于判断对错——利好出尽也会跌，最终裁决权在人。
     """
     _ensure_init()
-    logger.info(f"[API] /verdicts/{verdict_id}/price-ref")
-    return _call_tool("fetch_verdict_price_ref", verdict_id=verdict_id)
+    logger.info(f"[API] /verdicts/{verdict_id}/price-ref phase={phase}")
+    return _call_tool("fetch_verdict_price_ref", verdict_id=verdict_id, phase=phase)
 
 
 # ===================== 人工裁决 / 改窗口 =====================
@@ -85,7 +86,7 @@ def api_verdict_price_ref(verdict_id: str):
 
 @router.post("/api/verdicts/{verdict_id}/review")
 async def api_review_verdict(verdict_id: str, req: VerdictReviewRequest):
-    """记录裁决：correct / wrong / inconclusive。"""
+    """记录裁决：correct / wrong / inconclusive / unfermented / superseded。"""
     await asyncio.to_thread(_ensure_init)
     logger.info(f"[API] /verdicts/{verdict_id}/review: {req.human_verdict}")
     result = await asyncio.to_thread(

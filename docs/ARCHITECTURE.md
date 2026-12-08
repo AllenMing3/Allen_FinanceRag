@@ -211,18 +211,22 @@ POST /api/kline → 直接实例化 AnalysisAgent (intent=kline)
 ```
 GET  /api/verdicts?status=&limit=   → services/verdict.list_entries + summarize
 GET  /api/verdicts/{id}             → get_entry（status/days_left 读取时派生，不落盘）
-POST /api/verdicts/{id}/price-ref   → 委托 fetch_verdict_price_ref（同步 def 进线程池）
+POST /api/verdicts/{id}/price-ref   → 委托 fetch_verdict_price_ref（同步 def 进线程池，phase=reaction/fermentation）
                                        → 主口径：科创50指数（market.get_index_kline）→ 基准价/窗口末涨跌/真实覆盖交易日数
-                                         + magnitude_check（预期幅度区间 vs 指数实际涨跌偏差）；个股降为辅助参考 stock_ref
-POST /api/verdicts/{id}/review      → 委托 review_news_verdict（correct/wrong/inconclusive）
+                                         + magnitude_check（预期幅度区间 vs 指数实际涨跌偏差，仅反应窗）；个股降为辅助参考 stock_ref
+POST /api/verdicts/{id}/review      → 委托 review_news_verdict（correct/wrong/inconclusive/unfermented/superseded）
 POST /api/verdicts/{id}/window      → update_window（重算 due_at，已裁决拒改，原窗口留证）
 
 台账: source/verdict_ledger.json（不可再生：人工裁决与行情快照是观测事实）
+双阶段: verification 短期反应窗（trading 3-10）+ fermentation 发酵窗（calendar 15-60，缺失补默认 30），
+        各自到期日与行情快照（price_ref / ferment_price_ref）；发酵窗锚定首次建档日，重析不漂移
+事件链: 分析时 find_active_related 注入在途前情 → LLM 判 chain_relation（reinforce/weaken/override/independent）
+        → 建档落盘 chain + 被关联条目 chain_links 反向链接；override 不自动关闭旧条目（人裁决 superseded）
 标的: resolve_target 反查 stocks_extended.json + STOCK_MAP → A/HK/UNLISTED/UNKNOWN（不猜代码）
 到期: calendar 精确加天数；trading 用交易日历（market.trading_calendar，指数 K 线行反推）数真实交易日；
       user_feed 覆盖到期日→精确，mock 日历/无日历→ceil(days*7/5)+1 近似 + due_is_estimate 标记
 诚实约束: 涨跌≠判断对错（direction_match 仅参考）；拿不到行情只给 reason 不填 0；
-          命中率 = correct/(correct+wrong)，inconclusive 不进分母，无裁决时为 null
+          命中率 = correct/(correct+wrong)，inconclusive/unfermented/superseded 不进分母，无裁决时为 null
 ```
 
 ### 意图 → Agent 链映射（AgentRouter，core/agent_router.py）

@@ -2,9 +2,9 @@
 研判闭环工具 — 新闻解读结论建档 / 行情参考 / 人工裁决
 
 提供:
-- record_news_verdict: 研判结论建档（验证窗口 + 口径 + 标的 + 到期日），非重大新闻不建档
-- fetch_verdict_price_ref: 指数级验证（主口径）+ 个股辅助参考 + 预期幅度偏差对照
-- review_news_verdict: 人工裁决落盘（判对/判错/无法判定）
+- record_news_verdict: 研判结论建档（短期反应窗 + 发酵窗 + 口径 + 标的 + 到期日），非重大新闻不建档
+- fetch_verdict_price_ref: 指数级验证（主口径，双阶段 phase）+ 个股辅助参考 + 预期幅度偏差对照
+- review_news_verdict: 人工裁决落盘（判对/判错/无法判定/未发酵/被覆盖）
 
 诚实性约束:
 - 行情涨跌 ≠ 判断对错，direction_match 只作参考，最终裁决权在人
@@ -75,6 +75,8 @@ def record_news_verdict(
         "verification": entry["verification"],
         "due_at": entry["due_at"],
         "due_is_estimate": entry["due_is_estimate"],
+        "fermentation": entry.get("fermentation"),
+        "ferment_due_at": entry.get("ferment_due_at", ""),
         "target_name": entry["target_name"],
         "market": entry["market"],
         "deduplicated": entry.get("deduplicated", False),
@@ -94,30 +96,36 @@ def _unavailable(entry: dict, reason: str) -> dict:
     }
 
 
-def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH") -> Dict[str, Any]:
+def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH",
+                            phase: str = "reaction") -> Dict[str, Any]:
     """拉取研判日至今的行情作客观参考（不等于判断对错）。
 
     主口径 = 科创50指数（预测目标就是指数，验证必须同口径）：
     任何标的（含港股/未上市/未识别）都能做指数级验证。
-    个股涨跌降为辅助参考（stock_ref，仅 A 股有代码时拉取，失败不影响主口径）。
-    另给 magnitude_check：预期幅度区间 vs 指数实际涨跌的偏差对照。
+    phase=reaction 短期反应窗（默认）；phase=fermentation 发酵窗（中期兑现，自然日截止）。
+    个股涨跌降为辅助参考（stock_ref，仅短期反应窗且 A 股有代码时拉取）。
+    另给 magnitude_check：预期幅度区间 vs 指数实际涨跌的偏差对照（仅短期窗，幅度预期针对该窗）。
     """
+    if phase not in ("reaction", "fermentation"):
+        return {"error": f"非法验证阶段: {phase!r}（须为 reaction/fermentation）"}
     entry = ledger.get_entry(verdict_id)
     if not entry:
         return {"error": f"研判记录不存在: {verdict_id}"}
+    if phase == "fermentation" and not entry.get("fermentation"):
+        return {"error": "该研判无发酵窗（早期建档），仅支持短期反应窗验证"}
 
-    ref = _fetch_index_ref(entry, index_code)
+    ref = _fetch_index_ref(entry, index_code, phase=phase)
 
-    # 个股辅助参考：仅 A 股且有代码才拉；不可用只给原因，不拖累指数主口径
+    # 个股辅助参考：仅短期反应窗且 A 股有代码才拉；不可用只给原因，不拖累指数主口径
     stock_ref = None
-    if entry.get("market") == "A" and entry.get("ts_code"):
+    if phase == "reaction" and entry.get("market") == "A" and entry.get("ts_code"):
         stock_ref = _fetch_a_share_ref(entry, entry["ts_code"])
     ref["stock_ref"] = stock_ref
     ref["target_name"] = entry.get("target_name", "")
     ref["market"] = entry.get("market", "UNKNOWN")
 
-    saved = ledger.save_price_ref(verdict_id, ref)
-    return {"verdict_id": verdict_id, "price_ref": ref, "entry": saved or entry}
+    saved = ledger.save_price_ref(verdict_id, ref, phase=phase)
+    return {"verdict_id": verdict_id, "phase": phase, "price_ref": ref, "entry": saved or entry}
 
 
 def _magnitude_check(entry: dict, actual_pct: float) -> dict:
@@ -136,16 +144,20 @@ def _magnitude_check(entry: dict, actual_pct: float) -> dict:
             "in_range": in_range, "deviation_pp": dev}
 
 
-def _fetch_index_ref(entry: dict, index_code: str = "000688.SH") -> dict:
+def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "reaction") -> dict:
     """指数级验证（主口径）：研判日 → 窗口末（未走完则最新）的指数涨跌。
 
-    基准价 = 研判日当天或之前最近交易日收盘；窗口走完用第 horizon 个交易日收盘
-    （预期幅度就是针对该窗口的，不能用超出窗口的最新价对照）。
+    基准价 = 研判日当天或之前最近交易日收盘。短期反应窗（reaction）用第 horizon 个
+    交易日收盘（预期幅度就是针对该窗的）；发酵窗（fermentation）用自然日截止，
+    取截止日前最后交易日收盘，行情数据越过截止日才算窗口走完。
     K 线行即交易日，trading_days_covered 是真实覆盖数。
     """
     from financial_rag.services import market
 
-    horizon = int((entry.get("verification") or {}).get("horizon_days") or 5)
+    if phase == "fermentation":
+        horizon = int((entry.get("fermentation") or {}).get("horizon_days") or 30)
+    else:
+        horizon = int((entry.get("verification") or {}).get("horizon_days") or 5)
     created = (entry.get("created_at") or "")[:10]
     name = market.INDEX_NAMES.get(index_code, index_code)
     if not created:
@@ -177,8 +189,19 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH") -> dict:
                 "reason": "研判日之后无指数交易日数据"}
 
     covered = len(after)
-    window_complete = covered >= horizon
-    end_row = after.iloc[horizon - 1] if window_complete else after.iloc[-1]
+    if phase == "fermentation":
+        # 发酵窗按自然日截止：取截止日前最后交易日；数据越过截止日才算走完
+        deadline = base_day + pd.Timedelta(days=horizon)
+        within = after[after["date"] <= deadline]
+        if within.empty:
+            return {"available": False, "index_code": index_code, "index_name": name,
+                    "reason": "发酵期尚未开始（研判日后无交易日数据）"}
+        covered = len(within)
+        window_complete = bool(df["date"].max() >= deadline)
+        end_row = within.iloc[-1]
+    else:
+        window_complete = covered >= horizon
+        end_row = after.iloc[horizon - 1] if window_complete else after.iloc[-1]
     last_close = float(end_row["close"])
     change_pct = round((last_close - base_close) / base_close * 100, 2)
 
@@ -191,11 +214,15 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH") -> dict:
         direction_match = None
 
     note = "指数涨跌只作证据，不等于判断对错——利好出尽也会跌，最终裁决权在人"
+    if phase == "fermentation":
+        note = ("发酵期看中期兑现：短期没反应不代表判错，影响可能滞后发酵或被人为降温；"
+                "未发酵/被降温与判错分开裁决，最终裁决权在人")
     if source == "mock":
         note += "；当前指数为模拟数据（source=mock），仅演示验证能力，接入每日数据后转真实口径"
 
     return {
         "available": True,
+        "phase": phase,
         "index_code": index_code,
         "index_name": name,
         "data_source": source,
@@ -208,7 +235,8 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH") -> dict:
         "horizon_days": horizon,
         "window_complete": window_complete,
         "direction_match": direction_match,
-        "magnitude_check": _magnitude_check(entry, change_pct),
+        # 幅度预期针对短期反应窗，发酵窗不做偏差对照（避免口径错位）
+        "magnitude_check": _magnitude_check(entry, change_pct) if phase == "reaction" else None,
         "fetched_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
         "note": note,
     }
@@ -276,9 +304,10 @@ def review_news_verdict(
     human_verdict: str = "",
     note: str = "",
 ) -> Dict[str, Any]:
-    """记录人工裁决：correct（判对）/ wrong（判错）/ inconclusive（无法判定）。
+    """记录人工裁决：correct（判对）/ wrong（判错）/ inconclusive（无法判定）/
+    unfermented（未发酵/被降温）/ superseded（被后续事件覆盖）。
 
-    inconclusive 不进命中率分母——不美化数字。
+    inconclusive/unfermented/superseded 不进命中率分母——不美化数字。
     """
     try:
         entry = ledger.save_review(verdict_id, human_verdict, note)
@@ -318,12 +347,15 @@ VERDICT_TOOLS = [
         name="fetch_verdict_price_ref",
         description="拉取研判日至今的科创50指数涨跌作为主口径验证（预测目标是指数）: "
                     "锚定研判日收盘、算窗口内涨跌与真实覆盖交易日数，并对照预期幅度区间；"
+                    "phase=reaction 短期反应窗（默认），phase=fermentation 发酵窗（中期兑现）；"
                     "个股涨跌作辅助参考。行情只作证据，对错由人裁决。",
         parameters={
             "type": "object",
             "properties": {
                 "verdict_id": {"type": "string", "description": "台账记录 ID"},
                 "index_code": {"type": "string", "description": "验证指数代码，默认 000688.SH 科创50"},
+                "phase": {"type": "string", "enum": ["reaction", "fermentation"],
+                          "description": "验证阶段：reaction 短期反应窗 / fermentation 发酵窗"},
             },
             "required": ["verdict_id"],
         },
@@ -334,13 +366,15 @@ VERDICT_TOOLS = [
     ),
     FunctionDef(
         name="review_news_verdict",
-        description="记录人工裁决结果: correct(判对) / wrong(判错) / inconclusive(无法判定)，"
-                    "并计入命中率统计（无法判定不进分母）。",
+        description="记录人工裁决结果: correct(判对) / wrong(判错) / inconclusive(无法判定) / "
+                    "unfermented(未发酵或被降温) / superseded(被后续事件覆盖)，"
+                    "并计入命中率统计（无法判定/未发酵/被覆盖不进分母）。",
         parameters={
             "type": "object",
             "properties": {
                 "verdict_id": {"type": "string", "description": "台账记录 ID"},
-                "human_verdict": {"type": "string", "enum": ["correct", "wrong", "inconclusive"],
+                "human_verdict": {"type": "string",
+                                  "enum": ["correct", "wrong", "inconclusive", "unfermented", "superseded"],
                                   "description": "裁决结论"},
                 "note": {"type": "string", "description": "裁决备注（可选）"},
             },

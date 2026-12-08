@@ -91,7 +91,7 @@ class ChunkDemoRequest(BaseModel):
 
 
 class VerdictReviewRequest(BaseModel):
-    human_verdict: str      # correct | wrong | inconclusive
+    human_verdict: str      # correct | wrong | inconclusive | unfermented | superseded
     note: str = ""
 
 

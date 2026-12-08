@@ -145,6 +145,11 @@ export const AnalyzePanel = {
       return `${c.created_at || ''} ${c.target_name || '无标的'} ${v}：预测 ${pred}；${act}；${hv}`;
     };
     const entName = (x) => typeof x === 'string' ? x : (x && x.name) || String(x);
+    // 事件链：本事件与在途前情的关系（增强/削弱/覆盖/独立），前情从 active_events 注入列表查
+    const CHAIN_LABEL = { reinforce: ['增强', 'var(--ok)'], weaken: ['削弱', 'var(--warn)'], override: ['覆盖', 'var(--danger)'], independent: ['独立', 'var(--text2)'] };
+    const chainRelOf = (d) => sOf(d).chain_relation || null;
+    const chainMeta = (r) => CHAIN_LABEL[r] || [r || '关联', 'var(--text2)'];
+    const chainPrior = (d) => { const c = chainRelOf(d); return c ? (((d && d.active_events) || []).find(x => x.id === c.related_verdict_id) || null) : null; };
     const signalColor = (t) => t === 'positive' ? 'var(--ok)' : t === 'negative' ? 'var(--danger)' : 'var(--text2)';
     const signalArrow = (t) => t === 'positive' ? '▲' : t === 'negative' ? '▼' : '●';
     const sentColor = (s) => s === 'positive' ? 'var(--ok)' : s === 'negative' ? 'var(--danger)' : 'var(--text2)';
@@ -155,7 +160,7 @@ export const AnalyzePanel = {
       const hex = VERDICT_HEX[a] || VERDICT_HEX.neutral;
       return { background: `linear-gradient(135deg, ${hex}16, var(--surface) 58%)`, borderColor: hex + '3d' };
     };
-    const hasHeroSide = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped);
+    const hasHeroSide = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped || chainRelOf(d));
     const dirColor = (dir) => dir === 'bullish' || dir === 'positive' ? 'var(--ok)'
       : dir === 'bearish' || dir === 'negative' ? 'var(--danger)' : 'var(--border-hover)';
     // 右栏「信号与风险」卡：有任一内容才占列，否则左栏独占全宽
@@ -169,6 +174,7 @@ export const AnalyzePanel = {
       history, historyError, loadHistory,
       IMPACT_DIMS, TREND_LABELS,
       sOf, magOf, nextNodeOf, fmtRange, histCase, entName, signalColor, signalArrow, sentColor,
+      chainRelOf, chainMeta, chainPrior,
       histType, histColor, secs, gotoPanel, heroStyle, hasHeroSide, dirColor, hasWatch, hasTopicSide,
     };
   },
@@ -259,11 +265,27 @@ export const AnalyzePanel = {
             <div v-if="(newsResult.verification || {}).criteria" class="az-side-sub">到期看：{{ newsResult.verification.criteria }}</div>
             <div v-else class="az-side-note">模型未给验证口径，可在复盘页补一句「到期看什么」</div>
             <div v-if="(newsResult.verification || {}).source === 'default'" class="az-warn">验证窗口为系统默认，可手动调整</div>
+            <template v-if="newsResult.fermentation">
+              <div class="az-side-sub" style="margin-top:4px">🌱 发酵窗 {{ newsResult.fermentation.horizon_days }} 自然日 · 到期 {{ newsResult.ferment_due_at || '' }}</div>
+              <div v-if="newsResult.fermentation.criteria" class="az-side-sub">发酵看：{{ newsResult.fermentation.criteria }}</div>
+              <div v-else class="az-side-note">发酵窗为系统默认，到期看影响是否真正兑现（未发酵/被降温与判错分开裁决）</div>
+            </template>
             <div style="margin-top:8px"><button class="vd-link" @click="gotoPanel('verdict')">去研判复盘页裁决 →</button></div>
           </div>
           <div v-else-if="newsResult.verdict_skipped" class="az-side-card">
             <div class="az-side-title" style="margin-bottom:2px">🎯 未进复盘台账</div>
             <div class="az-side-note" style="margin-top:0">{{ newsResult.verdict_skipped }}</div>
+          </div>
+
+          <div v-if="chainRelOf(newsResult)" class="az-side-card" style="border-left:3px solid var(--accent)">
+            <div class="az-side-title">🔗 事件链
+              <span class="az-chip" :style="{ color: chainMeta(chainRelOf(newsResult).relation)[1] }">{{ chainMeta(chainRelOf(newsResult).relation)[0] }}前事件</span>
+            </div>
+            <div v-if="chainPrior(newsResult)" class="az-side-event">前情：{{ chainPrior(newsResult).topic || chainPrior(newsResult).news_excerpt || chainRelOf(newsResult).related_verdict_id }}</div>
+            <div v-else class="az-side-sub">前情建档 <code>{{ chainRelOf(newsResult).related_verdict_id }}</code></div>
+            <div v-if="chainRelOf(newsResult).reason" class="az-side-sub">{{ chainRelOf(newsResult).reason }}</div>
+            <div v-if="chainRelOf(newsResult).combined_view" class="az-side-sub" style="color:var(--text1)">合成看法：{{ chainRelOf(newsResult).combined_view }}</div>
+            <div class="az-side-note">已串联进台账，复盘页可按链回看；覆盖不自动关闭前事件，由你裁决</div>
           </div>
         </div>
       </div>

@@ -7,6 +7,7 @@ Functions:
     _search_kb               — KB 单发检索 + 诊断信息
     _build_star50_context    — 科创50 重大性判定注入文本
     _build_historical_cases  — 台账历史同类佐证渲染（零编造）
+    _build_active_events     — 在途相关重大事件渲染（事件链前情，零编造）
     build_full_analysis_text — 结构化输出 → 完整分析文本（唯一真相源，
                                同时供 API Guard 校验与 Agent ScoringAgent 上下文）
 """
@@ -109,6 +110,37 @@ def _build_historical_cases(cases: list) -> str:
         tgt = c.get("target_name") or "无明确标的"
         lines.append(f"- {c.get('created_at', '')} {tgt} {verdict_cn.get(c.get('verdict'), c.get('verdict', ''))}："
                      f"当时预测 {pred_s}；{act_s}；{hv_s}")
+    return "\n".join(lines)
+
+
+def _build_active_events(cases: list) -> str:
+    """把在途相关重大事件研判渲染成注入 prompt 的前情文本（零编造：只呈现真实建档）。
+
+    空样本诚实标注“无在途”；id 透出供 LLM 在 chain_relation 中引用（禁止编造）。
+    """
+    if not cases:
+        return "（当前无在途相关重大事件研判，chain_relation 请输出 null；不要编造前情）"
+    verdict_cn = {"bullish": "利好", "bearish": "利空", "neutral": "中性"}
+    grade_cn = {"major": "重大", "moderate": "中等", "minor": "轻微"}
+    lines = []
+    for c in cases:
+        pred = c.get("predicted_pct")
+        pred_s = (f"[{pred[0]}, {pred[1]}]%"
+                  if isinstance(pred, (list, tuple)) and len(pred) == 2 else "未给幅度")
+        v = verdict_cn.get(c.get("verdict"), c.get("verdict", ""))
+        grade = grade_cn.get(c.get("verdict_grade"), "")
+        grade_s = f"×{grade}" if grade else ""
+        left = c.get("days_left")
+        win_s = (f"短期窗 {c.get('due_at', '')} 到期（剩 {left} 天）"
+                 if isinstance(left, int) and left >= 0
+                 else f"短期窗 {c.get('due_at', '')} 已到期待裁决")
+        if c.get("ferment_due_at"):
+            win_s += f"，发酵窗 {c['ferment_due_at']} 到期"
+        node = c.get("next_node") or {}
+        node_s = f"；下一节点：{node.get('event', '')}" if isinstance(node, dict) and node.get("event") else ""
+        title = c.get("topic") or c.get("news_excerpt", "")
+        lines.append(f"- id={c.get('id', '')} {c.get('created_at', '')} {title}："
+                     f"{v}{grade_s}，预测 {pred_s}；{win_s}{node_s}")
     return "\n".join(lines)
 
 
