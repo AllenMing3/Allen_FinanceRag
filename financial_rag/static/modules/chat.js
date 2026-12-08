@@ -1,14 +1,16 @@
-// FinRAG — chat.js | Conversation management (Vue)
-import { api, apiGet, apiDelete } from './api.js';
-import { store, toast, confirmDialog } from './store.js';
+// FinRAG — chat.js | 当前会话追问 (Vue)
+// 历史会话管理 UI 已精简：会话由分析自动创建，跨面板入口（分析结果/复盘回看）直达当前会话；
+// 后端会话档案/追问上下文机制不变。
+import { api, apiGet } from './api.js';
+import { store, toast } from './store.js';
 import { renderMarkdown } from './render.js';
 
 const { ref, watch, nextTick } = Vue;
 
 export const ChatPanel = {
   setup() {
-    const sessions = ref([]);
     const currentSid = ref(null);
+    const currentTitle = ref('');
     const messages = ref([]);
     const input = ref('');
     const sending = ref(false);
@@ -22,23 +24,17 @@ export const ChatPanel = {
       });
     }
 
-    async function loadSessions() {
-      try {
-        const d = await apiGet('/api/chat/sessions');
-        sessions.value = d.sessions || [];
-      } catch (e) {
-        console.error('Failed to load sessions:', e);
-      }
-    }
-
     async function open(sessionId) {
       currentSid.value = sessionId;
       try {
         const d = await apiGet(`/api/chat/sessions/${sessionId}`);
         messages.value = d.messages || [];
-        loadSessions();
+        currentTitle.value = d.title || '';
       } catch (e) {
         console.error('Failed to load chat session:', e);
+        toast('会话加载失败：可能已被清理，重新分析即可新建', 'error');
+        currentSid.value = null;
+        messages.value = [];
       }
       scrollBottom();
       nextTick(() => inputEl.value && inputEl.value.focus());
@@ -49,26 +45,10 @@ export const ChatPanel = {
       if (req && req.sessionId) open(req.sessionId);
     });
 
-    async function deleteSession(id) {
-      const ok = await confirmDialog('删除会话', '确定删除这个会话？', { danger: true, confirmText: '删除' });
-      if (!ok) return;
-      try {
-        await apiDelete(`/api/chat/sessions/${id}`);
-        toast('会话已删除', 'info');
-        if (currentSid.value === id) {
-          // 自动切到剩余的第一个会话；没有则收起 chat 区
-          try {
-            const d = await apiGet('/api/chat/sessions');
-            const remaining = d.sessions || [];
-            if (remaining.length > 0) { open(remaining[0].id); return; }
-          } catch (_) { /* silent */ }
-          currentSid.value = null;
-          messages.value = [];
-        }
-        loadSessions();
-      } catch (e) {
-        toast('删除失败: ' + e.message, 'error');
-      }
+    function close() {
+      currentSid.value = null;
+      currentTitle.value = '';
+      messages.value = [];
     }
 
     async function sendFollowup() {
@@ -112,23 +92,18 @@ export const ChatPanel = {
     };
 
     return {
-      sessions, currentSid, messages, input, sending, msgBox, inputEl,
-      open, deleteSession, sendFollowup, loadSessions, renderMarkdown, hasMeta,
+      currentSid, currentTitle, messages, input, sending, msgBox, inputEl,
+      open, close, sendFollowup, renderMarkdown, hasMeta,
     };
   },
   template: `
   <div v-if="currentSid" class="card" style="padding:0;overflow:hidden">
     <div class="chat-section">
-      <div class="chat-sidebar">
-        <div class="chat-sidebar-header">💬 会话 <button class="btn btn-secondary btn-xs" @click="loadSessions">刷新</button></div>
-        <div v-if="!sessions.length" style="text-align:center;color:var(--text3);padding:16px;font-size:11px">尚无会话<br>分析新闻或话题后自动创建</div>
-        <div v-for="s in sessions" :key="s.id" class="chat-session-item" :class="{ active: s.id === currentSid }" @click="open(s.id)">
-          <span class="chat-session-type" :class="s.type === 'news' ? 'news' : 'topic'">{{ s.type === 'news' ? '新闻' : '话题' }}</span>
-          <span class="session-title">{{ s.title }}</span>
-          <span class="session-del" @click.stop="deleteSession(s.id)">×</span>
-        </div>
-      </div>
       <div class="chat-main">
+        <div class="chat-current-head">
+          <span class="chat-current-title">💬 {{ currentTitle || '追问会话' }}</span>
+          <button class="chat-close" title="收起追问区（会话档案保留，可从分析结果/复盘页再次打开）" @click="close">收起 ×</button>
+        </div>
         <div ref="msgBox" class="chat-messages">
           <div v-if="!messages.length" style="text-align:center;color:var(--text3);padding:40px;font-size:13px">开始追问吧 💬</div>
           <template v-for="(m, i) in messages" :key="i">

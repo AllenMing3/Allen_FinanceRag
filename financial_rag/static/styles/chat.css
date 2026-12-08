@@ -1,78 +1,30 @@
 /* FinRAG — chat.css | Conversation panel */
 
-/* ── Chat section wrapper ── */
+/* ── Chat section wrapper（历史会话侧栏已精简，单会话直列）── */
 .chat-section {
-  display: flex;
-  gap: 16px;
   height: 100%;
   min-height: 480px;
+  padding: 12px 14px;
 }
 
-/* ── Session sidebar ── */
-.chat-sidebar {
-  width: 200px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--border);
-  padding-right: 12px;
-  overflow-y: auto;
-  max-height: 460px;
-}
-.chat-sidebar-header {
+/* ── 当前会话标题条 ── */
+.chat-current-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.chat-current-title {
   font-size: 12px;
   font-weight: 600;
   color: var(--text2);
-}
-
-/* ── Session list items ── */
-.chat-session-item {
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  margin-bottom: 3px;
-  font-size: 12px;
-  color: var(--text2);
-  transition: all var(--transition);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.chat-session-item:hover { background: var(--surface2); color: var(--text); }
-.chat-session-item.active {
-  background: rgba(108,140,255,.1);
-  color: var(--accent);
-  border: 1px solid rgba(108,140,255,.2);
-}
-.chat-session-item .session-title {
-  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-session-item .session-del {
-  opacity: 0;
-  color: var(--danger);
-  font-size: 14px;
-  padding: 0 4px;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: opacity var(--transition);
-}
-.chat-session-item:hover .session-del { opacity: .5; }
-.chat-session-item .session-del:hover { opacity: 1; }
-.chat-session-type {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 10px;
-  font-weight: 600;
-  flex-shrink: 0;
-  margin-right: 6px;
-}
-.chat-session-type.news { background: rgba(108,140,255,.12); color: var(--accent); }
-.chat-session-type.topic { background: rgba(78,205,196,.12); color: var(--accent2); }
+.chat-current-head .chat-close { flex-shrink: 0; font-size: 10px; color: var(--text3); cursor: pointer; background: none; border: none; padding: 0; }
+.chat-current-head .chat-close:hover { color: var(--accent); }
 
 /* ── Chat main area ── */
 .chat-main {
