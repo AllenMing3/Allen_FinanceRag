@@ -19,8 +19,9 @@ const IMPACT_DIMS = [
 
 const TREND_LABELS = { improving: '回暖', deteriorating: '恶化', stable: '稳定', mixed: '分化' };
 
-const NEWS_STEPS = ['① 抽取实体与指标...', '② 查询知识库...', '③ LLM 综合研判...', '④ 防幻觉校验...'];
-const TOPIC_STEPS = ['① 提取关键词...', '② 抓取新闻...', '③ 查询知识库...', '④ LLM 综合研判...'];
+// 阶段提示用用户语言（定时推进的软进度，不宣称与后端实际步骤一一对应）；内部机制（检索/融合/护栏）不暴露
+const NEWS_STEPS = ['正在读懂新闻，找出关键信息...', '正在核对背景与历史研判...', '正在形成影响研判...', '正在整理结论与验证窗口...'];
+const TOPIC_STEPS = ['正在理解调研话题...', '正在搜集近期新闻...', '正在核对背景资料...', '正在汇总成调研报告...'];
 
 // Hero 底色按结论着色（var() 无法拼 alpha，这里用真实 hex）
 const VERDICT_HEX = { bullish: '#6bcb77', bearish: '#ff6b6b', neutral: '#8b8fa3', unknown: '#f59e0b' };
@@ -189,7 +190,7 @@ export const AnalyzePanel = {
     <div class="az-console">
       <div class="az-tabs">
         <div class="az-tab" :class="{ active: mode === 'news' }" @click="mode = 'news'">
-          📰 新闻解读<span class="az-tab-sub">全文 → 重大性门槛 → 利好利空 + 科创50 温度</span>
+          📰 新闻解读<span class="az-tab-sub">全文 → 判断是否重大节点 → 利好利空 + 科创50 温度</span>
         </div>
         <div class="az-tab" :class="{ active: mode === 'topic' }" @click="mode = 'topic'">
           🔍 话题调研<span class="az-tab-sub">话题 → 自动抓新闻 → 综合研判</span>
@@ -202,7 +203,7 @@ export const AnalyzePanel = {
           <input class="input" v-model="newsQuery" placeholder="补充说明（可选）：想重点看什么" />
           <button class="btn btn-primary az-run-btn" :disabled="newsLoading || !newsText.trim()" @click="analyzeNews">🧠 开始分析</button>
         </div>
-        <div class="az-hint">抽取指标实体 → <strong>重大性硬门槛</strong>（只看科创50 指数，不做个股映射）→ 达标才给指数预期幅度（自研规则/LLM 80% + 知识库佐证 20%，零命中弃权）与下一个重要节点；小新闻只给方向与简析，不建档</div>
+        <div class="az-hint">重大新闻给 <strong>科创50 预期幅度</strong>与下一个重要节点，自动建档跟踪；小新闻只给方向与简析。只看科创50 指数，不做个股映射</div>
         <loading-box :show="newsLoading" :text="newsStep"></loading-box>
         <div v-if="newsError" style="margin-top:8px"><span class="tag tag-fail">Error</span> {{ newsError }}</div>
       </div>
@@ -213,7 +214,7 @@ export const AnalyzePanel = {
           <select class="input" v-model.number="topicCount" style="flex:none;width:90px"><option :value="10">10 条新闻</option><option :value="20">20 条新闻</option><option :value="30">30 条新闻</option></select>
           <button class="btn btn-primary az-run-btn" :disabled="topicLoading || !topicInput.trim()" @click="analyzeTopic">🔍 开始调研</button>
         </div>
-        <div class="az-hint">系统自动抓取近期新闻、查询知识库背景，输出<strong>子话题聚类 + 关键玩家 + 情绪趋势 + 投资启示</strong>的结构化研判</div>
+        <div class="az-hint">自动搜集近期新闻、核对背景资料，输出含<strong>子话题聚类 + 关键玩家 + 情绪趋势 + 投资启示</strong>的调研报告</div>
         <loading-box :show="topicLoading" :text="topicStep"></loading-box>
         <div v-if="topicError" style="margin-top:8px"><span class="tag tag-fail">Error</span> {{ topicError }}</div>
       </div>
@@ -270,6 +271,7 @@ export const AnalyzePanel = {
               <div v-if="newsResult.fermentation.criteria" class="az-side-sub">发酵看：{{ newsResult.fermentation.criteria }}</div>
               <div v-else class="az-side-note">发酵窗为系统默认，到期看影响是否真正兑现（未发酵/被降温与判错分开裁决）</div>
             </template>
+            <div v-if="!chainRelOf(newsResult) && (newsResult.active_events || []).length" class="az-side-note">已对照 {{ newsResult.active_events.length }} 条在途前情，未建立关联（判为独立）；若你看出两条是同一件事的进展，到复盘页点「🔗 关联前情」手动串起来</div>
             <div style="margin-top:8px"><button class="vd-link" @click="gotoPanel('verdict')">去研判复盘页裁决 →</button></div>
           </div>
           <div v-else-if="newsResult.verdict_skipped" class="az-side-card">
