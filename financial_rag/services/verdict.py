@@ -377,19 +377,18 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
     return cases[:limit] if limit else cases
 
 
-def find_active_related(event_type: str, target_name: str = "", news_text: str = "",
-                        limit: int = 3, path: str = VERDICT_LEDGER_PATH) -> list:
-    """找观察期内的在途相关研判，供新事件分析时注入前情（事件链）。
+def find_active_related(news_text: str = "",
+                        limit: int = 5, path: str = VERDICT_LEDGER_PATH) -> list:
+    """找观察期内的全部在途研判，供新事件分析时注入前情（事件链）。
 
-    匹配口径：未裁决且创建 60 天内；同 event_type（other 太泛跳过）或同标的
-    或 shingle 包含度≥0.2（主题相关）；排除同一份资料（去重层已处理）。
-    宁多勿漏：相关性最终由 LLM 判 independent 兜底。按创建时间倒序取前 limit。
+    不做规则预筛：在途台账本就小（只重大新闻建档+去重），全量注入（上限 limit），
+    相关性交给 LLM 判（主题相关但措辞/类型/标的不同的事件也能被看到，
+    无关的判 independent 或 null 兜底）。
+    排除：已裁决、创建超 60 天、同一份资料（去重层已处理）。按创建时间倒序。
     """
     fingerprint = _news_fingerprint(news_text)
     shingles = _news_shingles(news_text)
     excerpt = (news_text or "")[:300]
-    target = (target_name or "").strip()
-    et = (event_type or "").strip()
     cutoff = (date.today() - timedelta(days=60)).strftime("%Y-%m-%d")
 
     with _lock:
@@ -404,12 +403,6 @@ def find_active_related(event_type: str, target_name: str = "", news_text: str =
         if not created or created < cutoff:
             continue
         if _same_material(e, fingerprint, shingles, excerpt):
-            continue
-        mat = e.get("materiality") or {}
-        same_type = bool(et) and et != "other" and (mat.get("event_type") or "") == et
-        same_target = bool(target) and (e.get("target_name") or "") == target
-        topical = shingle_containment(shingles, e.get("news_shingles") or []) >= 0.2
-        if not (same_type or same_target or topical):
             continue
         imp = e.get("star50_impact") or {}
         matched.append({
@@ -440,6 +433,7 @@ def _apply_chain(data: dict, entry: dict, chain_relation: dict, created_at: str)
     软错：relation 非法/目标不存在/自关联 → 丢弃 chain 不阻断建档。
     override 不自动关闭旧条目：机器给证据，人裁决 superseded。
     """
+    old = entry.get("chain") or {}
     entry["chain"] = None
     if not isinstance(chain_relation, dict) or not chain_relation:
         return
@@ -453,7 +447,6 @@ def _apply_chain(data: dict, entry: dict, chain_relation: dict, created_at: str)
         logger.warning(f"[Verdict] 事件链目标不存在: {rid}，已丢弃关联")
         return
     # 重析换链：先从旧目标摘掉本条目的反向链接，避免残留
-    old = entry.get("chain") or {}
     old_rid = old.get("related_verdict_id")
     if old_rid and old_rid != rid:
         old_target = data["entries"].get(old_rid)
@@ -470,6 +463,52 @@ def _apply_chain(data: dict, entry: dict, chain_relation: dict, created_at: str)
     if not any(l.get("id") == entry.get("id") for l in links):
         links = links + [{"id": entry.get("id"), "relation": rel, "created_at": created_at}]
     target["chain_links"] = links
+
+
+def link_chain(verdict_id: str, related_verdict_id: str, relation: str,
+               reason: str = "", path: str = VERDICT_LEDGER_PATH) -> dict:
+    """人工关联事件链（机器漏连时人补上）：写前向 chain + 目标反向链接。
+
+    复用 _apply_chain（换链先摘旧反向链接）。非法枚举/自关联/目标不存在抛 ValueError；
+    本条不存在返回 {}。已裁决条目也可关联（链是观测事实，不影响命中率）。
+    """
+    if relation not in _CHAIN_RELATION_ENUM:
+        raise ValueError(f"非法关系: {relation!r}（须为 reinforce/weaken/override/independent）")
+    if not related_verdict_id or related_verdict_id == verdict_id:
+        raise ValueError("关联目标不能为空或自关联")
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        if related_verdict_id not in data["entries"]:
+            raise ValueError(f"关联目标不存在: {related_verdict_id}")
+        _apply_chain(data, entry,
+                     {"related_verdict_id": related_verdict_id, "relation": relation,
+                      "reason": reason, "combined_view": ""},
+                     datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        _save_ledger(data, path)
+    logger.info(f"[Verdict] 人工链关联: {verdict_id} → {related_verdict_id} ({relation})")
+    return _decorate(entry)
+
+
+def unlink_chain(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
+    """人工解除事件链：清本条 chain，并从目标摘掉反向链接。条目不存在返回 {}。"""
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        old_rid = (entry.get("chain") or {}).get("related_verdict_id")
+        if old_rid:
+            target = data["entries"].get(old_rid)
+            if target:
+                target["chain_links"] = [l for l in (target.get("chain_links") or [])
+                                         if l.get("id") != verdict_id]
+        entry["chain"] = None
+        _save_ledger(data, path)
+    logger.info(f"[Verdict] 人工解除链关联: {verdict_id}")
+    return _decorate(entry)
 
 
 def record(session_id: str, topic: str, news_text: str, structured: dict,

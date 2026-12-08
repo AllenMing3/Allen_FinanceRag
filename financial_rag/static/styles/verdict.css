@@ -1,6 +1,8 @@
 /* FinRAG — verdict.css | 研判复盘台账（复用 base/components 变量与 tag/card/btn 类） */
 
 .vd-note { font-size: 11px; color: var(--text2); line-height: 1.7; background: var(--surface2); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 12px; }
+.vd-note-chain { border-left-color: var(--accent2); }
+.vd-note-chain b { color: var(--text); }
 
 .vd-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .vd-chip { font-size: 11px; color: var(--text2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 12px; }
@@ -74,4 +76,18 @@
 .vd-chain-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .vd-chain-tag { font-size: 10px; font-weight: 700; padding: 0 7px; border-radius: 8px; border: 1px solid; white-space: nowrap; }
 .vd-chain-combined { width: 100%; font-size: 11px; color: var(--text1); }
+/* 链组视图：有链的条目连通成组，一眼看出一条故事线 */
+.vd-group-multi { border: 1px dashed var(--accent); border-radius: var(--radius); padding: 8px 8px 0; margin-bottom: 12px; }
+.vd-group-head { font-size: 11px; font-weight: 700; color: var(--accent); margin: 0 2px 8px; }
+/* 手动关联前情（机器漏连时人补上） */
+.vd-chain-manual { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -2px 0 8px; font-size: 11px; }
+.vd-chain-manual .vd-link-target { flex: 1 1 220px; min-width: 180px; font-size: 11px; padding: 3px 8px; }
+.vd-chain-manual .vd-link-relation { flex: none; width: 120px; font-size: 11px; padding: 3px 8px; }
+.vd-chain-manual .vd-link-reason { flex: 1 1 180px; min-width: 140px; font-size: 11px; padding: 3px 8px; }
+/* 串链引导：表单内三步说明 + 卡片上醒目的串链入口（大白话，降低理解门槛） */
+.vd-chain-guide { width: 100%; font-size: 11px; color: var(--text2); line-height: 1.6; background: var(--surface2); border-radius: var(--radius-sm); padding: 6px 10px; }
+.vd-chain-guide b { color: var(--text); }
+.vd-chain-cta { font-size: 11px; font-weight: 600; color: var(--accent); background: none; border: 1px dashed var(--accent); border-radius: 8px; padding: 3px 10px; cursor: pointer; transition: background var(--transition); }
+.vd-chain-cta:hover { background: rgba(108,140,255,.1); }
+.vd-chain-cta-sub { font-weight: 400; font-size: 10px; color: var(--text3); margin-left: 6px; }
 .vd-price-ferment { border-style: solid; border-color: var(--border); }

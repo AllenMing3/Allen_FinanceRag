@@ -766,7 +766,7 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
 5. 使用知识库背景信息时用文字注明（如"知识库背景显示…"），不要标 [N] 编号
 6. verdict_reasoning 必须引用 key_signals 中的具体事实，禁止只写"综合判断为利空"这类无依据结论
 7. evidence 必须是新闻原文的逐字摘录（不改写不概括）；找不到原文依据时填空字符串，禁止编造
-8. chain_relation.related_verdict_id 只能取自「在途相关重大事件研判」注入列表中的 id，禁止编造 id；列表为空时 chain_relation 输出 null
+8. chain_relation.related_verdict_id 只能取自「在途重大事件研判」注入列表中的 id，禁止编造 id；列表为空时 chain_relation 输出 null
 </anti_hallucination>
 
 <verdict_grading>
@@ -872,6 +872,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - 两窗 criteria 必须区分：verification 写短期价格反应判据，fermentation 写中期兑现判据（政策细则/业绩/持续性反应），禁止两窗写同一句话
 - fermentation 只在达到重大门槛时给；未达门槛输出 null。重大事件的影响可能滞后发酵或被人为降温，发酵窗就是用来区分"没发酵"与"判错"的
 - chain_relation 回答本事件与在途重大事件的关系：reinforce(增强前事件影响)/weaken(削弱)/override(覆盖，前事件影响被本事件取代)/independent(虽相关但影响独立)；
+  注入列表是观察期内全部在途事件（未经规则预筛，可能与本事件无关）：只在确有增强/削弱/覆盖关系时关联，无关的判 independent 或不输出；
   在途列表为空时输出 null；combined_view 给串联后的合成看法，不要求精确数字，禁止编造前事件不存在的信息
 - criteria 必须具体可核对（如"看Q3财报营收是否兑现30%增长""看5个交易日内股价是否上行"），禁止写"观察市场反应""持续关注"这类空话
 - target 必须是新闻原文中出现的公司名；行业/政策类无明确标的时填空字符串
@@ -912,7 +913,7 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 历史同类研判佐证（台账实证，仅供参考校准幅度；样本可能为空，禁止编造历史事件或照搬数字）：
 {historical_cases}
 
-在途相关重大事件研判（观察期内的前情，判断本事件是增强/削弱/覆盖还是独立于它们；列表可能为空，禁止编造前情）：
+在途重大事件研判（观察期内的全部前情，可能与本事件无关：确有增强/削弱/覆盖关系的才关联，无关的判 independent 或 null；列表可能为空，禁止编造前情）：
 {active_events}
 
 市场环境（两市成交额，流动性背景，作为支撑你判断的重要资料）：

@@ -5,6 +5,7 @@
 - record_news_verdict: 研判结论建档（短期反应窗 + 发酵窗 + 口径 + 标的 + 到期日），非重大新闻不建档
 - fetch_verdict_price_ref: 指数级验证（主口径，双阶段 phase）+ 个股辅助参考 + 预期幅度偏差对照
 - review_news_verdict: 人工裁决落盘（判对/判错/无法判定/未发酵/被覆盖）
+- link_verdict_chain / unlink_verdict_chain: 人工关联/解除事件链（机器漏连时人补上）
 
 诚实性约束:
 - 行情涨跌 ≠ 判断对错，direction_match 只作参考，最终裁决权在人
@@ -321,6 +322,43 @@ def review_news_verdict(
     return {"verdict_id": verdict_id, "entry": entry}
 
 
+# ===================== 人工事件链 =====================
+
+def link_verdict_chain(
+    verdict_id: str = "",
+    related_verdict_id: str = "",
+    relation: str = "",
+    reason: str = "",
+) -> Dict[str, Any]:
+    """人工关联事件链：本条研判指向一条前情（reinforce/weaken/override/independent）。
+
+    机器注入漏连或判 independent 但人看出关系时的兜底；换链自动摘旧反向链接。
+    已裁决条目也可关联（链是观测事实，不影响命中率）。
+    """
+    try:
+        entry = ledger.link_chain(verdict_id, related_verdict_id, relation, reason)
+    except ValueError as e:
+        return {"error": str(e)}
+    except Exception as e:
+        logger.error(f"[link_verdict_chain] 关联失败: {e}")
+        return {"error": str(e)}
+    if not entry:
+        return {"error": f"研判记录不存在: {verdict_id}"}
+    return {"verdict_id": verdict_id, "entry": entry}
+
+
+def unlink_verdict_chain(verdict_id: str = "") -> Dict[str, Any]:
+    """人工解除事件链：清本条前情关联，并从目标条目摘掉反向链接。"""
+    try:
+        entry = ledger.unlink_chain(verdict_id)
+    except Exception as e:
+        logger.error(f"[unlink_verdict_chain] 解除失败: {e}")
+        return {"error": str(e)}
+    if not entry:
+        return {"error": f"研判记录不存在: {verdict_id}"}
+    return {"verdict_id": verdict_id, "entry": entry}
+
+
 # ===================== 工具定义 =====================
 
 VERDICT_TOOLS = [
@@ -384,5 +422,41 @@ VERDICT_TOOLS = [
         category="analysis",
         timeout_sec=15.0,
         tags=["研判", "复盘", "裁决", "闭环"],
+    ),
+    FunctionDef(
+        name="link_verdict_chain",
+        description="人工关联事件链: 把一条研判指向观察期内的前情条目（增强/削弱/覆盖/独立），"
+                    "机器漏连时人补上；双向落盘（前向 chain + 目标反向 chain_links），不影响命中率。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "verdict_id": {"type": "string", "description": "本条台账记录 ID"},
+                "related_verdict_id": {"type": "string", "description": "前情台账记录 ID（须真实存在）"},
+                "relation": {"type": "string",
+                             "enum": ["reinforce", "weaken", "override", "independent"],
+                             "description": "本事件对前事件影响的关系"},
+                "reason": {"type": "string", "description": "1句关联理由（可选）"},
+            },
+            "required": ["verdict_id", "related_verdict_id", "relation"],
+        },
+        callback=link_verdict_chain,
+        category="analysis",
+        timeout_sec=15.0,
+        tags=["研判", "复盘", "事件链", "闭环"],
+    ),
+    FunctionDef(
+        name="unlink_verdict_chain",
+        description="人工解除事件链: 清掉本条研判的前情关联，并从目标条目摘掉反向链接。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "verdict_id": {"type": "string", "description": "台账记录 ID"},
+            },
+            "required": ["verdict_id"],
+        },
+        callback=unlink_verdict_chain,
+        category="analysis",
+        timeout_sec=15.0,
+        tags=["研判", "复盘", "事件链", "闭环"],
     ),
 ]

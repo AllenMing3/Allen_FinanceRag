@@ -449,14 +449,74 @@ class TestEventChain:
         got_a = ledger.get_entry(a["id"], path=p)
         assert got_a["review"] is None and got_a["status"] != "reviewed"
 
-    def test_find_active_related_matching_and_exclusions(self, tmp_path):
+    def test_find_active_related_full_injection_and_exclusions(self, tmp_path):
+        """全量注入不预筛：类型/措辞/标的不同的在途事件也能被看到（相关性交 LLM 判）。"""
         p = str(tmp_path / "led.json")
         mat = {"event_type": "policy_regulation", "score": 70, "is_material": True}
         a = _record(p, news_text="政策A：国家级算力补贴政策正式落地", materiality=mat)
-        # 同事件类型命中；同一份资料排除
-        hits = ledger.find_active_related("policy_regulation", news_text="政策B：补贴细则出台", path=p)
-        assert [c["id"] for c in hits] == [a["id"]]
-        assert ledger.find_active_related("policy_regulation", news_text="政策A：国家级算力补贴政策正式落地", path=p) == []
+        b = _record(p, news_text="完全不相干措辞：海外推理架构新品发布，显存占用大降",
+                    materiality={"event_type": "capacity_production", "score": 60, "is_material": True})
+        hits = ledger.find_active_related(news_text="新新闻：另一件重大事件", path=p)
+        assert {c["id"] for c in hits} == {a["id"], b["id"]}
+        # 同一份资料排除（去重层口径不变）
+        hits2 = ledger.find_active_related(news_text="政策A：国家级算力补贴政策正式落地", path=p)
+        assert [c["id"] for c in hits2] == [b["id"]]
         # 已裁决排除
         ledger.save_review(a["id"], "correct", path=p)
-        assert ledger.find_active_related("policy_regulation", news_text="政策B：补贴细则出台", path=p) == []
+        hits3 = ledger.find_active_related(news_text="新新闻：另一件重大事件", path=p)
+        assert [c["id"] for c in hits3] == [b["id"]]
+        # limit 上限按创建时间倒序
+        assert len(ledger.find_active_related(news_text="新新闻", limit=1, path=p)) == 1
+
+
+@pytest.mark.integration
+class TestManualChainLink:
+    """人工关联/解除事件链：机器漏连时人补上（双向落盘，不影响裁决与命中率）。"""
+
+    def test_link_and_unlink_bidirectional(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        a = _record(p, news_text="前情事件：国家级补贴政策落地")
+        b = _record(p, news_text="后续事件：补贴细则发布")
+        out = ledger.link_chain(b["id"], a["id"], "weaken", "细则力度不及预期", path=p)
+        assert out["chain"]["related_verdict_id"] == a["id"]
+        assert out["chain"]["relation"] == "weaken" and out["chain"]["reason"] == "细则力度不及预期"
+        assert ledger.get_entry(a["id"], path=p)["chain_links"][0]["id"] == b["id"]
+        ledger.unlink_chain(b["id"], path=p)
+        assert ledger.get_entry(b["id"], path=p)["chain"] is None
+        assert ledger.get_entry(a["id"], path=p)["chain_links"] == []
+
+    def test_link_invalid_self_missing(self, tmp_path):
+        p = str(tmp_path / "led.json")
+        a = _record(p, news_text="前情事件：某龙头获大额订单")
+        b = _record(p, news_text="后续事件：行业价格战爆发")
+        with pytest.raises(ValueError):
+            ledger.link_chain(b["id"], a["id"], "非法枚举", path=p)
+        with pytest.raises(ValueError):
+            ledger.link_chain(b["id"], b["id"], "reinforce", path=p)
+        with pytest.raises(ValueError):
+            ledger.link_chain(b["id"], "vd_不存在", "reinforce", path=p)
+        assert ledger.link_chain("vd_不存在", a["id"], "reinforce", path=p) == {}
+        assert ledger.get_entry(b["id"], path=p)["chain"] is None
+
+    def test_relink_removes_old_backlink(self, tmp_path):
+        """换链先摘旧目标的反向链接，不残留（_apply_chain 旧链读取修复锁）。"""
+        p = str(tmp_path / "led.json")
+        a = _record(p, news_text="前情A：国家级补贴政策落地")
+        b = _record(p, news_text="前情B：大基金三期注册成立")
+        c = _record(p, news_text="后续事件：补贴细则发布")
+        ledger.link_chain(c["id"], a["id"], "reinforce", path=p)
+        ledger.link_chain(c["id"], b["id"], "override", path=p)
+        assert ledger.get_entry(a["id"], path=p)["chain_links"] == []
+        assert ledger.get_entry(b["id"], path=p)["chain_links"][0]["id"] == c["id"]
+        assert ledger.get_entry(c["id"], path=p)["chain"]["related_verdict_id"] == b["id"]
+
+    def test_link_reviewed_entry_keeps_hit_rate(self, tmp_path):
+        """已裁决条目也可关联（链是观测事实），命中率不受影响。"""
+        p = str(tmp_path / "led.json")
+        a = _record(p, news_text="前情事件：某龙头获大额订单")
+        b = _record(p, news_text="后续事件：订单取消公告")
+        ledger.save_review(a["id"], "correct", path=p)
+        ledger.link_chain(b["id"], a["id"], "override", path=p)
+        assert ledger.get_entry(a["id"], path=p)["chain_links"][0]["id"] == b["id"]
+        s = ledger.summarize(ledger.list_entries(path=p))
+        assert s["hit_rate"] == 1.0 and s["correct"] == 1

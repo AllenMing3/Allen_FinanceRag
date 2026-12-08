@@ -1,9 +1,9 @@
 // FinRAG — verdict.js | 研判复盘台账：双阶段观察（短期反应窗+发酵窗）· 行情参考 · 人工裁决 · 事件链 (Vue)
 // 行情涨跌只作证据，判对/判错由人裁决；「无法判定/未发酵/被覆盖」不进命中率分母。
-import { api, apiGet } from './api.js';
+import { api, apiGet, apiDelete } from './api.js';
 import { store, toast, openChat } from './store.js';
 
-const { ref, reactive, watch, onActivated } = Vue;
+const { ref, reactive, computed, watch, onActivated } = Vue;
 
 const REVIEW_MAP = {
   correct: ['✅ 判对', 'var(--ok)'],
@@ -41,6 +41,7 @@ export const VerdictPanel = {
     const reReview = reactive({});
     const busy = reactive({});
     const fetching = reactive({});
+    const linkForm = reactive({});   // 手动关联前情表单（机器漏连时人补上）
 
     async function load() {
       loading.value = true;
@@ -105,6 +106,53 @@ export const VerdictPanel = {
       else { toast('关联条目不在当前筛选列表，切到「全部」可见', 'info'); }
     }
 
+    // ── 链组视图：chain/chain_links 连通分量成组，一眼看出一条故事线 ──
+    const groups = computed(() => {
+      const es = entries.value;
+      const idx = new Map(es.map((e, i) => [e.id, i]));
+      const parent = es.map((_, i) => i);
+      const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+      const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
+      for (let i = 0; i < es.length; i++) {
+        const rid = ((es[i].chain || {}).related_verdict_id);
+        if (rid && idx.has(rid)) union(i, idx.get(rid));
+        for (const l of (es[i].chain_links || [])) if (idx.has(l.id)) union(i, idx.get(l.id));
+      }
+      const byRoot = new Map();
+      es.forEach((e, i) => { const r = find(i); if (!byRoot.has(r)) byRoot.set(r, []); byRoot.get(r).push(e); });
+      return [...byRoot.values()]
+        .map((list) => ({ key: list[0].id, list }))
+        .sort((a, b) => (b.list[0].created_at || '').localeCompare(a.list[0].created_at || ''));
+    });
+
+    // ── 串链引导：≥2 条且存在未串链条目时，顶部用大白话告诉用户怎么把同一件事的新闻串起来 ──
+    const unlinkedCount = computed(() => entries.value.filter(e =>
+      !e.chain && !(e.chain_links && e.chain_links.length)).length);
+    const showChainHint = computed(() => entries.value.length >= 2 && unlinkedCount.value > 0);
+
+    // ── 手动关联/解除事件链 ──
+    const entryLabel = (e) => `${(e.created_at || '').slice(0, 10)} ${e.topic || e.id}`;
+    const linkCandidates = (id) => entries.value.filter((x) => x.id !== id);
+    function openLink(id) {
+      linkForm[id] = { target: '', relation: 'reinforce', reason: '' };
+    }
+    function submitLink(id) {
+      const f = linkForm[id] || {};
+      if (!f.target) { toast('先选一条前情研判', 'error'); return; }
+      return run(id, async () => {
+        await api(`/api/verdicts/${id}/chain`, { related_verdict_id: f.target, relation: f.relation, reason: (f.reason || '').trim() });
+        delete linkForm[id];
+        toast('事件链已关联', 'success');
+      });
+    }
+    function unlink(id) {
+      return run(id, async () => {
+        const d = await apiDelete(`/api/verdicts/${id}/chain`);
+        if (d && d.detail) throw new Error(d.detail);
+        toast('已解除事件链关联', 'success');
+      });
+    }
+
     function review(id, humanVerdict) {
       const note = (forms[id] || {}).note || '';
       return run(id, async () => {
@@ -138,9 +186,10 @@ export const VerdictPanel = {
       : `${summary.value.correct || 0}/${(summary.value.correct || 0) + (summary.value.wrong || 0)} 明确裁决`;
 
     return {
-      status, entries, summary, loading, error, forms, detailOpen, reReview, busy, fetching,
+      status, entries, groups, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm,
       load, filter, fetchPriceRef, review, saveWindow, reviewMeta, chainMeta, jumpTo, hitRate, rateSub,
-      isIndexRef, winComplete, fmtPct,
+      entryLabel, linkCandidates, openLink, submitLink, unlink,
+      isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
     };
   },
@@ -152,6 +201,8 @@ export const VerdictPanel = {
     </div>
 
     <div class="vd-note">⚖️ 指数涨跌 ≠ 判断对错：利好出尽也会跌，短期没反应也可能是未发酵或被降温。行情只作证据，最终裁决权在你；「无法判定/未发酵/被覆盖」不计入命中率分母。</div>
+
+    <div v-if="showChainHint" class="vd-note vd-note-chain">💡 <b>同一件事的新闻可以串起来看</b>：还有 {{ unlinkedCount }} 条研判没串进事件链。如果两条新闻是同一件事的进展（比如先出政策、后出细则，或先报订单、后报取消），在<b>较新那条</b>卡片上点「🔗 关联前情」，选较早那条，两条就会成组显示。分析时系统也会自动尝试串链，没串上的才需要你手动补。</div>
 
     <div class="vd-summary">
       <div class="vd-chip">研判总数<strong>{{ summary.total || 0 }}</strong></div>
@@ -176,7 +227,10 @@ export const VerdictPanel = {
       :text="status === 'all' ? '台账还没有研判记录' : '该状态下没有记录'"
       hint="在「深度分析」解读一条重大新闻，结论会自动建档并给出验证窗口（非重大不建档）"></empty-state>
 
-    <div v-for="e in entries" :key="e.id" :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due', 'vd-card-reviewed': !!e.review }">
+    <template v-for="g in groups" :key="g.key">
+    <div class="vd-group" :class="{ 'vd-group-multi': g.list.length > 1 }">
+      <div v-if="g.list.length > 1" class="vd-group-head">🔗 事件链组 · {{ g.list.length }} 条相关研判（同一条故事线，增强/削弱/覆盖关系见各卡）</div>
+    <div v-for="e in g.list" :key="e.id" :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due', 'vd-card-reviewed': !!e.review }">
       <div class="vd-head">
         <verdict-badge :value="e.verdict"></verdict-badge>
         <confidence-badge :value="e.confidence"></confidence-badge>
@@ -212,12 +266,13 @@ export const VerdictPanel = {
 
       <div v-if="e.verdict_reasoning" class="vd-reason">🧭 {{ e.verdict_reasoning }}</div>
 
-      <!-- 事件链：前情关联与后续事件（增强/削弱/覆盖/独立） -->
+      <!-- 事件链：前情关联与后续事件（增强/削弱/覆盖/独立）+ 手动关联兜底 -->
       <div v-if="e.chain || (e.chain_links && e.chain_links.length)" class="vd-chain">
         <div v-if="e.chain" class="vd-chain-row">🔗 前情：
           <span class="vd-chain-tag" :style="{ color: chainMeta(e.chain.relation)[1], borderColor: chainMeta(e.chain.relation)[1] }">{{ chainMeta(e.chain.relation)[0] }}</span>
           <button class="vd-link" @click="jumpTo(e.chain.related_verdict_id)">{{ e.chain.related_verdict_id }}</button>
           <span v-if="e.chain.reason" class="vd-chip-sub">{{ e.chain.reason }}</span>
+          <button class="vd-toggle" title="解除本条与前情的关联（不影响裁决与命中率）" :disabled="busy[e.id]" @click="unlink(e.id)">解除关联</button>
           <div v-if="e.chain.combined_view" class="vd-chain-combined">合成看法：{{ e.chain.combined_view }}</div>
         </div>
         <div v-for="l in (e.chain_links || [])" :key="l.id" class="vd-chain-row">后续事件：
@@ -226,6 +281,25 @@ export const VerdictPanel = {
           <span class="vd-chip-sub">{{ (l.created_at || '').slice(0, 10) }}</span>
           <span v-if="l.relation === 'override'" class="vd-chip-sub" style="color:var(--warn)">前事件影响可能被取代，可裁决「被覆盖」</span>
         </div>
+      </div>
+      <div class="vd-chain-manual">
+        <template v-if="linkForm[e.id]">
+          <div class="vd-chain-guide">串链三步：① 选一条<b>更早的</b>研判当前情 → ② 选本条新闻对它的影响（新证据支持=增强 / 矛盾=削弱 / 取代=覆盖）→ ③ 确认。串好后两条成组显示，随时可解除。</div>
+          <select class="input vd-link-target" v-model="linkForm[e.id].target">
+            <option value="" disabled>① 前情选哪条？（更早的那条）</option>
+            <option v-for="c in linkCandidates(e.id)" :key="c.id" :value="c.id">{{ entryLabel(c) }}</option>
+          </select>
+          <select class="input vd-link-relation" v-model="linkForm[e.id].relation">
+            <option value="reinforce">② 增强前事件</option>
+            <option value="weaken">② 削弱前事件</option>
+            <option value="override">② 覆盖前事件</option>
+            <option value="independent">② 相关但独立</option>
+          </select>
+          <input class="input vd-link-reason" v-model="linkForm[e.id].reason" placeholder="③ 一句话说明两条新闻的关系（可选）" />
+          <button class="btn btn-secondary btn-xs" :disabled="busy[e.id]" @click="submitLink(e.id)">确认串链</button>
+          <button class="vd-toggle" @click="delete linkForm[e.id]">取消</button>
+        </template>
+        <button v-else-if="!e.chain" class="vd-chain-cta" title="两条新闻讲同一件事的进展？串成一条故事线，成组查看" @click="openLink(e.id)">🔗 关联前情<span class="vd-chain-cta-sub">这条是上面某条新闻的后续？串起来</span></button>
       </div>
 
       <!-- 行情参考：指数主口径 + 预期幅度偏差 + 个股辅助 -->
@@ -337,5 +411,7 @@ export const VerdictPanel = {
         <div class="vd-excerpt">{{ e.news_excerpt || '（无原文摘要）' }}</div>
       </div>
     </div>
+    </div>
+    </template>
   </div>`,
 };

@@ -76,7 +76,7 @@ graph TD
 
     subgraph CAP["③ 能力层"]
         AGENTS["3 Agent 链<br/>Ingestion → Analysis → Scoring"]
-        TOOLS["43 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
+        TOOLS["45 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
     end
 
     subgraph INFRA["④ 基础设施"]
@@ -119,7 +119,7 @@ graph TD
     class A p0;
 ```
 
-> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 43 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
+> **看图说话**：6 条业务通路从 API 入口进来 → 调度层决定走哪条 Agent 链 → 3 Agent 顺序执行、把重活委托给 45 工具 → 工具落在检索/LLM/防幻觉/KB 基础设施上 → 产出结构化结论+评分+防幻觉报告。
 > ⭐ **A 新闻解读是 P0**（红框）；实线=走 Orchestrator 编排，虚线=旁路（KB问答直连检索、K线直连 AnalysisAgent、复盘直调台账工具）；深度研究(Bp) 独有 5 阶段 Pipeline；F 是 A 的验证回路（建档→到期→人工裁决）。
 
 ### 通路 A：新闻解读 ⭐ 最高优先级
@@ -216,12 +216,15 @@ POST /api/verdicts/{id}/price-ref   → 委托 fetch_verdict_price_ref（同步 
                                          + magnitude_check（预期幅度区间 vs 指数实际涨跌偏差，仅反应窗）；个股降为辅助参考 stock_ref
 POST /api/verdicts/{id}/review      → 委托 review_news_verdict（correct/wrong/inconclusive/unfermented/superseded）
 POST /api/verdicts/{id}/window      → update_window（重算 due_at，已裁决拒改，原窗口留证）
+POST /api/verdicts/{id}/chain       → 委托 link_verdict_chain（人工关联前情，机器漏连时人补上）
+DELETE /api/verdicts/{id}/chain     → 委托 unlink_verdict_chain（解除关联，双向摘链）
 
 台账: source/verdict_ledger.json（不可再生：人工裁决与行情快照是观测事实）
 双阶段: verification 短期反应窗（trading 3-10）+ fermentation 发酵窗（calendar 15-60，缺失补默认 30），
         各自到期日与行情快照（price_ref / ferment_price_ref）；发酵窗锚定首次建档日，重析不漂移
-事件链: 分析时 find_active_related 注入在途前情 → LLM 判 chain_relation（reinforce/weaken/override/independent）
-        → 建档落盘 chain + 被关联条目 chain_links 反向链接；override 不自动关闭旧条目（人裁决 superseded）
+事件链: 分析时 find_active_related 全量注入在途前情（不预筛，相关性由 LLM 判）→ chain_relation（reinforce/weaken/override/independent）
+        → 建档落盘 chain + 被关联条目 chain_links 反向链接；override 不自动关闭旧条目（人裁决 superseded）；
+        人工 link/unlink 兜底（已裁决条目也可关联，不影响命中率）；复盘页连通分量成链组视图
 标的: resolve_target 反查 stocks_extended.json + STOCK_MAP → A/HK/UNLISTED/UNKNOWN（不猜代码）
 到期: calendar 精确加天数；trading 用交易日历（market.trading_calendar，指数 K 线行反推）数真实交易日；
       user_feed 覆盖到期日→精确，mock 日历/无日历→ceil(days*7/5)+1 近似 + due_is_estimate 标记

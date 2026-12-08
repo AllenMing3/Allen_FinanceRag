@@ -65,13 +65,14 @@ CAPABILITY_MAP = {
         "说明": "新闻解读 + 话题调研。Agent链: AnalysisAgent → ScoringAgent；verdict 输出方向×强度分层（verdict_grade: major/moderate/minor），幅度区间非对称（下限承诺方向）且 grade 乘数传导进温度；话题批次先过信息减法层（services/info_filter.py：转载合并+旧闻剔除）；新闻通路注入两市成交额市场环境（services/market.py 流动性背景支撑幅度判断）+ prompt 输出前 self_check 自检清单",
     },
     "研判复盘闭环": {
-        "tools": ["record_news_verdict", "fetch_verdict_price_ref", "review_news_verdict"],
+        "tools": ["record_news_verdict", "fetch_verdict_price_ref", "review_news_verdict",
+                  "link_verdict_chain", "unlink_verdict_chain"],
         "入口": "financial_rag/tools/analysis/verdict_tools.py",
         "实现": "financial_rag/services/verdict.py  ← 台账状态机/到期计算/命中率",
         "子模块": {
             "验证窗口 schema": "prompts/domain.py NEWS_ASSESSMENT_SYSTEM → verification（短期反应窗 trading 3-10）+ fermentation（发酵窗 calendar 15-60）+ chain_relation 字段",
             "窗口软校验": "services/analysis_contract.py → _normalize_verification / _normalize_fermentation（越界 clamp，不重试）+ _normalize_chain_relation（非法丢弃）",
-            "事件链": "services/verdict.py find_active_related（在途前情匹配）→ analysis 注入 {active_events} → record 落盘 chain/chain_links（override 不自动关闭旧条目）",
+            "事件链": "services/verdict.py find_active_related（全量在途注入不预筛，相关性 LLM 判）→ analysis 注入 {active_events} → record 落盘 chain/chain_links（override 不自动关闭旧条目）；link_chain/unlink_chain 人工关联兜底，复盘页链组视图",
             "标的解析": "services/verdict.py resolve_target ← stocks_extended.json + STOCK_MAP",
             "行情参考": "datasources/tushare_client.fetch_stock_kline（港股/未上市诚实标不可用）；fetch_verdict_price_ref phase=reaction/fermentation 双阶段各自拉行情",
             "台账存储": "data/knowledge_base/source/verdict_ledger.json（不可再生）",

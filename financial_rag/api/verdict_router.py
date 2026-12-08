@@ -7,6 +7,8 @@ Endpoints:
 - POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池；phase 双阶段）
 - POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定/未发酵/被覆盖）
 - POST /api/verdicts/{id}/window          改验证窗口/口径，重算到期日
+- POST /api/verdicts/{id}/chain           人工关联事件链（机器漏连时人补上）
+- DELETE /api/verdicts/{id}/chain         人工解除事件链
 
 写端点经注册工具委托（与 /api/chat/followup 同 precedent）；
 台账读取与改窗口是纯持久化，直调 service。
@@ -17,7 +19,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 from financial_rag.api.app_state import _state, _ensure_init
-from financial_rag.api.models import VerdictReviewRequest, VerdictWindowRequest
+from financial_rag.api.models import VerdictReviewRequest, VerdictWindowRequest, VerdictChainLinkRequest
 from financial_rag.services import verdict as ledger
 
 logger = logging.getLogger(__name__)
@@ -112,3 +114,31 @@ async def api_update_verdict_window(verdict_id: str, req: VerdictWindowRequest):
         raise HTTPException(404, f"研判记录不存在: {verdict_id}")
     logger.info(f"[API] /verdicts/{verdict_id}/window → 到期 {entry['due_at']}")
     return {"verdict_id": verdict_id, "entry": entry}
+
+
+# ===================== 人工事件链 =====================
+
+
+@router.post("/api/verdicts/{verdict_id}/chain")
+async def api_link_verdict_chain(verdict_id: str, req: VerdictChainLinkRequest):
+    """人工关联事件链：本条 → 前情（reinforce/weaken/override/independent），双向落盘。"""
+    await asyncio.to_thread(_ensure_init)
+    logger.info(f"[API] /verdicts/{verdict_id}/chain → {req.related_verdict_id} ({req.relation})")
+    result = await asyncio.to_thread(
+        _call_tool, "link_verdict_chain",
+        verdict_id=verdict_id, related_verdict_id=req.related_verdict_id,
+        relation=req.relation, reason=req.reason,
+    )
+    # 目标条目的反向链接也变了，回全量列表供前端刷新链组视图
+    result["entries"] = await asyncio.to_thread(ledger.list_entries, "all", 0)
+    return result
+
+
+@router.delete("/api/verdicts/{verdict_id}/chain")
+async def api_unlink_verdict_chain(verdict_id: str):
+    """人工解除事件链：清本条前情关联，并从目标摘掉反向链接。"""
+    await asyncio.to_thread(_ensure_init)
+    logger.info(f"[API] DELETE /verdicts/{verdict_id}/chain")
+    result = await asyncio.to_thread(_call_tool, "unlink_verdict_chain", verdict_id=verdict_id)
+    result["entries"] = await asyncio.to_thread(ledger.list_entries, "all", 0)
+    return result

@@ -95,6 +95,13 @@ class VerdictReviewRequest(BaseModel):
     note: str = ""
 
 
+class VerdictChainLinkRequest(BaseModel):
+    """人工关联事件链：本条 → 前情条目（机器漏连时人补上）。"""
+    related_verdict_id: str
+    relation: str           # reinforce | weaken | override | independent
+    reason: str = ""
+
+
 class VerdictWindowRequest(BaseModel):
     """改验证窗口：None 表示该项不改（部分更新）。"""
     horizon_days: Optional[int] = None

@@ -119,7 +119,7 @@ def _build_active_events(cases: list) -> str:
     空样本诚实标注“无在途”；id 透出供 LLM 在 chain_relation 中引用（禁止编造）。
     """
     if not cases:
-        return "（当前无在途相关重大事件研判，chain_relation 请输出 null；不要编造前情）"
+        return "（当前无在途重大事件研判，chain_relation 请输出 null；不要编造前情）"
     verdict_cn = {"bullish": "利好", "bearish": "利空", "neutral": "中性"}
     grade_cn = {"major": "重大", "moderate": "中等", "minor": "轻微"}
     lines = []

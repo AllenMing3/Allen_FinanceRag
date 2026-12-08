@@ -97,8 +97,8 @@ def analyze_news_text(
         _target_hint = (_first.get("name", "") if isinstance(_first, dict) else str(_first)).strip()
     hist_cases = verdict_ledger.find_similar_verdicts(pre_event, target_name=_target_hint, news_text=text)
     historical_cases = _build_historical_cases(hist_cases)
-    # 事件链前情：观察期内的在途相关研判注入，LLM 判增强/削弱/覆盖/独立（chain_relation）
-    active_cases = verdict_ledger.find_active_related(pre_event, target_name=_target_hint, news_text=text)
+    # 事件链前情：观察期内全部在途研判注入（不预筛，相关性由 LLM 判），输出 chain_relation
+    active_cases = verdict_ledger.find_active_related(news_text=text)
     active_events = _build_active_events(active_cases)
     logger.info(f"[analyze_news] 判断增强: 事件框架={pre_event}, 历史同类佐证={len(hist_cases)}条, 在途前情={len(active_cases)}条")
 
