@@ -10,7 +10,7 @@
 契约：
   - rule_magnitude 方向性区间：近端固定 0.65c（不随 u 放宽），远端 0.4c→0.8c 随 u 放宽
   - bearish 镜像两端恒负且有序；neutral 保持对称 ±0.3(1+u)
-  - grade 乘数 major 1.6 / moderate 1.0 / minor 0.55；缺失/非法 → 1.0 回落旧行为
+  - grade 乘数 major 2.0 / moderate 1.0 / minor 0.55；缺失/非法 → 1.0 回落旧行为
   - synthesize 透传 verdict_grade，trace.magnitude 记 grade_factor，
     major/minor 融合区间中心显著分离（≥1.5 倍）
   - NEWS prompt 幅度指引：两端同号禁跨零 / 下限不贴 0 / grade 幅度锚点
@@ -62,10 +62,10 @@ class TestAsymmetricBand:
 
 class TestGradeFactor:
     def test_grade_spread_major_vs_minor(self):
-        """同重大性下 major/minor 区间中心比 ≈ 1.6/0.55，分层真正传导进温度。"""
+        """同重大性下 major/minor 区间中心比 ≈ 2.0/0.55，分层真正传导进温度。"""
         maj = judgment.rule_magnitude("policy_regulation", "bullish", _MAT, grade="major")
         mnr = judgment.rule_magnitude("policy_regulation", "bullish", _MAT, grade="minor")
-        assert _mid(maj) / _mid(mnr) == pytest.approx(1.6 / 0.55, rel=0.01)
+        assert _mid(maj) / _mid(mnr) == pytest.approx(2.0 / 0.55, rel=0.01)
 
     def test_grade_missing_or_illegal_fallback(self):
         """缺失/非法 grade → 乘数 1.0，与 moderate 一样回落纯重大性口径。"""
@@ -89,7 +89,7 @@ class TestSynthesizeGradeSeparation:
 
         maj, mnr = run("major"), run("minor")
         assert _mid(maj["star50_impact"]["magnitude_pct"]) >= 1.5 * _mid(mnr["star50_impact"]["magnitude_pct"])
-        assert maj["judgment_trace"]["magnitude"]["grade_factor"] == 1.6
+        assert maj["judgment_trace"]["magnitude"]["grade_factor"] == 2.0
         assert mnr["judgment_trace"]["magnitude"]["grade_factor"] == 0.55
         assert "grade乘数" in maj["star50_impact"]["magnitude_basis"]
 

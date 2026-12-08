@@ -129,7 +129,7 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         star50_context=star50_context or "（无映射信息）",
         event_framework=event_framework or "（无专项框架，按通用维度分析）",
         historical_cases=historical_cases or "（暂无历史同类样本）",
-        active_events=active_events or "（当前无在途相关重大事件研判）",
+        active_events=active_events or "（当前无在途重大事件研判）",
         market_context=market_context or "（两市成交额数据暂缺）",
     )
     return _run_llm_assessment(
@@ -137,7 +137,7 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         system=NEWS_ASSESSMENT_SYSTEM, user_template=NEWS_ASSESSMENT_USER,
         fallback_system=NEWS_ASSESSMENT_FALLBACK_SYSTEM,
         json_instruction="请输出 JSON 分析结果。", fallback_instruction="请给出你的分析。",
-        json_max_tokens=1200, fallback_max_tokens=800,
+        json_max_tokens=2000, fallback_max_tokens=800,
         parse_freetext=_text_to_structured_news, input_text_len=len(text),
     )
 
@@ -169,7 +169,7 @@ def _llm_topic_assessment(llm, topic: str, items: list, combined_text: str, kb_g
         system=TOPIC_ASSESSMENT_SYSTEM, user_template=TOPIC_ASSESSMENT_USER,
         fallback_system=TOPIC_ASSESSMENT_FALLBACK_SYSTEM,
         json_instruction="请输出 JSON 研判结果。", fallback_instruction="请给出综合研判。",
-        json_max_tokens=1500, fallback_max_tokens=1000,
+        json_max_tokens=2000, fallback_max_tokens=1000,
         parse_freetext=lambda content, v, c, g="": _text_to_structured_topic(content, v, c, items, grade=g),
         input_text_len=len(combined_text),
     )

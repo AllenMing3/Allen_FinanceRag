@@ -53,6 +53,9 @@ W_RULE_IN_SELF = 0.5
 # 事件类型 → (中文名, 识别关键词, 指数幅度经验基线绝对值区间 %)
 # 基线是自研评判资产（经验值，非实测），符号由 LLM verdict 决定
 # 关键词中英双语（2026-12 修复：AI 板块一手信息大量是英文，纯中文表对英文重大新闻系统性失明）
+# 事件经验基线（2026-12 校准：用户实测"重大利好才 0.5%"）：硬科技事件（订单/产能/技术突破/
+# 产品）基线上调对齐 prompt「板块级 major +2%~+5%」锚点；旧基线 mid≈0.55 经传导/强度衰减后
+# 重大利好中心仅 0.5%，与科创50 实际弹性严重脱节。政策/制裁等板块级事件基线不动。
 EVENT_TYPES = {
     "policy_regulation": ("政策/监管", ["政策", "新政", "监管", "工信部", "发改委", "国务院",
                                       "补贴", "试点", "规划", "立法", "新规", "指导意见",
@@ -70,19 +73,19 @@ EVENT_TYPES = {
     "order_contract": ("订单/中标", ["订单", "中标", "签约", "合同", "采购", "供货",
                                     "框架协议", "协议", "大客户", "定点",
                                     "order", "contract", "procurement", "supply agreement",
-                                    "framework agreement", "purchase agreement"], (0.2, 0.9)),
+                                    "framework agreement", "purchase agreement"], (0.5, 1.9)),
     "capacity_production": ("产能/量产", ["产能", "量产", "投产", "扩产", "产线", "良率",
                                         "出货", "交付", "满产", "爬坡",
                                         "capacity", "mass production", "yield", "wafer",
-                                        "shipment", "production line", "ramp"], (0.2, 0.9)),
+                                        "shipment", "production line", "ramp"], (0.5, 1.9)),
     "tech_breakthrough": ("技术突破", ["突破", "研发成功", "流片", "首发", "全球首个", "国内首个",
                                       "专利", "制程", "性能提升", "迭代",
                                       "breakthrough", "tape-out", "tape out", "world first",
-                                      "patent", "process node", "performance gain"], (0.3, 1.5)),
+                                      "patent", "process node", "performance gain"], (0.6, 3.0)),
     "product_launch": ("产品/发布会", ["发布", "发布会", "新品", "上市", "推出", "上线",
                                       "开源", "商用",
                                       "launch", "release", "unveil", "debut",
-                                      "open-source", "open source"], (0.2, 1.0)),
+                                      "open-source", "open source"], (0.3, 1.5)),
     "ma_restructure": ("并购/重组", ["并购", "收购", "重组", "合并", "增资", "入股",
                                     "借壳", "分拆", "股权转让",
                                     "acquisition", "acquire", "merger", "restructuring",
@@ -328,16 +331,15 @@ def transmission_factor(event_type: str, materiality: dict) -> float:
     """事件影响面 → 传导系数（可解释、有界，不依赖成分股清单）。
 
     板块级事件（政策/制裁/价格战）影响整个科创板 → 满档 1.0；
-    多项硬数据（量化分 ≥25）→ 0.8；单项硬数据或行业级措辞 → 0.6；其余 → 0.5。
+    硬数据（量化分 ≥10）或行业级措辞 → 0.8（2026-12 校准：影响面超出单公司，
+    旧 0.6 把重大利好压到 0.5% 量级）；其余 → 0.5。
     粗粒度分档不区分龙头与尾部公司，此局限在 magnitude_basis 明示。
     """
     if event_type in _SECTOR_LEVEL:
         return 1.0
     quant = materiality.get("quant_score", 0) or 0
-    if quant >= 25:
-        return 0.8
     if quant >= 10 or materiality.get("sector_wording"):
-        return 0.6
+        return 0.8
     return 0.5
 
 
@@ -481,7 +483,8 @@ def _sign(verdict: str) -> int:
 
 # verdict_grade → 幅度强度乘数：强度分层传导进温度，重大利好与轻微利好必须拉开差距
 # 与重大性强度系数并存不合并：重大性 = 证据硬度（规则量），grade = LLM 综合强度判断
-_GRADE_MAG_FACTOR = {"major": 1.6, "moderate": 1.0, "minor": 0.55}
+# major 1.6→2.0（2026-12 校准：对齐 prompt「major 中心≈moderate 1.5-2 倍」锚点上沿）
+_GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
 
 
 def rule_magnitude(event_type: str, verdict: str, materiality: dict,
