@@ -90,6 +90,7 @@ def analyze_news_text(
     from financial_rag import prompts
     from financial_rag.services import verdict as verdict_ledger
     event_framework = prompts.render_event_framework(pre_event)
+    next_node_playbook = prompts.render_next_node_playbook(pre_event)
     _companies = entities_clean.get("companies") or []
     _target_hint = ""
     if _companies:
@@ -116,7 +117,7 @@ def analyze_news_text(
     import time as _time
     _t_assess = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, star50_context, event_framework, historical_cases, market_context=market_context, active_events=active_events)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, star50_context, event_framework, historical_cases, market_context=market_context, active_events=active_events, next_node_playbook=next_node_playbook)
     else:
         assessment, structured = _heuristic_assessment(text, doc_type, metrics_clean, entities_clean)
         confidence = ""

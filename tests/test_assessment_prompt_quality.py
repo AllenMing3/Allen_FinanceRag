@@ -94,9 +94,11 @@ def _valid_data(**over):
         "verification": {"horizon_days": 5, "horizon_type": "trading",
                          "criteria": "看5个交易日内股价是否上行", "target": "英伟达"},
         # 下一个重要节点已进主路径契约（缺失会回落系统兜底并留软警告；
-        # 2026-12 内容校验：空转节点/与验证窗口同窗同型会被判无效，基线用真实事件）
-        "next_node": {"in_days": 10, "horizon_type": "trading",
-                      "event": "Q3财报披露", "criteria": "看营收是否兑现30%增长"},
+        # 2026-12 内容校验：空转节点/与验证窗口同窗同型会被判无效，基线用真实事件；
+        # 2026-12 依据脚手架：dimension/basis 必填，news_stated 需原文逐字 evidence）
+        "next_node": {"dimension": "type_norm", "in_days": 10, "horizon_type": "trading",
+                      "event": "Q3财报披露", "criteria": "看营收是否兑现30%增长",
+                      "basis": "业绩兑现是本次判断能否成立的最直接验证", "evidence": ""},
     }
     data.update(over)
     return data

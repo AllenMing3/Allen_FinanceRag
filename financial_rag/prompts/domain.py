@@ -744,6 +744,66 @@ def render_event_framework(event_type: str) -> str:
     return EVENT_REASONING_FRAMEWORK.get(event_type) or EVENT_REASONING_FRAMEWORK["other"]
 
 
+# 下一个重要节点候选清单（自研评判资产）：按事件类型给「后续节点通常长什么样 / 何时该给 null」，
+# 注入 USER 的 {next_node_playbook}。作用是给 LLM 找节点的维度，避免它凭空编一个；
+# 清单是常识候选方向而非事实，禁止照抄或据此编造具体日期。
+NEXT_NODE_PLAYBOOK = {
+    "policy_regulation": (
+        "典型后续节点：配套细则或执行口径出台、征求意见截止、首批试点或名单公布、补贴与准入实际落地。\n"
+        "该给 null：只有原则性表述或长期规划，新闻里没有任何落地时点。"
+    ),
+    "sanction_restrict": (
+        "典型后续节点：管制生效日或缓冲期结束、豁免与修订清单公布、国产替代方的验证或订单进展、对方反制措施。\n"
+        "该给 null：仅传闻或拟议阶段，没有生效时点。"
+    ),
+    "earnings": (
+        "典型后续节点：下期财报或业绩预告、正式年报与审计意见、公司指引调整、同行可比公司业绩。\n"
+        "该给 null：一次性事件，新闻里没有后续披露节点。"
+    ),
+    "order_contract": (
+        "典型后续节点：交付与验收、确认收入时点、框架协议转正式合同、追加或后续订单。\n"
+        "该给 null：只是意向或框架，新闻里没有交付或确认时点。"
+    ),
+    "capacity_production": (
+        "典型后续节点：投产或量产时点、良率爬坡与满产、首批出货、下游客户导入验证。\n"
+        "该给 null：只提规划产能，没有投产或出货时点。"
+    ),
+    "tech_breakthrough": (
+        "典型后续节点：客户验证或流片结果、量产与商用时点、竞品追平、专利或标准落地。\n"
+        "该给 null：实验室阶段成果，新闻里没有兑现路径。"
+    ),
+    "product_launch": (
+        "典型后续节点：上市开售或首批交付、销量与订单数据、生态或客户接入、竞品发布。\n"
+        "该给 null：只有发布会，没有上市或交付时点。"
+    ),
+    "ma_restructure": (
+        "典型后续节点：监管审批或问询回复、交割与并表、业绩承诺兑现、整合进展。\n"
+        "该给 null：只是意向或停牌，没有审批或交割时点。"
+    ),
+    "accident_litigation": (
+        "典型后续节点：处罚决定或判决、复产或召回完成、整改验收、监管后续检查。\n"
+        "该给 null：仅立案或调查，没有处理时点。"
+    ),
+    "shareholding": (
+        "典型后续节点：减持计划实施或届满、解禁日、回购进展与注销、质押到期。\n"
+        "该给 null：只是计划公告，没有实施或到期时点。"
+    ),
+    "price_change": (
+        "典型后续节点：同行跟涨跟跌、成本端变化、份额或毛利率数据、后续调价。\n"
+        "该给 null：单家促销或一次性调价，没有行业后续。"
+    ),
+    "other": (
+        "典型后续节点：先看新闻原文有没有提到后续事件或时点；其次按事件类型惯例找兑现节点（披露/交付/审批/生效）。\n"
+        "该给 null：新闻里没有可观测的后续节点——宁可不给，也不要凑一个。"
+    ),
+}
+
+
+def render_next_node_playbook(event_type: str) -> str:
+    """按事件类型取后续节点候选清单；未知类型回落 other。注入 USER 的 {next_node_playbook}。"""
+    return NEXT_NODE_PLAYBOOK.get(event_type) or NEXT_NODE_PLAYBOOK["other"]
+
+
 NEWS_ASSESSMENT_SYSTEM = """你是专业的 AI/科技行业分析师。请对以下新闻进行深度结构化分析。
 
 <analysis_framework>
@@ -810,7 +870,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 3. 强度匹配：verdict_grade 与 severity 分布、重大性锚点一致，major 有 severity≥4 信号支撑
 4. 幅度合理：区间与 verdict 同号、与 grade 拉开差距，并结合「市场环境」成交额放量/缩量说明流动性放大或抑制
 5. 传导具体：事件→板块/产业链→科创50 链条具体可懂，basis 不写“影响较大”空话
-6. 节点可核对：next_node 是具体事件+相对窗口+可核对判据，没有编造绝对日期
+6. 节点有据：next_node 的 dimension 与 basis 已填；news_stated 的 evidence 是原文逐字摘录，type_norm 已标明是惯例推演而非事实
 7. 双窗不重复：fermentation 判据看中期兑现，与 verification 的短期价格反应判据不写同一句话；chain_relation 的 id 来自在途注入列表
 </self_check>
 
@@ -852,10 +912,13 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
     "combined_view": "1-2句：串联后对科创50的合成影响判断（方向与量级看法）"
   } 或 null（无在途相关事件或确实独立时）,
   "next_node": {
+    "dimension": "news_stated 或 type_norm 或 ledger_chain 或 none",
     "in_days": 1到60的整数,
     "horizon_type": "trading 或 calendar",
     "event": "1句：届时会发生什么具体事件（财报披露/政策细则落地/解禁/产品发布等真实事件）",
-    "criteria": "1句：到那个节点看什么才算数（具体指标/阈值/价格反应）"
+    "criteria": "1句：到那个节点看什么才算数（具体指标/阈值/价格反应）",
+    "basis": "1句：为什么这个节点最能改变本次判断（不是复述 event）",
+    "evidence": "dimension=news_stated 时必填：新闻原文逐字摘录，证明原文提到该后续事件；其余情况填空字符串"
   } 或 null（没有真实可期的事件时）,
   "event_type": "policy_regulation/sanction_restrict/earnings/order_contract/capacity_production/tech_breakthrough/product_launch/ma_restructure/accident_litigation/shareholding/price_change/other 十二选一",
   "star50_impact": {
@@ -883,6 +946,15 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - 若没有真实可期的事件（只有验证窗口本身），next_node 输出 null，系统会诚实兜底；
   禁止把验证窗口包装成节点事件（如"XX窗口到期"），也禁止编造不存在的事件窗口
 - 可从 watch_next 中选最有价值的一条升格为 next_node（给相对窗口与可核对判据）
+- next_node 必须先定 dimension（节点从哪来），再填内容，四选一：
+  news_stated  = 新闻原文明确提到该后续事件或时点（最强依据，evidence 必须是原文逐字摘录）
+  type_norm   = 按本类事件的惯例兑现路径推演（系统没有公告日历，这只是常识推演，不得写成事实）
+  ledger_chain = 在途重大事件研判里的下一个节点，或事件链上的后续事件
+  none        = 没有真实可期的后续事件 → next_node 整体输出 null
+- 优先从下方「后续节点候选清单」里选方向；清单是常识候选，不是事实，禁止照抄或据此编造具体日期
+- basis 必须说明「为什么是这个节点」（它如何改变本次判断），禁止复述 event、禁止写“值得关注”这类空话
+- dimension=type_norm 时，event 措辞要带推演口吻（通常/惯例/预计），不得断言具体日期或必然发生
+- dimension=news_stated 时 evidence 必须是新闻原文逐字摘录（不改写不概括）；找不到原文依据就改用 type_norm，不要硬充 news_stated
 - event_type 选最贴切的一类，无法归类填 other
 - reasoning_plan 严格控制在 50-100 字，写思考步骤与维度（不是结论复述）；这是用户理解与优化你判断的抓手，必须真实反映你的分析路径
 - star50_impact 是本条新闻对科创50指数（000688.SH）的预期影响幅度，单位 %，区间形式 [下限, 上限]
@@ -907,6 +979,9 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 
 本类事件分析框架（金融常识，按此维度与传导链条展开，不要照抄原文）：
 {event_framework}
+
+本类事件的后续节点候选清单（找 next_node 的方向；清单是常识候选而非事实，禁止照抄或据此编造具体日期）：
+{next_node_playbook}
 
 历史同类研判佐证（台账实证，仅供参考校准幅度；样本可能为空，禁止编造历史事件或照搬数字）：
 {historical_cases}

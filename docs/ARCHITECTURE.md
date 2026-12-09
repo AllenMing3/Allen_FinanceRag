@@ -134,7 +134,9 @@ POST /api/analyze/news (analysis_router.py)
             数值型抽取指标也计硬数据；不做个股映射）
             → _build_star50_context（指数口径/传导分档/重大性得分/要不要给幅度）
          1c 判断增强：prompts.render_event_framework（按事件类型给金融常识框架：
-            分析维度/传导链条/常见陷阱/幅度参考）+ verdict.find_similar_verdicts
+            分析维度/传导链条/常见陷阱/幅度参考）+ prompts.render_next_node_playbook
+            （按事件类型给「后续节点候选清单 + 何时该给 null」，给 LLM 找节点的维度）
+            + verdict.find_similar_verdicts
             （台账同类历史研判佐证，零编造：同 event_type、排除同资料、同标的/有实证优先）
          1d 市场环境：market.market_turnover_state（两市成交额 feed→mock，最新/近20日均值/放量缩量）
             → _build_market_context 渲染流动性背景（仅 user_feed 真实数据才渲染并供判幅度参考；
@@ -148,13 +150,16 @@ POST /api/analyze/news (analysis_router.py)
             risks/watch_next + verdict_reasoning/confidence_reasoning/reasoning_plan（50-100字思考步骤）/原文 evidence
             + event_type + star50_impact{magnitude_pct,basis,transmission}
             + verification{horizon_days,horizon_type,criteria,target}
-            + next_node{in_days,horizon_type,event,criteria} 或 null（只给相对窗口，无真实事件给 null）
+            + next_node{dimension,in_days,horizon_type,event,criteria,basis,evidence} 或 null
+            （dimension=news_stated 原文明示 / type_norm 类型惯例推演 / ledger_chain 在途事件链 / none 无节点；
+             只给相对窗口，news_stated 需原文逐字 evidence）
          4  judgment.synthesize 融合：KB 佐证 20%（零命中弃权）+ (规则质量 50% + LLM 置信 50%) 80%
             → 置信度标签；幅度 = 规则基线×强度×影响面分档×grade乘数 → KB 校准（零命中不校准）→ 与 LLM 预期加权融合
             → 覆盖 structured.star50_impact；未达门槛则删除该字段（不伪造幅度）
-         4b next_node 兜底：LLM 未给则优先提升 watch_next 首条观察点，否则回落验证窗口到期节点
-            （source=fallback，规则路径也有）
+         4b next_node 兜底：LLM 未给或 dimension=none 则优先提升 watch_next 首条观察点，否则回落验证窗口到期节点
+            （source=fallback + dimension=fallback，规则路径也有）
          5  软校验 _validate_assessment（_normalize_next_node：越界 clamp/绝对日期告警/
+            dimension 非法按 type_norm、basis 空话判无效回落、news_stated 的 evidence 非原文逐字则降级 type_norm/
             空转节点判无效——窗口到期类措辞或与验证窗口同窗同型且判据雷同；
             _check_star50_impact：非法幅度丢弃并告警）；前后置重大性结论翻转
             → judgment_trace.gate_mismatch 留痕 + validation_warnings 透出

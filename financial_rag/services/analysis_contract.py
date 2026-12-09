@@ -9,7 +9,7 @@ Functions:
     _normalize_verification — 验证窗口规范化
     _normalize_fermentation — 发酵窗规范化（双阶段观察的中期兑现窗）
     _normalize_chain_relation — 事件链关系规范化（id 真实性由台账建档时校验）
-    _normalize_next_node   — 下一个重要节点规范化（含空转节点识别）
+    _normalize_next_node   — 下一个重要节点规范化（含空转节点识别与依据维度校验）
     _check_star50_impact   — 科创50 幅度区间校验
     _default_verification  — 诚实默认验证窗口
     _default_fermentation  — 诚实默认发酵窗
@@ -32,6 +32,15 @@ _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
 _ABS_DATE_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{2}-\d{2}")
 # 空转节点识别：把验证窗口本身包装成「事件」不是节点，是计时器（2026-12 修复）
 _SPIN_NODE_RE = re.compile(r"窗口到期|验证窗口|窗口结束|window expir|verification window", re.IGNORECASE)
+# 节点依据维度（2026-12 脚手架）：节点从哪来——原文明示 / 类型惯例推演 / 在途事件链 / 没有节点
+_NODE_DIMENSION_ENUM = {"news_stated", "type_norm", "ledger_chain", "none"}
+# 空话 basis：说了等于没说（未说明「为什么是这个节点」）→ 判无效回落
+_VAGUE_BASIS_RE = re.compile(r"持续关注|值得关注|后续观察|待观察|保持关注|持续跟踪|观察后续进展", re.IGNORECASE)
+
+
+def _norm_ws(s: str) -> str:
+    """去空白后比对：避免 LLM 摘录时多打空格/换行导致逐字校验误判。"""
+    return re.sub(r"\s+", "", s or "")
 
 
 def _check_star50_impact(data: dict, warns: list) -> None:
@@ -186,7 +195,8 @@ def _fallback_next_node(verification: dict, watch_next: list = None) -> dict:
     """LLM 未给节点时的诚实兜底，不编造事件与日期。
 
     优先从 watch_next 提升第一条观察点为节点事件（窗口沿用验证窗口，时间非模型判断）；
-    无观察点则用验证窗口本身。source=fallback 供前端提示“系统兜底节点”。
+    无观察点则用验证窗口本身。source=fallback 供前端提示“系统兜底节点”；
+    dimension=fallback 表明该节点未经模型判断，不冒充 LLM 依据。
     """
     v = verification or {}
     days = v.get("horizon_days")
@@ -202,20 +212,36 @@ def _fallback_next_node(verification: dict, watch_next: list = None) -> dict:
         "horizon_type": htype,
         "event": wn[0][:100] if wn else "验证窗口到期",
         "criteria": (v.get("criteria") or "").strip()[:200],
+        "dimension": "fallback",
+        "basis": "系统兜底：沿用验证窗口，未给出更有价值的可期节点",
+        "evidence": "",
         "source": "fallback",
     }
 
 
-def _normalize_next_node(data: dict, warns: list) -> None:
+def _normalize_next_node(data: dict, warns: list, source_text: str = "") -> None:
     """校验并规范化 next_node（全软错：clamp/回落 + 警告，不触发重试）。
 
     只给相对窗口；LLM 写了绝对日期也不静默吞掉，留警告告知未经日历核实。
+    依据脚手架（2026-12）：dimension 说明节点从哪来、basis 说明为何是这个节点；
+    news_stated 的 evidence 必须是原文逐字摘录，否则降级 type_norm（推演而非事实）。
     """
     n = data.get("next_node")
     if not isinstance(n, dict) or not n:
         data["next_node"] = _fallback_next_node(
             data.get("verification"), data.get("watch_next"))
         warns.append("next_node 缺失，已回落系统兜底节点")
+        return
+
+    dim = (n.get("dimension") or "").strip()
+    if dim not in _NODE_DIMENSION_ENUM:
+        warns.append(f"next_node.dimension 缺失或非法: {n.get('dimension')!r}"
+                     "（契约 news_stated/type_norm/ledger_chain/none），按 type_norm 处理")
+        dim = "type_norm"
+    if dim == "none":
+        warns.append("next_node.dimension=none（无可期节点），已回落系统兜底节点")
+        data["next_node"] = _fallback_next_node(
+            data.get("verification"), data.get("watch_next"))
         return
 
     days = n.get("in_days")
@@ -242,8 +268,26 @@ def _normalize_next_node(data: dict, warns: list) -> None:
     criteria = (n.get("criteria") or "").strip()
     if not criteria:
         warns.append("next_node.criteria 为空，届时判据待人工补充")
-    if _ABS_DATE_RE.search(event + " " + criteria):
+    basis = (n.get("basis") or "").strip()
+    if not basis:
+        warns.append("next_node.basis 为空，节点依据待人工补充")
+    elif _VAGUE_BASIS_RE.search(basis):
+        warns.append("next_node.basis 是空话（未说明为何是这个节点），已回落系统兜底")
+        data["next_node"] = _fallback_next_node(
+            data.get("verification"), data.get("watch_next"))
+        return
+    if _ABS_DATE_RE.search(event + " " + criteria + " " + basis):
         warns.append("next_node 写了绝对日期（契约只允许相对窗口），该日期未经日历核实")
+
+    evidence = (n.get("evidence") or "").strip()
+    if dim == "news_stated":
+        if not evidence:
+            warns.append("next_node.dimension=news_stated 但 evidence 为空，降级为 type_norm")
+            dim = "type_norm"
+        elif source_text and _norm_ws(evidence) not in _norm_ws(source_text):
+            warns.append("next_node.evidence 未在原文找到逐字依据，news_stated 降级为 type_norm")
+            dim = "type_norm"
+
     # 内容校验（2026-12 修复）：格式合法不等于内容有效。
     # 空转词（窗口到期类）或与验证窗口同窗同型且判据雷同 → 判无效，回落系统兜底。
     v = data.get("verification") or {}
@@ -256,6 +300,9 @@ def _normalize_next_node(data: dict, warns: list) -> None:
         return
     n["event"] = event[:100]
     n["criteria"] = criteria[:200]
+    n["basis"] = basis[:200]
+    n["evidence"] = evidence[:200] if dim == "news_stated" else ""
+    n["dimension"] = dim
     n["source"] = "llm"
 
 
@@ -327,7 +374,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         _normalize_verification(data, source_text, warns)
         _normalize_fermentation(data, warns)
         _normalize_chain_relation(data, warns)
-        _normalize_next_node(data, warns)
+        _normalize_next_node(data, warns, source_text)
         _check_star50_impact(data, warns)
     else:
         subs = data.get("sub_topics") or []

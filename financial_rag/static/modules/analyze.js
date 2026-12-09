@@ -130,6 +130,17 @@ export const AnalyzePanel = {
     const sOf = (d) => (d && d.structured) || {};
     const magOf = (d) => star50Magnitude(d && d.star50_impact);
     const nextNodeOf = (d) => (d && d.next_node) || sOf(d).next_node;
+    // 节点依据维度：原文明示（强）/ 类型惯例推演（弱）/ 在途事件链 / 系统兜底
+    const NODE_DIM = {
+      news_stated: ['新闻原文提到', 'var(--ok)'],
+      type_norm: ['按事件类型惯例推演', 'var(--text3)'],
+      ledger_chain: ['在途事件链', 'var(--text2)'],
+      fallback: ['系统兜底', 'var(--text3)'],
+    };
+    const nodeDimMeta = (n) => {
+      const key = (n && n.dimension) || (n && n.source === 'fallback' ? 'fallback' : 'type_norm');
+      return NODE_DIM[key] || ['依据未标注', 'var(--text3)'];
+    };
     const fmtRange = (r) => Array.isArray(r) ? `${r[0]}% ~ ${r[1]}%` : '缺失';
     // 历史同类佐证一行（台账实证）：预测幅度 vs 实际行情 + 人工裁决，mock 显式标注
     const histCase = (c) => {
@@ -172,7 +183,7 @@ export const AnalyzePanel = {
       topicInput, topicCount, topicLoading, topicStep, topicResult, topicError, analyzeTopic,
       history, historyError, loadHistory,
       IMPACT_DIMS, TREND_LABELS,
-      sOf, magOf, nextNodeOf, fmtRange, histCase, entName, signalColor, signalArrow, sentColor,
+      sOf, magOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow, sentColor,
       chainRelOf, chainMeta, chainPrior,
       histType, histColor, secs, gotoPanel, heroStyle, hasHeroSide, dirColor, hasWatch, hasTopicSide,
     };
@@ -254,6 +265,7 @@ export const AnalyzePanel = {
             </div>
             <div class="az-side-event">{{ nextNodeOf(newsResult).event || '待补充' }}</div>
             <div v-if="nextNodeOf(newsResult).criteria" class="az-side-sub">届时看：{{ nextNodeOf(newsResult).criteria }}</div>
+            <div v-if="nextNodeOf(newsResult).basis" class="az-side-sub">依据：<span :style="{ color: nodeDimMeta(nextNodeOf(newsResult))[1] }">{{ nodeDimMeta(nextNodeOf(newsResult))[0] }}</span> · {{ nextNodeOf(newsResult).basis }}</div>
             <div class="az-side-note">相对窗口，非公告日历日期；到期去「研判复盘」页裁决</div>
           </div>
 

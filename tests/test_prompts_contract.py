@@ -121,11 +121,13 @@ class TestAssessmentPlaceholderContract:
                       entities="{}", star50_context="(无映射)",
                       event_framework="事件框架注入", historical_cases="历史佐证注入",
                       active_events="在途前情注入样例",
+                      next_node_playbook="节点清单注入样例",
                       market_context="市场环境注入样例")
         for instruction in ("请输出 JSON 分析结果。", "请给出你的分析。"):
             out = prompts.NEWS_ASSESSMENT_USER.format(instruction=instruction, **kwargs)
             assert "新闻注入样例" in out
             assert "事件框架注入" in out
+            assert "节点清单注入样例" in out
             assert "历史佐证注入" in out
             assert "在途前情注入样例" in out
             assert "市场环境注入样例" in out
@@ -147,7 +149,7 @@ class TestAssessmentSchemaLock:
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
         for field in ("verdict", "confidence", "impact", "key_signals",
                       "analysis", "risks", "watch_next",
-                      "event_type", "star50_impact", "next_node", "reasoning_plan",
+                      "event_type", "star50_impact", "next_node", "dimension", "reasoning_plan",
                       "verification", "fermentation", "chain_relation"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺字段 {field}"
 
