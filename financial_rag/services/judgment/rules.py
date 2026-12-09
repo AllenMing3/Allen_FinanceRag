@@ -1,0 +1,288 @@
+"""规则打分：事件分类 / 重大性硬门槛 / 传导系数 / KB 佐证 / 规则质量 / 置信度映射。
+
+只读 assets.py 的资产表与常量；不做幅度与融合（见 magnitude.py / synthesize.py）。
+"""
+import re
+
+from financial_rag.services.judgment.assets import (
+    EVENT_TYPES, MATERIALITY_THRESHOLD, _EVENT_PATTERNS, _SECTOR_LEVEL, _SECTOR_WORDING_RE,
+)
+
+# 量化数据识别（金额 / 比例 / 倍数与产能，中英双语：$35.1 billion / 5 billion yuan / 30,000 wafers 等）
+_AMOUNT_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:亿元|亿|万元|万|亿美元|百万|千万)"
+    r"|[$¥￥]\s*\d+(?:\.\d+)?(?:\s*(?:billion|million|trillion|bn|mn|[BMT]))?"
+    r"|\d+(?:\.\d+)?\s*(?:billion|million|trillion|bn|mn|yuan|RMB)",
+    re.IGNORECASE)
+_RATIO_RE = re.compile(r"\d+(?:\.\d+)?\s*%|百分之\d+|\d+(?:\.\d+)?\s*percent", re.IGNORECASE)
+_MULTIPLE_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:倍|纳米|nm|GW|MW|万片|万台|万套|颗|PFLOPS|TOPS"
+    r"|wafers?|TFLOPS|GHz|MHz|fold|times|x)",
+    re.IGNORECASE)
+_FIRST_HAND_RE = re.compile(r"营收|净利|毛利|出货|产能|订单|研发|财报|同比|环比")
+_NUM_RE = re.compile(r"\d")
+
+# 澄清/否认/传闻语境：事件未经证实，重大性应降级
+# （"公司澄清被制裁传闻" ≠ 制裁落地）。中英双语，英文词带字母边界。
+_CLARIFICATION_RE = re.compile(
+    r"澄清|否认|辟谣|谣言|不实|误传|传闻|假消息|子虚乌有|尚未证实|未经证实"
+    r"|(?<![A-Za-z])(?:denies|denied|rumor|rumour|debunk|clarif\w*|unfounded|hoax|false report)(?![A-Za-z])",
+    re.IGNORECASE)
+
+# ---------------------------------------------------------------------------
+# 事件分类与重大性硬门槛
+# ---------------------------------------------------------------------------
+
+def classify_event(text: str, title: str = None) -> tuple:
+    """事件类型识别：白名单关键词加权计分，最高者胜出，无命中 → other。
+
+    计分原则（比纯命中计数更深）：
+    - 标题/导语（title 或正文前 60 字）命中 ×3——编辑提炼的要点最能代表事件性质
+    - 正文命中边际递减（封顶 3）——重复刷词不代表重要，正文顺带提"订单"不该劫持分类
+    """
+    text = text or ""
+    lead = title if title else text[:60]
+    best, best_score, matched = "other", 0, []
+    for etype, pattern in _EVENT_PATTERNS.items():
+        hits = pattern.findall(text)
+        score = 3 * len(pattern.findall(lead)) + min(len(hits), 3)
+        if score > best_score:
+            best, best_score, matched = etype, score, sorted(set(hits))[:6]
+    return best, matched
+
+
+def score_materiality(text: str, metrics: dict = None,
+                      event_type: str = "other") -> dict:
+    """重大性硬门槛（自研规则，不交给 LLM 主观判断，也不依赖成分股清单）。
+
+    计分：白名单事件 +30；板块级事件 +15；行业级措辞 +10；
+          量化数据最高 +30（正文正则 + 抽取到的数值型指标）；
+          短文 -20（仅非板块级且无量化时）。
+    门槛 40：板块级事件裸命中即过，其他白名单事件需至少一个硬信号。
+    2026-12 修复：metrics 此前是死参数（收了不用），现在数值型指标真参与计分；
+    非数值 value（原文片段/型号）不计分；entities 死参数已删。
+    """
+    text = text or ""
+    reasons, score = [], 0
+
+    label = EVENT_TYPES.get(event_type, EVENT_TYPES["other"])[0]
+    if event_type != "other":
+        score += 30
+        reasons.append(f"命中重大事件类型「{label}」+30")
+    else:
+        reasons.append("未命中重大事件白名单 +0")
+
+    if event_type in _SECTOR_LEVEL:
+        score += 15
+        reasons.append("板块级事件（影响整个板块而非单一公司）+15")
+
+    sector_wording = bool(_SECTOR_WORDING_RE.search(text))
+    if sector_wording:
+        score += 10
+        reasons.append("行业级措辞（行业/产业链/国产/供应链等）+10")
+
+    quant = 0
+    if _AMOUNT_RE.search(text):
+        quant += 15
+        reasons.append("含具体金额 +15")
+    if _RATIO_RE.search(text):
+        quant += 10
+        reasons.append("含具体比例 +10")
+    if _MULTIPLE_RE.search(text):
+        quant += 10
+        reasons.append("含倍数/产能/制程等硬指标 +10")
+    # 抽取到的数值型指标也算硬数据（只认纯数字 value，非数值片段不计分）
+    numeric_metrics = 0
+    for v in (metrics or {}).values():
+        val = v.get("value") if isinstance(v, dict) else v
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, (int, float)):
+            numeric_metrics += 1
+        elif isinstance(val, str):
+            try:
+                float(val)
+                numeric_metrics += 1
+            except ValueError:
+                pass
+    if numeric_metrics and quant < 30:
+        bonus = min(10, 30 - quant)
+        quant += bonus
+        reasons.append(f"抽取到 {numeric_metrics} 项数值型指标 +{bonus}")
+    quant = min(30, quant)
+    score += quant
+    if not quant:
+        reasons.append("无量化数据 +0")
+
+    # 短快讯惩罚只在「非板块级事件 且 无量化数据」时生效：
+    # "寒武纪被纳入实体清单"这类十几个字的重大节点不能被字数门槛漏掉
+    if len(text.strip()) < 80 and event_type not in _SECTOR_LEVEL and not quant:
+        score -= 20
+        reasons.append("正文不足 80 字且无量化数据，信息量不够 -20")
+
+    # 澄清/否认/传闻语境：事件未经证实，不能凭关键词判重大
+    # （"公司澄清被制裁传闻" ≠ 制裁落地）。LLM 语义覆盖 + gate_mismatch 兜底 nuanced 翻转。
+    clarification = bool(_CLARIFICATION_RE.search(text))
+    if clarification and event_type != "other":
+        score -= 25
+        reasons.append("事件处于澄清/否认/传闻语境，未经证实 -25")
+
+    score = max(0, min(100, score))
+    is_material = event_type != "other" and score >= MATERIALITY_THRESHOLD
+    if not is_material:
+        reasons.append(f"未达重大门槛（{score} < {MATERIALITY_THRESHOLD}）→ 不出幅度、不建档")
+    return {
+        "is_material": is_material,
+        "score": score,
+        "threshold": MATERIALITY_THRESHOLD,
+        "event_type": event_type,
+        "event_label": label,
+        "quant_score": quant,
+        "sector_wording": sector_wording,
+        "clarification": clarification,
+        "reasons": reasons,
+    }
+
+
+def transmission_factor(event_type: str, materiality: dict) -> float:
+    """事件影响面 → 传导系数（可解释、有界，不依赖成分股清单）。
+
+    板块级事件（政策/制裁/价格战）影响整个科创板 → 满档 1.0；
+    硬数据（量化分 ≥10）或行业级措辞 → 0.8（2026-12 校准：影响面超出单公司，
+    旧 0.6 把重大利好压到 0.5% 量级）；其余 → 0.5。
+    粗粒度分档不区分龙头与尾部公司，此局限在 magnitude_basis 明示。
+    """
+    if event_type in _SECTOR_LEVEL:
+        return 1.0
+    quant = materiality.get("quant_score", 0) or 0
+    if quant >= 10 or materiality.get("sector_wording"):
+        return 0.8
+    return 0.5
+
+# ---------------------------------------------------------------------------
+# KB 佐证分（占最终权重 20%，零命中弃权）
+# ---------------------------------------------------------------------------
+
+def score_kb_support(kb_sources: list = None, kb_search_info: dict = None) -> dict:
+    """知识库佐证强度：相关度 / 条数 / 一手数据 / 检索门控。
+
+    用 top_score 相对 threshold 的倍数而非绝对分，避免不同检索标度失真。
+    检索被硬拦截或零结果 → 佐证接近 0（诚实：没有证据就是没有）。
+    """
+    sources = kb_sources or []
+    info = kb_search_info or {}
+    reasons = []
+    count = len(sources)
+
+    if info.get("gate_blocked"):
+        return {"score": 5, "count": count, "top_score": 0.0, "relevance_ratio": 0.0,
+                "has_first_hand_data": False,
+                "reasons": ["检索质量门控硬拦截，知识库无可用佐证 → 5 分"]}
+    if not count:
+        return {"score": 5, "count": 0, "top_score": 0.0, "relevance_ratio": 0.0,
+                "has_first_hand_data": False,
+                "reasons": ["知识库零结果，无佐证 → 5 分"]}
+
+    tops = info.get("top_scores") or [s.get("score", 0) for s in sources]
+    top = float(tops[0]) if tops else 0.0
+    threshold = float(info.get("threshold") or 0) or 0.0
+    ratio = (top / threshold) if threshold > 0 else 1.0
+    ratio = max(0.0, min(2.0, ratio))
+
+    score = 30
+    reasons.append(f"检索到 {count} 条过阈值证据 → 基础 30")
+    rel_bonus = round(15 * ratio)
+    score += rel_bonus
+    reasons.append(f"相关度 top/threshold={ratio:.2f} → +{rel_bonus}")
+    cnt_bonus = round(20 * min(1.0, count / 3.0))
+    score += cnt_bonus
+    reasons.append(f"证据条数 {count}（3 条封顶）→ +{cnt_bonus}")
+
+    joined = " ".join(str(s.get("text", ""))[:600] for s in sources[:5])
+    has_data = bool(_NUM_RE.search(joined) and _FIRST_HAND_RE.search(joined))
+    if has_data:
+        score += 20
+        reasons.append("证据含一手财务/经营数据 → +20")
+    else:
+        reasons.append("证据无一手数据 → +0")
+
+    return {"score": max(0, min(100, score)), "count": count, "top_score": round(top, 4),
+            "relevance_ratio": round(ratio, 3), "has_first_hand_data": has_data,
+            "reasons": reasons}
+
+
+def detect_contradiction(verdict: str, kb_sources: list = None) -> bool:
+    """KB 与新闻方向是否明显矛盾（只降置信度，不翻转方向）。"""
+    if verdict not in ("bullish", "bearish"):
+        return False
+    joined = " ".join(str(s.get("text", ""))[:800] for s in (kb_sources or [])[:5])
+    if not joined:
+        return False
+    neg = len(re.findall(r"下降|亏损|裁员|下滑|制裁|暴跌|违规|退市|预警|不及预期", joined))
+    pos = len(re.findall(r"增长|突破|超预期|创新高|获批|盈利|回暖|上调", joined))
+    return (verdict == "bullish" and neg >= 2 and neg > pos) or \
+           (verdict == "bearish" and pos >= 2 and pos > neg)
+
+# ---------------------------------------------------------------------------
+# 自研规则质量分 + LLM 置信度映射（合成侧内各 50%）
+# ---------------------------------------------------------------------------
+
+def score_rule_quality(text: str, metrics: dict = None, structured: dict = None) -> dict:
+    """规则侧质量分：数据完备度 / 信号条数 / 证据逐字率 / 强度 / 判定依据。"""
+    structured = structured or {}
+    reasons, score = [], 0
+    text = text or ""
+
+    if metrics:
+        score += 25
+        reasons.append(f"抽取到 {len(metrics)} 项财务指标 → +25")
+    else:
+        reasons.append("未抽取到财务指标 → +0")
+
+    sigs = structured.get("key_signals") or []
+    if 2 <= len(sigs) <= 4:
+        score += 20
+        reasons.append(f"关键信号 {len(sigs)} 条（契约 2-4）→ +20")
+    else:
+        reasons.append(f"关键信号 {len(sigs)} 条越界 → +0")
+
+    cited = [s for s in sigs if isinstance(s, dict) and (s.get("evidence") or "").strip()]
+    verbatim = [s for s in cited
+                if s["evidence"].startswith(("知识库:", "知识库：")) or s["evidence"] in text]
+    if cited:
+        rate = len(verbatim) / len(cited)
+        bonus = round(25 * rate)
+        score += bonus
+        reasons.append(f"证据逐字命中率 {rate:.0%}（{len(verbatim)}/{len(cited)}）→ +{bonus}")
+    else:
+        reasons.append("信号无原文依据 → +0")
+
+    sevs = [s.get("severity") for s in sigs
+            if isinstance(s, dict) and isinstance(s.get("severity"), int)]
+    if sevs and sum(sevs) / len(sevs) >= 3:
+        score += 15
+        reasons.append(f"平均信号强度 {sum(sevs) / len(sevs):.1f} ≥ 3 → +15")
+
+    if (structured.get("verdict_reasoning") or "").strip():
+        score += 15
+        reasons.append("判定依据非空 → +15")
+    else:
+        reasons.append("判定依据缺失 → +0")
+
+    return {"score": max(0, min(100, score)), "reasons": reasons}
+
+
+_LLM_CONF_SCORE = {"high": 85, "medium": 60, "low": 30}
+
+
+def llm_confidence_score(confidence: str) -> int:
+    return _LLM_CONF_SCORE.get((confidence or "").strip().lower(), 40)
+
+
+def confidence_label(score: float) -> str:
+    """融合分 → 置信度标签。阈值偏严：证据与输出质量高不等于判断一定对。"""
+    if score >= 80:
+        return "high"
+    if score >= 55:
+        return "medium"
+    return "low"

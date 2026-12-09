@@ -292,6 +292,32 @@ export const AnalyzePanel = {
         </div>
       </div>
 
+      <!-- 操作节奏参考：把研判翻译成「什么时候看 / 什么时候算兑现 / 什么时候离场」 -->
+      <div v-if="newsResult.action_plan" class="az-plan">
+        <div class="az-plan-head">
+          <span class="az-plan-title">🧭 操作节奏参考</span>
+          <span class="az-plan-stance" :style="{ color: newsResult.action_plan.stance === 'bullish' ? 'var(--ok)' : 'var(--danger)' }">{{ newsResult.action_plan.stance === 'bullish' ? '利好节奏' : '利空节奏' }}</span>
+        </div>
+        <div class="az-plan-grid">
+          <div class="az-plan-col">
+            <div class="az-plan-col-title">👀 关注窗口</div>
+            <div v-for="(t, i) in newsResult.action_plan.watch.items" :key="'w' + i" class="az-plan-item">{{ t }}</div>
+          </div>
+          <div class="az-plan-col">
+            <div class="az-plan-col-title">🎯 兑现条件</div>
+            <div v-for="(t, i) in newsResult.action_plan.realize.items" :key="'r' + i" class="az-plan-item">{{ t }}</div>
+          </div>
+          <div class="az-plan-col">
+            <div class="az-plan-col-title">🚪 离场条件</div>
+            <div v-for="(t, i) in newsResult.action_plan.exit.items" :key="'e' + i" class="az-plan-item">{{ t }}</div>
+          </div>
+        </div>
+        <div class="az-plan-basis">
+          <span v-for="(b, i) in newsResult.action_plan.basis" :key="'b' + i" class="az-chip">{{ b }}</span>
+        </div>
+        <div class="az-plan-bound">⚠️ {{ newsResult.action_plan.boundaries.join(' ') }}</div>
+      </div>
+
       <!-- 元信息条 -->
       <div class="az-meta-strip">
         <template v-if="newsResult.assessment_stats">
@@ -303,8 +329,9 @@ export const AnalyzePanel = {
         <span v-if="newsResult.saved_to_kb">💾 结论已存入知识库</span>
         <span v-if="(newsResult.kb_sources || []).length">📚 知识库参考 {{ newsResult.kb_sources.length }} 条</span>
         <span v-else>📚 知识库未命中</span>
-        <span v-if="(newsResult.market_turnover || {}).available"
-              :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · '+(newsResult.market_turnover.data_source==='mock'?'模拟数据':'用户每日feed')">
+        <!-- 仅真实 feed 才显示：mock 成交额数字不冒充真实流动性 -->
+        <span v-if="(newsResult.market_turnover || {}).data_source === 'user_feed'"
+              :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · 用户每日feed'">
           💹 两市成交额 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : '' }}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%
         </span>
       </div>

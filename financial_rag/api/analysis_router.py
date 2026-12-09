@@ -305,6 +305,16 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         if not session_topic:
             session_topic = result.get("doc_type", "") or "news"
 
+    # 操作节奏参考：把方向/幅度/双窗/下一节点翻译成条件化的行动参考（纯规则，不含价位）
+    # 放在两条路径（agent chain / 直调服务）汇合之后，只接线一处
+    try:
+        from financial_rag.services import judgment as _judgment
+        result["action_plan"] = _judgment.build_action_plan(
+            result.get("structured") or {}, result.get("star50_impact"))
+    except Exception as e:
+        logger.warning(f"[API] 操作节奏参考生成失败: {e}")
+        result["action_plan"] = None
+
     _finalize_analysis(result, "news", session_topic,
                        extra_context={"news_text": text},
                        kb_title=session_topic[:20])

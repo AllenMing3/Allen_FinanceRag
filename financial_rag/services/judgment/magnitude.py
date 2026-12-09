@@ -1,0 +1,97 @@
+"""幅度计算：规则基线 / KB 校准 / LLM 预期校验 / 区间混合。
+
+硬口径：±MAGNITUDE_CAP 上限、grade 乘数、方向性区间非对称（近端承诺方向、远端随不确定度放宽）。
+"""
+from financial_rag.services.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
+from financial_rag.services.judgment.rules import transmission_factor
+
+# ---------------------------------------------------------------------------
+# 幅度：规则基线 / KB 校准 / LLM 预期 → 20-80 融合（零命中弃权）
+# ---------------------------------------------------------------------------
+
+def _sign(verdict: str) -> int:
+    return 1 if verdict == "bullish" else (-1 if verdict == "bearish" else 0)
+
+
+# verdict_grade → 幅度强度乘数：强度分层传导进温度，重大利好与轻微利好必须拉开差距
+# 与重大性强度系数并存不合并：重大性 = 证据硬度（规则量），grade = LLM 综合强度判断
+# major 1.6→2.0（2026-12 校准：对齐 prompt「major 中心≈moderate 1.5-2 倍」锚点上沿）
+_GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
+
+
+def rule_magnitude(event_type: str, verdict: str, materiality: dict,
+                   uncertainty: float = 0.0, grade: str = "") -> list:
+    """自研规则幅度：经验基线 × 强度系数 × 影响面传导系数 × grade 乘数，符号取自 verdict。
+
+    方向性区间非对称：方向已由 verdict 判定，不确定的是"动多少"不是"往哪动"——
+    近端（方向承诺侧）固定 0.65c 不随不确定度放宽，远端随 u 放宽（0.4c → 0.8c）。
+    下限是方向兑现的保守估计（不贴 0），上限宽度传达"我们有多确定"。
+    grade 缺失/非法 → 乘数 1.0，回落纯重大性口径（降级路径诚实）。
+    中性保持对称 ±0.3(1+u)：无方向承诺，两侧同等放宽。
+    """
+    lo, hi = EVENT_TYPES.get(event_type, EVENT_TYPES["other"])[2]
+    mid = (lo + hi) / 2.0
+    intensity = 0.6 + 0.7 * (materiality.get("score", 0) / 100.0)
+    factor = transmission_factor(event_type, materiality)
+    grade_factor = _GRADE_MAG_FACTOR.get(grade, 1.0)
+    u = max(0.0, min(1.0, uncertainty))
+    s = _sign(verdict)
+    if s == 0:
+        w = 0.3 * (1 + u)
+        return [round(-w, 2), round(w, 2)]
+    center = mid * intensity * factor * grade_factor * s
+    half_near = abs(center) * 0.35
+    half_far = abs(center) * 0.4 * (1 + u)
+    # 负方向时近/远端翻转，排序保证 [下限, 上限] 语义
+    return sorted([round(center - half_near * s, 2), round(center + half_far * s, 2)])
+
+
+def kb_magnitude(rule_range: list, kb_support: dict) -> list:
+    """KB 侧幅度：规则基线经佐证强度校准（佐证弱 → 保守收窄）。
+
+    零命中不校准（f=1.0）：没有证据 ≠ 利空证据，不应无理由收窄幅度。
+    知识库无结构化的历史事件实证幅度，故 KB 侧以校准系数参与，
+    此局限在 magnitude_basis 中明示，不假装有历史实证。
+    """
+    if not kb_support.get("count", 0):
+        return list(rule_range)
+    f = 0.6 + 0.6 * (kb_support.get("score", 0) / 100.0)
+    return [round(v * f, 2) for v in rule_range]
+
+
+def normalize_llm_magnitude(raw, verdict: str) -> tuple:
+    """校验 LLM 给的幅度区间：非法/越界 → 丢弃（不截断成看似合理的数字）。
+
+    Returns: (range or None, warnings)
+    """
+    warns = []
+    if raw is None:
+        return None, warns
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None, ["star50_impact.magnitude_pct 非二元区间，已丢弃"]
+    try:
+        lo, hi = float(raw[0]), float(raw[1])
+    except (TypeError, ValueError):
+        return None, ["star50_impact.magnitude_pct 含非数值，已丢弃"]
+    if lo > hi:
+        lo, hi = hi, lo
+        warns.append("magnitude_pct 上下限颠倒，已交换")
+    if max(abs(lo), abs(hi)) > MAGNITUDE_CAP:
+        return None, [f"magnitude_pct 超出 ±{MAGNITUDE_CAP}% 常识上限，已丢弃"]
+    s = _sign(verdict)
+    if s and (lo * s < 0 or hi * s < 0):
+        warns.append("magnitude_pct 符号与 verdict 方向不一致，融合时以方向为准")
+        lo, hi = abs(lo) * s, abs(hi) * s
+        if lo > hi:
+            lo, hi = hi, lo
+    return [round(lo, 2), round(hi, 2)], warns
+
+
+def _mid(r: list) -> float:
+    return (r[0] + r[1]) / 2.0
+
+
+def _blend(a: list, b: list, wa: float) -> list:
+    """按权重混合两个区间（端点分别加权）。"""
+    return [round(a[0] * wa + b[0] * (1 - wa), 2),
+            round(a[1] * wa + b[1] * (1 - wa), 2)]
