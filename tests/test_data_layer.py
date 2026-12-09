@@ -26,6 +26,7 @@ EXPECTED_STORE_IDS = {
     "kb_index", "bm25", "chroma", "embedding_cache",
     "stats", "kb_version", "conversations", "learning",
     "dictionaries", "financial_input",
+    "index_feed", "turnover_feed",
 }
 
 REQUIRED_KEYS = {"id", "name", "layer", "owner", "writers", "regenerable", "desc"}
@@ -42,6 +43,7 @@ def kb_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "kb_dir", str(root))
     monkeypatch.setattr(config, "data_dir", str(root / "financial"))
     monkeypatch.setattr(data_layer, "_DICT_DIR", root / "dictionaries")
+    monkeypatch.setattr(data_layer, "_MARKET_DIR", root / "market")
     for d in (config.source_dir, config.index_dir, config.state_dir):
         os.makedirs(d, exist_ok=True)
     return root

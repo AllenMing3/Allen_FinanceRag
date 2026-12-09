@@ -208,7 +208,7 @@ def get_market_turnover(days: int = 120, path: Optional[str] = None) -> Tuple[pd
 
     feed 有数据 → user_feed；否则 mock。按日期升序。
     """
-    feed = _load_feed(path)
+    feed = _load_feed(path or TURNOVER_FEED_PATH)
     rows = feed.get("turnover") or []
     if rows:
         df = pd.DataFrame(rows[-days:])

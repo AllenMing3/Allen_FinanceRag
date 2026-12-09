@@ -22,6 +22,11 @@ from financial_rag.config import config
 # 词典目录单一事实源：复用 registry 的常量（其本身硬编码未走 config，
 # 记录在案的治理缺口）；测试通过 monkeypatch data_layer._DICT_DIR 隔离。
 from financial_rag.retrievers.dictionary_registry import _DEFAULT_DICT_DIR as _DICT_DIR
+# 行情 feed 目录单一事实源：取自 services/market.py 的常量（feed 独立于 KB 三层、
+# 不走 config）；测试通过 monkeypatch data_layer._MARKET_DIR 隔离。
+from financial_rag.services.market import MARKET_FEED_PATH as _MARKET_INDEX_FEED
+
+_MARKET_DIR = os.path.dirname(_MARKET_INDEX_FEED)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,16 @@ STORE_REGISTRY = [
      "writers": ["save_external", "add_words"], "regenerable": False, "rebuild_source": None,
      "desc": "jieba 外部词典 JSON（内置词表在 dictionaries.py 代码里）；运行时 add_word 注入，"
              "无独立 jieba 词典文件；写 API 无生产调用方，目前手工维护；改词典须重建 BM25"},
+    {"id": "index_feed", "name": "指数日线 feed", "layer": "source", "base": "market_dir",
+     "rel": "index_daily.json", "kind": "json_feed_rows", "owner": "services/market.py",
+     "writers": ["append_index_rows"], "regenerable": False, "rebuild_source": None,
+     "desc": "用户每日提供的指数 OHLCV（默认科创50），按日期 upsert；指数 K 线 / 交易日历 / "
+             "复盘指数验证的真实源，缺则回落 mock 并显式标 data_source=mock"},
+    {"id": "turnover_feed", "name": "两市成交额 feed", "layer": "source", "base": "market_dir",
+     "rel": "turnover_daily.json", "kind": "json_feed_rows", "owner": "services/market.py",
+     "writers": ["append_turnover_rows"], "regenerable": False, "rebuild_source": None,
+     "desc": "用户每日提供的沪深两市成交额（亿元）；只有此源的真实数据才注入研判 prompt 的"
+             "流动性背景，缺则回落 mock 且不注入数字"},
     # —— index 派生索引（可删重建）——
     {"id": "kb_index", "name": "索引快照", "layer": "index", "rel": "kb_index.json",
      "kind": "kb_index", "owner": "retrievers/persistence.py",
@@ -182,6 +197,8 @@ def _store_path(entry: dict) -> str:
         return str(_DICT_DIR)
     if base == "data_dir":
         return os.path.join(config.data_dir, entry["rel"]) if entry["rel"] else config.data_dir
+    if base == "market_dir":
+        return os.path.join(str(_MARKET_DIR), entry["rel"])
     layer_dir = getattr(config, f"{entry['layer']}_dir")
     return os.path.join(layer_dir, entry["rel"])
 
@@ -234,6 +251,10 @@ def _count_store(entry: dict, path: str):
     if kind == "json_entries":
         with open(path, "r", encoding="utf-8") as f:
             return len(json.load(f).get("entries", {}))
+    if kind == "json_feed_rows":
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return sum(len(v) for v in data.values() if isinstance(v, list))
     if kind == "sqlite_bm25":
         return _sqlite_count(path, "kb_fts")
     if kind == "sqlite_chroma":
