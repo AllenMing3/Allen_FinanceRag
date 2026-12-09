@@ -143,8 +143,7 @@ def _ensure_init():
         # 追问工具依赖全量注入（cm 晚于 registry 工厂创建，工厂期的注入缺 cm）
         from financial_rag.tools.analysis.conversation_tools import inject_conversation_deps
         inject_conversation_deps(
-            llm=_state["llm"], retriever=_state.get("retriever"),
-            kb_built=_state.get("kb_built", False),
+            llm=_state["llm"],
             conversation_manager=_state["conversation_manager"],
         )
 

@@ -10,7 +10,7 @@ const { ref, reactive, watch, onActivated, onUnmounted, nextTick } = Vue;
 
 // 可信度/置信度展示已隐藏（2026-12 用户拍板，仅新闻解读 + 话题调研）：
 // 重大新闻大概率不在知识库里 → KB 佐证 0 分 → 融合置信度结构性偏低，展示出来反而误导。
-// 后端仍照常计算并写入台账（研判复盘页保留），知识库问答/追问也保留，此处只是不渲染。
+// 后端仍照常计算并写入台账（研判复盘页保留），知识库问答仍保留，此处只是不渲染。
 
 const IMPACT_DIMS = [
   { key: 'industry', icon: '🏢', label: '行业' }, { key: 'company', icon: '🏭', label: '公司' },
@@ -80,7 +80,6 @@ export const AnalyzePanel = {
       try {
         const d = await api('/api/analyze/news', { text, query: newsQuery.value.trim() });
         newsResult.value = d;
-        if (d.saved_to_kb) { store.learningReload++; loadHistory(); }
         if (d.verdict_id) store.verdictReload++;   // 新建档立刻进台账，侧栏到期计数同步
         if (d.session_id) openChat(d.session_id);
         scrollToResult();
@@ -102,7 +101,6 @@ export const AnalyzePanel = {
       try {
         const d = await api('/api/analyze/topic', { topic, max_news: topicCount.value });
         topicResult.value = d;
-        if (d.saved_to_kb) { store.learningReload++; loadHistory(); }
         if (d.session_id) openChat(d.session_id);
         scrollToResult();
       } catch (e) {
@@ -326,9 +324,6 @@ export const AnalyzePanel = {
           <span v-if="newsResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
           <span v-if="newsResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
         </template>
-        <span v-if="newsResult.saved_to_kb">💾 结论已存入知识库</span>
-        <span v-if="(newsResult.kb_sources || []).length">📚 知识库参考 {{ newsResult.kb_sources.length }} 条</span>
-        <span v-else>📚 知识库未命中</span>
         <!-- 仅真实 feed 才显示：mock 成交额数字不冒充真实流动性 -->
         <span v-if="(newsResult.market_turnover || {}).data_source === 'user_feed'"
               :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · 用户每日feed'">
@@ -416,9 +411,9 @@ export const AnalyzePanel = {
         </div>
       </details>
 
-      <!-- 技术明细（融合过程 + KB 参考，默认收起，不干扰主结论）-->
-      <details v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis || newsResult.kb_search_info" class="az-tech">
-        <summary>🔬 技术明细：融合过程、幅度口径与知识库参考</summary>
+      <!-- 技术明细（融合过程 + 幅度口径，默认收起，不干扰主结论）-->
+      <details v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis" class="az-tech">
+        <summary>🔬 技术明细：融合过程与幅度口径</summary>
         <div class="az-tech-body">
           <template v-if="(newsResult.judgment_trace || {}).magnitude">
             <div>规则基线 {{ fmtRange(newsResult.judgment_trace.magnitude.rule_range) }} → KB 校准 {{ fmtRange(newsResult.judgment_trace.magnitude.kb_range) }}；LLM 预期 {{ fmtRange(newsResult.judgment_trace.magnitude.llm_range) }} → 自研侧 {{ fmtRange(newsResult.judgment_trace.magnitude.self_range) }} → <strong>融合 {{ fmtRange(newsResult.judgment_trace.magnitude.fused_range) }}</strong></div>
@@ -432,7 +427,6 @@ export const AnalyzePanel = {
             <div style="margin-top:6px">📚 历史同类研判佐证（台账实证，仅供参考校准）：</div>
             <div v-for="(c, i) in newsResult.historical_cases" :key="i">• {{ histCase(c) }}</div>
           </template>
-          <kb-ref-panel :info="newsResult.kb_search_info" :sources="newsResult.kb_sources"></kb-ref-panel>
         </div>
       </details>
     </div>
@@ -458,7 +452,6 @@ export const AnalyzePanel = {
           <span v-if="topicResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
           <span v-if="topicResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
         </template>
-        <span v-if="topicResult.saved_to_kb">💾 研判结论已存入知识库</span>
       </div>
 
       <div v-if="((topicResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
@@ -532,18 +525,16 @@ export const AnalyzePanel = {
           <div v-for="(n, i) in topicResult.news" :key="i" class="news-item"><h4>{{ n.title }}</h4><div class="meta">{{ n.source }} · {{ n.publish_time }}</div></div>
         </div>
       </details>
-
-      <kb-ref-panel :info="topicResult.kb_search_info" :sources="topicResult.kb_sources"></kb-ref-panel>
     </div>
 
-    <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">开卷检索新证据 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>
+    <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">基于案件档案作答 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>
     <chat-panel></chat-panel>
 
     <collapse-section title="学习积累" icon="📚" desc="系统从分析中自动积累的知识" collapsible default-collapsed>
       <collapse-card cid="card-learning-history">
         <template #header><h3 style="margin:0"><span class="card-icon">📖</span> 学习历史</h3><button class="btn btn-secondary btn-xs" @click.stop="loadHistory">刷新</button></template>
         <div v-if="historyError" style="color:var(--danger);font-size:12px">加载失败: {{ historyError }}</div>
-        <empty-state v-else-if="history.count === 0" icon="🧠" text="尚未积累学习记录" hint="每次新闻解读或话题调研的结论会自动存入知识库" compact></empty-state>
+        <empty-state v-else-if="history.count === 0" icon="🧠" text="尚未积累学习记录" hint="历史存量记录（结论已不再自动写入知识库）" compact></empty-state>
         <template v-else>
           <div style="font-size:12px;color:var(--text2);margin-bottom:10px">已积累 <strong>{{ history.count }}</strong> 条分析结论</div>
           <div v-for="(item, i) in history.items" :key="i" class="history-item">

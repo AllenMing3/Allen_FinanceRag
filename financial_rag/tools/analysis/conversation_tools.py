@@ -1,9 +1,9 @@
 """
-追问问答工具 — 开卷追问（第一期质量闭环）
+追问问答工具 — 追问质量闭环
 
 新闻解读/话题调研后的追问不再是"闭卷硬答":
-- 用追问本身做 KB 检索，供给新证据（复用主分析 _search_kb，诊断恒返回）
-- 案件档案(原始新闻 + 存档 KB) + 新检索 → ContextBuilder 统一组装
+- 案件档案(原始新闻 + 建会话时存档的 KB 片段) → ContextBuilder 统一组装
+- 2026-12 减负：不再对追问本身做 KB 检索（KB 已从主路径摘除），证据只来自案件档案
 - LLM 与 Guard 同源（source_items 同一份），回答强制 [N] 引用并过 L1-L4
 - 块编号 1-based，与 Guard L3 引用契约 (1 <= idx <= n_sources) 对齐
 
@@ -20,27 +20,23 @@ from financial_rag.tools.core import FunctionDef
 logger = logging.getLogger(__name__)
 
 # 依赖注入引用（cm 在 app_state 中晚于 registry 工厂创建，需二次全量注入）
-_conv_refs: Dict[str, Any] = {"llm": None, "retriever": None, "kb_built": False, "cm": None}
+_conv_refs: Dict[str, Any] = {"llm": None, "cm": None}
 
 
-def inject_conversation_deps(llm=None, retriever=None, kb_built: bool = False,
-                             conversation_manager=None):
-    """注入 LLM / Retriever / ConversationManager 供追问工具使用"""
+def inject_conversation_deps(llm=None, conversation_manager=None):
+    """注入 LLM / ConversationManager 供追问工具使用"""
     _conv_refs["llm"] = llm
-    _conv_refs["retriever"] = retriever
-    _conv_refs["kb_built"] = kb_built
     _conv_refs["cm"] = conversation_manager
 
 
 # ===================== 证据组装（纯函数，可单测） =====================
 
 
-def assemble_followup_context(session_context: Dict[str, Any],
-                              new_results: List[Dict[str, Any]]):
-    """案件档案 + 新检索 → ContextBuilder 统一组装。
+def assemble_followup_context(session_context: Dict[str, Any]):
+    """案件档案 → ContextBuilder 统一组装。
 
-    - 档案项: news_text (score=1.0 排首) + 建会话时的 kb_sources
-    - 按 text 内容去重（新检索可能命中档案里已有的同一篇）
+    - 档案项: news_text (score=1.0 排首) + 建会话时的 kb_sources（历史会话仍有存量）
+    - 按 text 内容去重
     - 块编号 0-based → 1-based，对齐 L3 引用契约；source_items 顺序不变
     """
     from financial_rag.retrievers.context_builder import ContextBuilder
@@ -59,9 +55,6 @@ def assemble_followup_context(session_context: Dict[str, Any],
     for s in session_context.get("kb_sources", []) or []:
         _add(s.get("text", ""), s.get("source", "知识库"),
              float(s.get("score", 0.5) or 0.5))
-    for r in new_results or []:
-        _add(r.get("text", ""), r.get("source", "知识库"),
-             float(r.get("score", 0) or 0))
 
     assembled = ContextBuilder.for_path("quick_qa").build(items)
     # ContextBuilder 块标号 0-based；Guard L3 引用契约 1-based → 行首标号 +1
@@ -90,7 +83,7 @@ def check_followup_answer(answer: str, assembled) -> Dict[str, Any]:
 
 
 def answer_followup(session_id: str, message: str) -> Dict[str, Any]:
-    """对已有新闻解读/话题调研会话进行开卷追问: KB 检索 + 档案组装 + LLM 生成 + 防幻觉校验。
+    """对已有新闻解读/话题调研会话进行追问: 档案组装 + LLM 生成 + 防幻觉校验。
 
     Args:
         session_id: 会话 ID
@@ -115,28 +108,21 @@ def answer_followup(session_id: str, message: str) -> Dict[str, Any]:
 def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]:
     from financial_rag.llm.caller import LLMCaller
     from financial_rag.prompts import FOLLOWUP_ANSWER_SYSTEM
-    from financial_rag.services.analysis import _search_kb
 
     t0 = time.time()
 
     # 1. 用户消息先落盘
     cm.add_message(session_id, "user", message)
 
-    # 2. KB 检索（追问本身供新证据；失败/为空不阻断，仅用档案证据）
-    new_results, kb_search_info = _search_kb(
-        _conv_refs.get("retriever"), message, _conv_refs.get("kb_built", False))
-    logger.info(f"[followup] 检索: {kb_search_info.get('total_results', 0)} 召回, "
-                f"{kb_search_info.get('above_threshold', 0)} 过阈值")
-
     llm = _conv_refs.get("llm")
     if llm is None:
         err = "追问需要 LLM（未配置 DASHSCOPE_API_KEY）"
         # 错误也落盘：档案与 UI 一致，不留悬空 user 问句
         cm.add_message(session_id, "assistant", err, metadata={"error": True})
-        return {"error": err, "kb_search_info": kb_search_info}
+        return {"error": err}
 
-    # 3. 证据组装（档案 + 新检索，LLM/Guard 同源）
-    assembled = assemble_followup_context(session.context, new_results)
+    # 2. 证据组装（只凭案件档案，LLM/Guard 同源）
+    assembled = assemble_followup_context(session.context)
     logger.info(f"[followup] 组装: {assembled.trace.included_items} 项, "
                 f"保真率 {assembled.trace.fidelity:.0%}")
 
@@ -157,7 +143,7 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
         logger.error(f"[followup] LLM 失败: {e}")
         err = f"分析过程中出现错误: {e}"
         cm.add_message(session_id, "assistant", err, metadata={"error": True})
-        return {"error": err, "kb_search_info": kb_search_info}
+        return {"error": err}
 
     # 5. L1-L4 校验（与证据同源）
     hallucination = check_followup_answer(answer, assembled)
@@ -181,7 +167,6 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
         "elapsed_ms": elapsed_ms,
         "sources": assembled.source_items,
         "hallucination": hallucination,
-        "kb_search_info": kb_search_info,
         "context_trace": assembled.trace.to_dict(),
         "history_info": hinfo,
     }
@@ -192,8 +177,8 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
 CONVERSATION_TOOLS = [
     FunctionDef(
         name="answer_followup",
-        description="对已有新闻解读/话题调研会话进行开卷追问: 检索知识库补充新证据，"
-                    "结合案件档案生成带 [N] 引用的回答，并经 L1-L4 防幻觉校验。",
+        description="对已有新闻解读/话题调研会话进行追问: "
+                    "基于案件档案生成带 [N] 引用的回答，并经 L1-L4 防幻觉校验。",
         parameters={
             "type": "object",
             "properties": {

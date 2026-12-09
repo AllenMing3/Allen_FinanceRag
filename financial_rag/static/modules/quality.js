@@ -276,40 +276,7 @@ export const EvidenceSources = {
   </div>`,
 };
 
-// ── 知识库参考资料（折叠：默认只显示参考了几条，展开看原文）──
-// showSourceList=false 用于追问场景（证据已在回答下方单独列出，避免重复）。
-
-export const KbRefPanel = {
-  props: { info: Object, sources: Array, showSourceList: { type: Boolean, default: true } },
-  setup(props) {
-    const open = ref(false);
-    const srcCount = computed(() => (props.sources || []).length);
-    const rawCount = computed(() => (props.info || {}).total_results || 0);
-    const statusIcon = computed(() => srcCount.value > 0 ? '✅' : ((props.info || {}).kb_built ? '⚠️' : '❌'));
-    return { open, srcCount, rawCount, statusIcon };
-  },
-  template: `
-  <div v-if="info" style="margin-top:12px;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden">
-    <div class="collapsible-header" :class="{ open }" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;background:var(--surface2);font-size:12px;font-weight:600" @click="open = !open">
-      <span>{{ statusIcon }} 知识库参考：{{ srcCount }} 条<template v-if="srcCount === 0 && rawCount > 0">（{{ rawCount }} 条检索结果相关度不足，未采纳）</template></span>
-      <span class="collapse-arrow">{{ open ? '▼' : '▶' }}</span>
-    </div>
-    <div v-show="open" class="collapsible-body" style="padding:8px 12px;font-size:11px;color:var(--text2)">
-      <template v-if="showSourceList && srcCount">
-        <div v-for="(s, i) in sources" :key="i" style="margin-bottom:6px">
-          <strong>[{{ i + 1 }}]</strong> {{ (s.text || '').slice(0, 180) }}{{ (s.text || '').length > 180 ? '…' : '' }}<span style="color:var(--text3)"> · {{ s.source || '知识库' }}</span>
-        </div>
-      </template>
-      <div style="margin-bottom:4px"><strong>检索词:</strong> {{ (info.query || '').slice(0, 100) }}</div>
-      <div v-if="!info.kb_built" style="color:var(--danger)">❌ {{ info.reason || 'KB 未构建，请先导入数据并构建索引' }}</div>
-      <div v-else-if="info.reason" style="color:var(--danger)">❌ {{ info.reason }}</div>
-      <div v-else-if="rawCount === 0" style="color:var(--text3)">💡 检索无结果。可能原因：KB 中没有相关内容，或检索词与 KB 文档重叠度低</div>
-      <div v-else-if="(info.above_threshold || 0) === 0" style="color:var(--warn)">💡 {{ rawCount }} 条结果相关度均低于阈值，未被采纳。可补充与该话题更直接的文档</div>
-    </div>
-  </div>`,
-};
-
-// ── 追问质量条（开卷追问专属）──
+// ── 追问质量条（追问专属）──
 // 折叠态一眼看到：可信度 / 引用来源数 / 耗时；展开看证据 + 未核实项 + 校验明细。
 
 export const FollowupQuality = {
@@ -335,8 +302,7 @@ export const FollowupQuality = {
       <issue-list :hal="d.hallucination"></issue-list>
       <div class="fuq-section-title">📚 回答引用的证据 ({{ srcCount }})</div>
       <evidence-sources :sources="d.sources"></evidence-sources>
-      <credibility-details :hal="d.hallucination" :ctx="{ kbSearchInfo: d.kb_search_info }"></credibility-details>
-      <kb-ref-panel :info="d.kb_search_info" :sources="d.sources" :show-source-list="false"></kb-ref-panel>
+      <credibility-details :hal="d.hallucination"></credibility-details>
     </div>
   </div>`,
 };

@@ -1,9 +1,9 @@
 """
-检索节点测试 — ToolCallSession 行为锁 + 深度分析单发检索集成
+检索节点测试 — ToolCallSession 行为锁 + 深度分析主路径集成
 
 离线确定性（无 API / 无网络 / 无 Phoenix）：
 - 第一组: ToolCallSession 引擎行为锁（特征化）——轮次语义/预算/未知工具
-- 第二组: 深度分析主路径集成（llm=None 降级回归 + 新闻单发检索同源契约）
+- 第二组: 深度分析主路径集成（llm=None 降级回归 + KB 摘除锁：零检索）
 
 stub LLM 只测接线行为，不评估生成质量（沿用 test_slot_filler StubLLM 先例）；
 ScriptedRetriever 只 mock KB 数据源，不 mock 检索算法本身。
@@ -142,27 +142,19 @@ class TestToolCallSessionBehaviorLock:
 class TestDeepAnalysisIntegration:
 
     def test_analyze_news_llm_none_regression(self, ai_news_text):
-        """降级不破坏主链：llm=None 输出结构完整，检索走单发。"""
+        """降级不破坏主链：llm=None 输出结构完整；KB 已摘除 → 零检索、无 KB 字段。"""
         r = ScriptedRetriever(default=[_hit("Blackwell 背景证据", score=0.9)])
         result = analyze_news_text(ai_news_text, llm=None, retriever=r, kb_built=True)
-        assert set(result) >= {
-            "assessment", "analysis", "structured",
-            "kb_sources", "kb_grounding", "kb_search_info",
-        }
-        assert result["kb_sources"][0]["text"] == "Blackwell 背景证据"
-        assert "agentic_trace" not in result["kb_search_info"]
+        assert set(result) >= {"assessment", "analysis", "structured"}
+        assert r.queries == []                                  # 减负锁：零检索
+        assert not {"kb_sources", "kb_grounding", "kb_search_info"} & set(result)
 
-    def test_analyze_news_single_shot_end_to_end(self, ai_news_text):
-        """新闻通路轻量契约：单发检索（不走自主循环）+ grounding 与 sources 同源。"""
+    def test_analyze_news_does_not_touch_retriever(self, ai_news_text):
+        """减负锁：新闻通路零检索 + 零 function-calling 往返，LLM 主路径仍走通。"""
         r = ScriptedRetriever(default=[_hit("Blackwell GPU 训练性能较 H100 提升 4 倍。")])
         stub = FCStubLLM([["Blackwell"], None])
         result = analyze_news_text(ai_news_text, llm=stub, retriever=r, kb_built=True)
-        info = result["kb_search_info"]
-        assert "agentic_trace" not in info   # 新闻通路不再跑多轮循证循环
-        assert stub.fc_calls == []           # 零 function-calling 往返
-        assert len(r.queries) == 1           # 单发检索
-        # 唯一真相源契约：喂 LLM 的 grounding 与 Guard 所见 sources 同源
-        assert [g["text"] for g in result["kb_grounding"]] == \
-               [s["text"] for s in result["kb_sources"]]
+        assert r.queries == []           # 零检索
+        assert stub.fc_calls == []       # 零 function-calling 往返
         # stub 研判 JSON 走通 LLMCaller.call_json 主路径
         assert result["structured"].get("verdict") == "neutral"

@@ -107,7 +107,7 @@ def _run_llm_assessment(
         return "unknown", {"analysis": f"LLM 分析失败: {e}", "verdict": "unknown"}, "", "llm_failed", _finish("llm_failed")
 
 
-def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, kb_grounding: str, star50_context: str = "", event_framework: str = "", historical_cases: str = "", market_context: str = "", active_events: str = "") -> tuple:
+def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, star50_context: str = "", event_framework: str = "", historical_cases: str = "", market_context: str = "", active_events: str = "") -> tuple:
     """LLM-powered news assessment with structured JSON output — via LLMCaller.
 
     Returns: (assessment, structured, confidence, path, stats) — 见模块 docstring。
@@ -120,12 +120,10 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
 
     metrics_str = _json.dumps(metrics, ensure_ascii=False, indent=2) if metrics else "无"
     entities_str = _json.dumps(entities, ensure_ascii=False, indent=2) if entities else "无"
-    # grounding 已由 ContextBuilder 统一组装（句边界截断 + 预算控制），此处直接注入
-    kb_str = kb_grounding if kb_grounding else "  (无相关知识库背景)"
 
     user_kwargs = dict(
         text=_truncate_for_prompt(text), doc_type=doc_type, metrics=metrics_str,
-        entities=entities_str, kb_grounding=kb_str,
+        entities=entities_str,
         star50_context=star50_context or "（无映射信息）",
         event_framework=event_framework or "（无专项框架，按通用维度分析）",
         historical_cases=historical_cases or "（暂无历史同类样本）",
@@ -142,7 +140,7 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
     )
 
 
-def _llm_topic_assessment(llm, topic: str, items: list, combined_text: str, kb_grounding: str) -> tuple:
+def _llm_topic_assessment(llm, topic: str, items: list, combined_text: str) -> tuple:
     """LLM-powered topic research assessment with structured JSON output — via LLMCaller.
 
     Returns: (assessment, structured, confidence, path, stats) — 同 _llm_news_assessment。
@@ -157,12 +155,9 @@ def _llm_topic_assessment(llm, topic: str, items: list, combined_text: str, kb_g
         for item in items[:20]
     ) or "  (未获取到相关新闻)"
 
-    # grounding 已由 ContextBuilder 统一组装（句边界截断 + 预算控制），此处直接注入
-    kb_str = kb_grounding if kb_grounding else "  (无相关知识库背景)"
-
     user_kwargs = dict(
         topic=topic, news_count=len(items), news_preview=news_preview,
-        combined_text=_truncate_for_prompt(combined_text), kb_grounding=kb_str,
+        combined_text=_truncate_for_prompt(combined_text),
     )
     return _run_llm_assessment(
         llm, kind="topic", user_kwargs=user_kwargs, source_text=user_kwargs["combined_text"],

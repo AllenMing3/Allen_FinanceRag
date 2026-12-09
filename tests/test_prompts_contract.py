@@ -118,7 +118,7 @@ class TestFollowupSections:
 class TestAssessmentPlaceholderContract:
     def test_news_user_formats(self):
         kwargs = dict(text="新闻注入样例", doc_type="新闻报道", metrics="{}",
-                      entities="{}", kb_grounding="(无)", star50_context="(无映射)",
+                      entities="{}", star50_context="(无映射)",
                       event_framework="事件框架注入", historical_cases="历史佐证注入",
                       active_events="在途前情注入样例",
                       market_context="市场环境注入样例")
@@ -133,7 +133,7 @@ class TestAssessmentPlaceholderContract:
 
     def test_topic_user_formats(self):
         kwargs = dict(topic="算力话题注入", news_count=3, news_preview="- 标题",
-                      combined_text="详情注入样例", kb_grounding="(无)")
+                      combined_text="详情注入样例")
         for instruction in ("请输出 JSON 研判结果。", "请给出综合研判。"):
             out = prompts.TOPIC_ASSESSMENT_USER.format(instruction=instruction, **kwargs)
             assert "算力话题注入" in out

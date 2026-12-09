@@ -149,9 +149,8 @@ class TestCallSites:
 
     def test_analysis_router_normal_injects_layers(self):
         from financial_rag.api.analysis_router import _run_hallucination_check
-        result = {"analysis": "商汤科技2024年营收50.3亿元。",
-                  "kb_sources": [{"text": SOURCE_TEXT}]}
-        _run_hallucination_check(result)
+        result = {"analysis": "商汤科技2024年营收50.3亿元。"}
+        _run_hallucination_check(result, extra_sources=[{"text": SOURCE_TEXT}])
         hal = result["hallucination"]
         assert hal["skipped"] is False
         assert "L1_source_grounding" in hal["layers"]

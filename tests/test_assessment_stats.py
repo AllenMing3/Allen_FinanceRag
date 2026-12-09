@@ -166,7 +166,7 @@ class TestAssessmentStats:
     def test_topic_json_path_stats(self):
         stub = StubLLM([_VALID_JSON])
         verdict, structured, conf, path, stats = svc._llm_topic_assessment(
-            stub, "研判stats测试-话题JSON", [], "话题正文", "")
+            stub, "研判stats测试-话题JSON", [], "话题正文")
         assert path == "llm_json"
         assert stats["tokens"]["total_tokens"] == 150
         assert stats["path"] == "llm_json"

@@ -4,7 +4,6 @@ Financial RAG — Analysis Context Support
 prompt 上下文构造与 grounding 支撑（从 services/analysis.py 拆出）。
 
 Functions:
-    _search_kb               — KB 单发检索 + 诊断信息
     _build_star50_context    — 科创50 重大性判定注入文本
     _build_historical_cases  — 台账历史同类佐证渲染（零编造）
     _build_active_events     — 在途相关重大事件渲染（事件链前情，零编造）
@@ -14,50 +13,6 @@ Functions:
 import logging
 
 logger = logging.getLogger(__name__)
-
-
-def _search_kb(retriever, query: str, kb_built: bool, min_score: float = 0.4) -> tuple:
-    """Search KB for relevant context documents.
-
-    Returns:
-        (filtered_sources, search_info) — filtered results + diagnostics dict.
-        search_info is always returned (even on empty/error) so the UI can show
-        the retrieval process.
-    """
-    info = {
-        "query": query[:200],
-        "kb_built": kb_built,
-        "total_results": 0,
-        "above_threshold": 0,
-        "top_scores": [],
-        "threshold": min_score,
-    }
-    if not kb_built or not retriever:
-        info["reason"] = "KB 未构建" if not kb_built else "retriever 为空"
-        return [], info
-    try:
-        results, _ = retriever.search_with_scores(query, top_k=5)
-        info["total_results"] = len(results)
-        info["top_scores"] = [
-            round(it.get("score", 0), 4) for it in results[:5]
-        ]
-        filtered = [
-            {
-                "text": it.get("text", ""),
-                "source": it.get("meta", {}).get("source", ""),
-                "score": round(it.get("score", 0), 4),
-            }
-            for it in results[:5]
-            if it.get("score", 0) >= min_score
-        ]
-        info["above_threshold"] = len(filtered)
-        if len(results) > 0:
-            logger.info(f"[KB search] {len(results)} results, {len(filtered)} above threshold {min_score}")
-        return filtered, info
-    except Exception as e:
-        logger.warning(f"KB search failed: {e}")
-        info["reason"] = f"检索异常: {e}"
-        return [], info
 
 
 def _build_star50_context(materiality: dict) -> str:

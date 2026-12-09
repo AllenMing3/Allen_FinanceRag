@@ -132,34 +132,3 @@ class TestConsistency:
         # 关键：句边界截断，绝不切在半句/半词
         assert kept.endswith(("。", "！", "？", "；", "\n")), f"应落在句边界，实测结尾 {kept!r}"
         assert kept != text and len(kept) <= 20
-
-
-# ===========================================================================
-# 端到端接线：analyze_news_text 真的用上了 ContextBuilder
-# ===========================================================================
-class TestWiringIntoDeepAnalysis:
-    class _FakeRetriever:
-        def __init__(self, items):
-            self._items = items
-
-        def search_with_scores(self, query, top_k=5):
-            return self._items[:top_k], None
-
-    @pytest.mark.critical
-    def test_analyze_news_returns_grounding_and_trace(self):
-        from financial_rag.services.analysis import analyze_news_text
-
-        items = _fake_items()
-        result = analyze_news_text(
-            SAMPLE_AI_NEWS,
-            llm=None,  # 走规则回退，无需 API key
-            retriever=self._FakeRetriever(items),
-            kb_built=True,
-        )
-        # 新增的可观测字段必须在
-        assert "kb_grounding" in result
-        trace = result["kb_search_info"]["context_trace"]
-        assert "fidelity" in trace
-        assert trace["fidelity"] > 0.9, f"深度分析 grounding 保真率过低: {trace['fidelity']:.1%}"
-        # kb_grounding 条数与 trace 记录的纳入数一致
-        assert len(result["kb_grounding"]) == trace["included_items"]

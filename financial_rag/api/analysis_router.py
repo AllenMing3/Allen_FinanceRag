@@ -25,7 +25,6 @@ from financial_rag.api.app_state import (
 from financial_rag.api.models import (
     AnalyzeNewsRequest, AnalyzeTopicRequest, NewsRequest, KlineRequest,
 )
-from financial_rag.api.kb_router import _save_analysis_to_kb
 from financial_rag.core.base import AgentContext
 from financial_rag.guard.service import ReliabilityService
 from financial_rag.guard.serializer import serialize_guard_result
@@ -56,7 +55,7 @@ def _build_full_analysis_text(result: dict) -> str:
 def _run_hallucination_check(result: dict, extra_sources: list = None):
     """Run reliability check (L1-L4 rule layers) on analysis result and inject 'hallucination' key.
 
-    Uses kb_sources + extra_sources (news text / topic text) as grounding material.
+    Uses extra_sources (news text / topic text) as grounding material.
     Builds comprehensive text from structured output so Guard checks match what user sees.
     统一走 ReliabilityService：空文本/空来源不再静默 return，恒注入显式 skipped 标记。
     """
@@ -67,10 +66,6 @@ def _run_hallucination_check(result: dict, extra_sources: list = None):
     guard_sources = []
     if extra_sources:
         guard_sources.extend(extra_sources)
-    # 优先用 ContextBuilder 组装的 kb_grounding（与 LLM 所见同源），回退到原始 kb_sources
-    for kb in (result.get("kb_grounding") or result.get("kb_sources", [])):
-        if kb.get("text"):
-            guard_sources.append({"text": kb["text"]})
 
     try:
         outcome = ReliabilityService().check(full_text, guard_sources, mode="analysis")
@@ -109,15 +104,15 @@ def _attach_provenance(result: dict):
 
 def _finalize_analysis(result: dict, session_type: str, title: str,
                        extra_context: dict = None, kb_title: str = None):
-    """news/topic 端点共享后处理：会话创建 + KB 保存 + 出处声明。
+    """news/topic 端点共享后处理：会话创建 + 出处声明。
 
     差异部分（news 研判建档、topic 新闻 meta 保存）留在各端点。
+    kb_title 保留兼容（KB 写回已摘除，不再使用）。
     """
     context = {
         "structured": result.get("structured", {}),
         "metrics": result.get("metrics", {}),
         "entities": result.get("entities", {}),
-        "kb_sources": result.get("kb_sources", []),
         "assessment": result.get("assessment", ""),
         "confidence": result.get("confidence", ""),
     }
@@ -131,12 +126,6 @@ def _finalize_analysis(result: dict, session_type: str, title: str,
             initial_analysis=_build_full_analysis_text(result),
             context=context,
         )
-
-    if result.get("assessment") and result.get("analysis"):
-        _save_analysis_to_kb(kb_title if kb_title is not None else title,
-                            result["assessment"], str(result["analysis"]), session_type,
-                            confidence=result.get("confidence", ""))
-        result["saved_to_kb"] = True
 
     _attach_provenance(result)
 
@@ -186,8 +175,6 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "metrics": data.get("metrics", {}),
         "entities": data.get("entities", {}),
         "doc_type": data.get("doc_type", ""),
-        "kb_sources": data.get("kb_sources", []),
-        "kb_search_info": data.get("kb_search_info", {}),
         "analysis_path": data.get("analysis_path", ""),
         # 自研评判机制（新闻通路）：重大性 / 科创50 温度 / 50-50 融合明细 / 下一个节点
         "materiality": data.get("materiality"),

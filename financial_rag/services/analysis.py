@@ -5,14 +5,14 @@ Pure business logic for news analysis and topic research.
 No HTTP, no FastAPI — just functions that take dependencies and return dicts.
 
 Functions:
-    analyze_news_text  — paste news → extract + KB + LLM verdict
-    analyze_topic_research — search topic → fetch news + KB + LLM verdict
+    analyze_news_text  — paste news → extract + LLM verdict
+    analyze_topic_research — search topic → fetch news + LLM verdict
 
 分层结构（2026-12 拆分，本文件只保留编排入口）:
     assessment.py          — LLM 评判引擎（JSON 主路径 + free-text 降级）
     assessment_fallback.py — 降级解析器 + 规则兜底 + prompt 截断
     analysis_contract.py   — 输出契约校验（verification / next_node / star50）
-    analysis_context.py    — prompt 上下文构造 + KB 单发检索 + 完整文本重建
+    analysis_context.py    — prompt 上下文构造 + 完整文本重建
 文件尾 re-export 全部迁出名字，既有 import 路径保持兼容。
 """
 import logging
@@ -23,7 +23,7 @@ from financial_rag.services.assessment import (
 from financial_rag.services.assessment_fallback import _heuristic_assessment
 from financial_rag.services.analysis_contract import _fallback_next_node
 from financial_rag.services.analysis_context import (
-    _search_kb, _build_star50_context, _build_historical_cases, _build_market_context,
+    _build_star50_context, _build_historical_cases, _build_market_context,
     _build_active_events,
 )
 
@@ -42,17 +42,17 @@ def analyze_news_text(
     retriever=None,
     kb_built: bool = False,
 ) -> dict:
-    """Analyze pasted news text: structured extraction + KB context + bullish/bearish verdict.
+    """Analyze pasted news text: structured extraction + bullish/bearish verdict.
 
     Args:
         text: raw news text
-        query: optional search query for KB (defaults to text[:200])
+        query: 保留兼容（KB 检索已摘除，不再使用）
         llm: DashScope LLM instance (None → rule-based fallback)
-        retriever: HybridRetriever instance (None → skip KB search)
-        kb_built: whether KB index is built
+        retriever: 保留兼容（KB 检索已摘除，不再使用）
+        kb_built: 保留兼容（KB 检索已摘除，不再使用）
 
     Returns:
-        dict with assessment, analysis, metrics, entities, doc_type, kb_sources
+        dict with assessment, analysis, metrics, entities, doc_type
     """
     from financial_rag.tools.extraction.extraction_tools import (
         extract_financial_metrics, extract_entities, detect_document_type,
@@ -109,27 +109,14 @@ def analyze_news_text(
     logger.info(f"[analyze_news] 市场环境: 成交额={turnover_state.get('latest_amount')}亿 "
                 f"{turnover_state.get('trend', 'N/A')} (source={turnover_state.get('data_source')})")
 
-    # 2. KB context retrieval（单发轻量：重大新闻大概率不在 KB，多轮自主循证循环
-    #    额外耗 1~3 次 LLM 往返但收益低；2026-12 RAG 降级：融合权重 KB 20%、
-    #    零命中弃权，话题通路也已降单发）
-    kb_sources, kb_search_info = _search_kb(retriever, query or text[:200], kb_built)
-    logger.info(f"[analyze_news] KB 检索: {len(kb_sources)} sources (raw={kb_search_info.get('total_results', 0)})")
-
-    # 2b. 统一组装 grounding（唯一真相源：同一份同时喂 LLM 与 Guard，全程可观测）
-    from financial_rag.retrievers.context_builder import ContextBuilder
-    kb_ctx = ContextBuilder.for_path("deep_analysis").build(kb_sources)
-    kb_search_info["context_trace"] = kb_ctx.trace.to_dict()
-    logger.info(
-        f"[analyze_news] context 组装: 保真率={kb_ctx.trace.fidelity:.1%} "
-        f"({kb_ctx.trace.kept_chars}/{kb_ctx.trace.available_chars}字) 纳入{kb_ctx.trace.included_items}项"
-        + (f" 警告={kb_ctx.trace.warnings}" if kb_ctx.trace.warnings else "")
-    )
+    # 2. KB 检索已摘除（2026-12 减负）：重大新闻大概率不在 KB、恒零命中；
+    #    judgment 侧零命中弃权逻辑不变，检索引擎与 KB 管理保留可恢复
 
     # 3. LLM assessment or rule-based fallback
     import time as _time
     _t_assess = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, kb_ctx.grounding_text, star50_context, event_framework, historical_cases, market_context=market_context, active_events=active_events)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, star50_context, event_framework, historical_cases, market_context=market_context, active_events=active_events)
     else:
         assessment, structured = _heuristic_assessment(text, doc_type, metrics_clean, entities_clean)
         confidence = ""
@@ -150,8 +137,7 @@ def analyze_news_text(
         structured = {}
     judged = judgment.synthesize(
         text, structured, assessment, confidence,
-        metrics=metrics_clean, entities=entities_clean,
-        kb_sources=kb_sources, kb_search_info=kb_search_info)
+        metrics=metrics_clean, entities=entities_clean)
     # 前后置门槛口径翻转（前置规则分类 vs 后置采纳 LLM 事件）→ 透出告警，不静默
     mismatch = judged["judgment_trace"].get("gate_mismatch")
     if mismatch:
@@ -187,9 +173,6 @@ def analyze_news_text(
         "metrics": metrics_clean,
         "entities": entities_clean,
         "doc_type": doc_type,
-        "kb_sources": kb_sources,
-        "kb_grounding": kb_ctx.source_items,
-        "kb_search_info": kb_search_info,
         "analysis_path": analysis_path,
         "assessment_stats": assessment_stats,
         "materiality": judged["materiality"],
@@ -218,17 +201,17 @@ def analyze_topic_research(
     retriever=None,
     kb_built: bool = False,
 ) -> dict:
-    """Topic research: fetch news + query KB + LLM comprehensive assessment.
+    """Topic research: fetch news + LLM comprehensive assessment.
 
     Args:
         topic: research topic (e.g. "英伟达 Blackwell")
         max_news: max news items to fetch
         llm: DashScope LLM instance (None → basic summary)
-        retriever: HybridRetriever instance
-        kb_built: whether KB index is built
+        retriever: 保留兼容（KB 检索已摘除，不再使用）
+        kb_built: 保留兼容（KB 检索已摘除，不再使用）
 
     Returns:
-        dict with assessment, analysis, topic, news_count, news, kb_sources
+        dict with assessment, analysis, topic, news_count, news
     """
     # 1. Fetch news (mock-aware)
     logger.info(f"[analyze_topic] 开始: topic={topic!r}, max_news={max_news}, kb_built={kb_built}, llm={'yes' if llm else 'no'}")
@@ -257,7 +240,6 @@ def analyze_topic_research(
                 f"(合并转载{filter_stats['merged']} / 剔除旧闻{filter_stats['stale']})")
 
     # 2. Combine news content（减法后的代表；合并条目标注同报热度）
-    t1 = _time.time()
     parts = []
     for item in kept:
         if not (item.get("title") or item.get("content")):
@@ -268,31 +250,13 @@ def analyze_topic_research(
     # 截断单一真相源：不在此预切，统一由 _truncate_for_prompt（_PROMPT_TEXT_LIMIT）截断+标记
     combined_text = "\n\n".join(parts)
 
-    # 3. KB search（单发轻量：2026-12 RAG 降级，与新闻通路同口径，自主循证循环已移除；
-    #    有 LLM 时抽关键词提升命中率）
-    logger.info(f"[analyze_topic] 步骤 2/4: KB 检索...")
-    search_query = topic
-    if llm:
-        try:
-            from financial_rag.tools.data.news_tools import _extract_keywords
-            keywords = _extract_keywords(llm, topic)
-            search_query = keywords[0] if keywords else topic
-        except Exception:
-            pass
-    kb_sources, kb_search_info = _search_kb(retriever, search_query, kb_built)
-    logger.info(f"[analyze_topic] 步骤 2/4 完成: KB {len(kb_sources)} sources (raw={kb_search_info.get('total_results', 0)}) ({(_time.time()-t1)*1000:.0f}ms)")
-
-    # 3b. 统一组装 grounding（唯一真相源 + 全程可观测）
-    from financial_rag.retrievers.context_builder import ContextBuilder
-    kb_ctx = ContextBuilder.for_path("deep_analysis").build(kb_sources)
-    kb_search_info["context_trace"] = kb_ctx.trace.to_dict()
-    logger.info(f"[analyze_topic] context 组装: 保真率={kb_ctx.trace.fidelity:.1%} ({kb_ctx.trace.kept_chars}/{kb_ctx.trace.available_chars}字)")
+    # 3. KB 检索已摘除（2026-12 减负，与新闻通路同口径）
 
     # 4. LLM assessment or fallback
     logger.info(f"[analyze_topic] 步骤 3/4: LLM 研判...")
     t2 = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_topic_assessment(llm, topic, kept, combined_text, kb_ctx.grounding_text)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_topic_assessment(llm, topic, kept, combined_text)
     else:
         assessment = "neutral"
         confidence = ""
@@ -337,9 +301,6 @@ def analyze_topic_research(
             }
             for item in kept[:10]
         ],
-        "kb_sources": kb_sources,
-        "kb_grounding": kb_ctx.source_items,
-        "kb_search_info": kb_search_info,
         "analysis_path": analysis_path,
         "assessment_stats": assessment_stats,
     }
@@ -366,6 +327,6 @@ from financial_rag.services.analysis_contract import (  # noqa: F401, E402
     _fallback_next_node, _normalize_next_node, _validate_assessment,
 )
 from financial_rag.services.analysis_context import (  # noqa: F401, E402
-    _search_kb, _build_star50_context, _build_historical_cases, _build_market_context,
+    _build_star50_context, _build_historical_cases, _build_market_context,
     build_full_analysis_text,
 )

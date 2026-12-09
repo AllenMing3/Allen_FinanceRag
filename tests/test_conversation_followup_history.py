@@ -236,8 +236,7 @@ class TestErrorPersistence:
 
     def test_no_llm_error_persisted_as_assistant(self, cm):
         sid = _mk_session(cm, "ERR")
-        inject_conversation_deps(llm=None, retriever=None, kb_built=False,
-                                 conversation_manager=cm)
+        inject_conversation_deps(llm=None, conversation_manager=cm)
         result = answer_followup(sid, "追问ERR：为什么？")
         assert "error" in result
         s = cm.get_session(sid)

@@ -215,11 +215,7 @@ class AnalysisAgent(BaseAgent):
 
         # 为 ScoringAgent 预加工上下文
         scoring_text = self._build_scoring_text(structured, analysis_text)
-        kb_sources = result.get("kb_sources", [])
         source_items = [{"text": combined}]  # 原始新闻文本
-        for kb in kb_sources:
-            if kb.get("text"):
-                source_items.append({"text": kb["text"]})
 
         return AgentResult(
             success=success,
@@ -227,9 +223,8 @@ class AnalysisAgent(BaseAgent):
             data={
                 "structured": structured, "analysis": analysis_text, "markdown": markdown,
                 "metrics": result.get("metrics", {}), "entities": result.get("entities", {}),
-                "doc_type": result.get("doc_type", ""), "kb_sources": kb_sources,
+                "doc_type": result.get("doc_type", ""),
                 "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
-                "kb_search_info": result.get("kb_search_info", {}),
                 "analysis_path": result.get("analysis_path", ""),
                 # 自研评判机制：重大性 / 科创50 温度 / 融合明细 / 下一个节点
                 "materiality": result.get("materiality"),
@@ -290,17 +285,13 @@ class AnalysisAgent(BaseAgent):
 
         # 为 ScoringAgent 预加工上下文
         scoring_text = self._build_scoring_text(structured, analysis_text)
-        kb_sources = result.get("kb_sources", [])
-        # 话题场景: 用新闻文本 + KB 来源作 grounding
+        # 话题场景: 用新闻文本作 grounding
         news_items = result.get("news", [])
         news_text = "\n".join(
             f"{n.get('title', '')} — {n.get('content', '')}"
             for n in news_items[:5] if n.get("title")
         )
         source_items = [{"text": news_text}] if news_text else []
-        for kb in kb_sources:
-            if kb.get("text"):
-                source_items.append({"text": kb["text"]})
 
         return AgentResult(
             success=success,
@@ -309,8 +300,7 @@ class AnalysisAgent(BaseAgent):
                 "structured": structured, "analysis": analysis_text, "markdown": markdown,
                 "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
                 "topic": result.get("topic", topic), "news_count": result.get("news_count", 0),
-                "news": result.get("news", []), "kb_sources": kb_sources,
-                "kb_search_info": result.get("kb_search_info", {}),
+                "news": result.get("news", []),
                 "analysis_path": result.get("analysis_path", ""),
             },
             context_updates={

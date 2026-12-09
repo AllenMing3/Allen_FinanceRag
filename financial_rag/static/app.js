@@ -13,7 +13,7 @@ import {
 } from './modules/render.js';
 import {
   GuardLayers, IssueList, ScoreExplain, ScoreSuggestions, CredibilityDetails, CredibilityCard,
-  ProvenanceNote, GuardBadge, GuardBadgeLite, EvidenceSources, KbRefPanel, FollowupQuality,
+  ProvenanceNote, GuardBadge, GuardBadgeLite, EvidenceSources, FollowupQuality,
 } from './modules/quality.js';
 import { OverviewPanel } from './modules/overview.js';
 import { IngestSection } from './modules/ingest.js';
@@ -204,7 +204,6 @@ const GLOBAL_COMPONENTS = {
   'guard-badge': GuardBadge,
   'guard-badge-lite': GuardBadgeLite,
   'evidence-sources': EvidenceSources,
-  'kb-ref-panel': KbRefPanel,
   'followup-quality': FollowupQuality,
   'chat-panel': ChatPanel,
 };

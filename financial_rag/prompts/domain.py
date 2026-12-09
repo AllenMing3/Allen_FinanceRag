@@ -901,8 +901,6 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 文档类型：{doc_type}
 抽取指标：{metrics}
 抽取实体：{entities}
-知识库背景：
-{kb_grounding}
 
 科创50 重大性判定（自研规则结果，供你参考，不要复述）：
 {star50_context}
@@ -1045,9 +1043,6 @@ TOPIC_ASSESSMENT_USER = """研究话题：{topic}
 
 新闻详情摘要：
 {combined_text}
-
-知识库背景：
-{kb_grounding}
 
 {instruction}"""
 

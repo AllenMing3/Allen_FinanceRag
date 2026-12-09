@@ -139,7 +139,8 @@ POST /api/analyze/news (analysis_router.py)
          1d 市场环境：market.market_turnover_state（两市成交额 feed→mock，最新/近20日均值/放量缩量）
             → _build_market_context 渲染流动性背景（仅 user_feed 真实数据才渲染并供判幅度参考；
               mock 只提示"模拟数据不可用"、不注入数字——假流动性调幅度是假精度；非新闻事件不得当 evidence）
-         2  KB 单发检索 grounding（kb_sources + kb_search_info 供佐证打分）
+         2  （KB 检索已摘除，2026-12 减负：重大新闻大概率不在 KB、恒零命中；
+             检索引擎与 KB 管理保留可恢复，judgment 侧零命中弃权逻辑不变）
          3  LLM 结构化分析（star50_context + event_framework + historical_cases + market_context 注入 USER；
             SYSTEM 含 <self_check> 输出前自检清单）→ verdict/verdict_grade
             （强度分层 major/moderate/minor，四维判据：影响面×数据硬度×预期差×确认状态；neutral 时 null，
@@ -159,7 +160,7 @@ POST /api/analyze/news (analysis_router.py)
             → judgment_trace.gate_mismatch 留痕 + validation_warnings 透出
       → ScoringAgent → evaluate_pipeline_quality ‖ check_hallucination → generate_score_report
   → 链失败 fallback: services/analysis.analyze_news_text + 独立 guard 校验
-  → 后处理: 创建会话(conversation_manager) + 分析结论存入 KB
+  → 后处理: 创建会话(conversation_manager)（分析结论不再写回 KB）
     + 委托 record_news_verdict 建档（**重大性达标才建**，非重大返回 skipped → verdict_skipped；
       失败只警告不阻断）+ _attach_provenance
     (返回附 analysis_path + provenance{model/provider/kb_hits/kb_documents/generated_at}
