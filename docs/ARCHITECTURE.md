@@ -137,7 +137,8 @@ POST /api/analyze/news (analysis_router.py)
             分析维度/传导链条/常见陷阱/幅度参考）+ verdict.find_similar_verdicts
             （台账同类历史研判佐证，零编造：同 event_type、排除同资料、同标的/有实证优先）
          1d 市场环境：market.market_turnover_state（两市成交额 feed→mock，最新/近20日均值/放量缩量）
-            → _build_market_context 渲染流动性背景（输入支撑输出，判幅度时参考；非新闻事件不得当 evidence）
+            → _build_market_context 渲染流动性背景（仅 user_feed 真实数据才渲染并供判幅度参考；
+              mock 只提示"模拟数据不可用"、不注入数字——假流动性调幅度是假精度；非新闻事件不得当 evidence）
          2  KB 单发检索 grounding（kb_sources + kb_search_info 供佐证打分）
          3  LLM 结构化分析（star50_context + event_framework + historical_cases + market_context 注入 USER；
             SYSTEM 含 <self_check> 输出前自检清单）→ verdict/verdict_grade

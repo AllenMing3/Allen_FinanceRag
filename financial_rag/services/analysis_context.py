@@ -149,15 +149,18 @@ def _build_market_context(state: dict) -> str:
 
     纯渲染：state 由调用方从 market.market_turnover_state() 取。
     成交额是市场环境不是新闻事件，明确禁止当作 key_signal 的原文证据。
+    只有用户每日 feed 的真实数据才渲染；mock 数字宁可缺席——给具体数值再配一句
+    "判幅度须结合流动性"，LLM 会拿假流动性去调幅度，那是假精度。
     """
     if not state or not state.get("available"):
         return "（两市成交额数据暂缺，无法判断流动性环境；禁止编造成交额数字）"
-    src = ("用户每日 feed" if state.get("data_source") == "user_feed"
-           else "模拟数据（mock，仅演示能力）")
+    if state.get("data_source") != "user_feed":
+        return ("（两市成交额仅有模拟数据，不可用于判断真实流动性环境；"
+                "判幅度与写 basis 时忽略流动性因素，禁止编造成交额数字）")
     return (
         f"两市成交额（沪深合计）：最新 {state['latest_amount']:.0f} 亿元（{state['last_date']}），"
         f"近{state['lookback_days']}日均值 {state['avg_amount']:.0f} 亿元，"
-        f"较均值 {state['ratio_vs_avg_pct']:+.1f}%（{state['trend']}）。数据源：{src}。\n"
+        f"较均值 {state['ratio_vs_avg_pct']:+.1f}%（{state['trend']}）。数据源：用户每日 feed。\n"
         "用法：放量环境承接力强，利好易放大、利空易消化；缩量环境承接力弱，利好易受抑、利空易放大。"
         "判幅度与写 basis 时须结合此流动性背景；但成交额本身不是新闻事件，不得当作 key_signal 的原文证据。"
     )
