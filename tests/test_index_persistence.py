@@ -4,7 +4,7 @@
 背景（真实数据解剖发现）：
   Finding 2（代码缺陷）: load_index 曾用磁盘 config 里的旧通道权重
     （如已修复的 0.3/0.7 倒挂）覆盖代码默认 0.5/0.5，悄悄违反
-    test_fusion_step4 守的 bm25_weight >= vector_weight 不变量。
+    bm25_weight >= vector_weight 不变量（原由 test_fusion_step4 守，已随减法删除）。
     根因：通道权重是代码级调参，却被持久化进数据索引再盲目读回 → 漂移。
   Finding 1（机制锁定）: 磁盘 BM25 行数可能与真相源不一致（测试残留），
     但 load_index 会 _bm25.build(loaded_docs) 从加载文档重建 → 自愈。
@@ -64,7 +64,7 @@ class TestConfigDriftRegression:
         assert r2.vector_weight == default_vector, (
             f"load_index 用磁盘旧权重覆盖了代码默认: "
             f"{r2.vector_weight} != {default_vector}")
-        # 5. 强通道权重不得倒挂（test_fusion_step4 同款不变量）
+        # 5. 强通道权重不得倒挂
         assert r2.bm25_weight >= r2.vector_weight, (
             f"加载旧索引后 RRF 权重倒挂: "
             f"bm25={r2.bm25_weight} < vector={r2.vector_weight}")
