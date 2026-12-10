@@ -1,5 +1,5 @@
 """
-L2 输出测评 golden 自洽 + 区分度锁 — 对称 test_eval_golden.py。
+L2 输出测评 golden 自洽 + 区分度锁。
 
 钉死 output_news_brief.jsonl 的数据可靠性与评估器区分能力，全部离线确定、无需 LLM：
   1. schema 完整：case_id/query/source_docs/brief_output/expected 齐全，case_id 唯一

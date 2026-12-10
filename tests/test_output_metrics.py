@@ -1,5 +1,5 @@
 """
-L2 输出层质量指标单测 — 对称 test_eval_metrics.py。
+L2 输出层质量指标单测。
 
 钉死 NEWS_BRIEF 输出质量指标的确定性行为（探针已验证 Guard L1/L2 复用点）：
   - field_completeness: 7 字段有效填充率（新定制，占位符/空值判未填充）

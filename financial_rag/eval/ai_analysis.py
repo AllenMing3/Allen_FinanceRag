@@ -2,25 +2,23 @@
 质量评估 AI 预分析（辅助观测）— LLM 消化离线 eval 报告，产出归因结论与修复线索。
 
 定位（辅，非门禁）：
-- L1/L2 离线尺子（runner / output_runner）的数字输出与退出码语义完全不变；
+- L2 离线尺子（output_runner）的数字输出与退出码语义完全不变；
   本模块只在 CLI 显式 --ai-analysis 时追加一段解读：总体判断 → 关键发现
   （带证据数字）→ 可能根因 → 建议下一步，让人不用自己啃原始表格。
-- 与 ragas_judge 的区分：ragas_judge 是 LLM 参与"打分"（judge 主流程，
-  结构性故障硬报错）；本模块是 LLM 参与"解读已有分数"（附加层，失败仅
-  告警跳过，不改变评估退出码）。
+- 本模块是 LLM 参与"解读已有分数"（附加层，失败仅告警跳过，不改变评估
+  退出码），不参与打分；L1 检索测评与 RAGAS judge 已随 2026-12 减法删除。
 
 设计原则：
 - digest 构建是纯函数（离线确定、可单测），只从 report/comparison 提取
   紧凑摘要：macro、回归明细、低分 case（截断控长），不喂全量 per_case。
 - LLM 走现有基建 get_llm() + LLMCaller.call_json()，零新依赖；
   use_cache=False 避免进程级共享缓存跨运行串扰。
-- prompt 留在 eval 模块内部（沿用 ragas_judge 先例：eval 内部实现不进
-  prompts.py，业务生成 prompt 不应引入 eval 依赖）。
+- prompt 留在 eval 模块内部（eval 内部实现不进 prompts.py，业务生成
+  prompt 不应引入 eval 依赖）。
 - 结果落盘 ai_analysis_results.json（带时间戳），不进 baseline，
   不破坏 pytest 离线确定性；CI 不跑本模块（需 API key）。
 
-CLI: python -m financial_rag.eval.runner --ai-analysis
-     python -m financial_rag.eval.output_runner --ai-analysis
+CLI: python -m financial_rag.eval.output_runner --ai-analysis
 """
 import json
 import logging

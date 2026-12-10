@@ -262,8 +262,8 @@ AnalysisAgent 内部工具链分发（`_run_kline_chain` / `_run_event_chain` /
 - **ScoringAgent 通用接口**：上游经 metadata 传
   `scoring_source_items` / `scoring_mode`("rag"|"analysis") / `scoring_text` 三字段即可接入评分。
 - **防幻觉**：guard/reflector.HallucinationGuard，运行时 L1-L4 确定性规则层（零 LLM、四层恒跑），
-  RAG 模式查 `[N]` 引用，analysis 模式查 `【】` 结构；深度语义评判（LLM-as-judge）已前移到
-  离线 eval/ragas_judge.py（RAGAS faithfulness），旧 L5/L6 LLM 层已淘汰删除。
+  RAG 模式查 `[N]` 引用，analysis 模式查 `【】` 结构；旧 L5/L6 LLM 层与离线 LLM-as-judge
+  （RAGAS faithfulness）均已删除（2026-12 减法），运行时只保留确定性规则层。
   诊断明细（unanchored 句/unmatched 数字/invalid 引用）经 serializer 白名单透出，
   前端默认只展示“可信度 高/中/低 + 未核实条目”，层得分/计分公式/知识补充建议折叠在“校验明细”里
   （quality.js，确定性解释不调 LLM）；**2026-12 起新闻解读/话题调研页隐藏可信度与融合置信度展示**
@@ -349,11 +349,11 @@ LLM 依赖经 inject_* 函数注入；verdict_tools / market_tools 无 LLM 依�
 - **output/**（槽位输出层，Pipeline Phase 4）：templates(模板定义) + slot_filler(SlotFiller 填充引擎)。
 - **prompts/**（prompt 域）：全系统 LLM prompt 唯一来源，现内容在 domain.py，__init__.py 门面
   保证 `from financial_rag.prompts import X` 不变；占位符/输出 schema 由 test_prompts_contract 锁定。
-- **eval/**（离线质量尺子，不进运行时路径）：L1 检索 IR 评估(runner.py，分通道+基线回归锁) +
-  L2 输出规则指标(output_runner.py，多模板 golden+区分度+关键用例锁) + L3 RAGAS judge(ragas_judge.py，辅助观测) +
-  **AI 预分析(ai_analysis.py，2026-11 新增)**：两个评估 CLI 加 `--ai-analysis` 后，digest 纯函数压缩报告
+- **eval/**（离线质量尺子，不进运行时路径）：L2 输出规则指标(output_runner.py，多模板 golden+区分度+关键用例锁) +
+  **AI 预分析(ai_analysis.py，2026-11 新增)**：评估 CLI 加 `--ai-analysis` 后，digest 纯函数压缩报告
   （macro/回归明细/低分 case 证据）喂 LLMCaller.call_json 产出结论/发现/根因/下一步，落盘
   ai_analysis_results.json；辅助观测层，失败仅告警跳过、不改评估退出码，不进 baseline/CI。
+  L1 检索 IR 评估(runner.py) 与 L3 RAGAS judge(ragas_judge.py) 已于 2026-12 减法整体删除。
   Web 质量评估页签当前为示例数据(mock)，接真实后端为后续项。
 - **数据**（data/knowledge_base/ 按“能否再生”分三层，路径统一由 config.kb_dir 派生，详见 data/README.md）：
   source/(真相源·不可再生·入库) kb_docs.json、news_metadata.json、news_archive.jsonl、verdict_ledger.json；
@@ -412,9 +412,8 @@ LLM 依赖经 inject_* 函数注入；verdict_tools / market_tools 无 LLM 依�
 uv sync --extra dev                       # 建 .venv，按 uv.lock 精确复现
 .venv\Scripts\activate.bat
 python -m financial_rag.main web        # Web UI: http://127.0.0.1:8000
-pytest tests -q                          # 633 用例, 护栏驱动按流水线步骤, 离线
+pytest tests -q                          # 521 用例, 护栏驱动按流水线步骤, 离线
 pytest -m critical -q                    # P0 命脉快跑（重要性维度，与执行形态正交）
-python -m financial_rag.eval.runner [--ai-analysis]          # L1 检索评估 + 基线锁
 python -m financial_rag.eval.output_runner [--ai-analysis]   # L2 输出评估 + 基线锁
 # --ai-analysis: LLM 预分析报告（需 DASHSCOPE_API_KEY，辅助观测不改退出码，见 §7 eval/）
 ```

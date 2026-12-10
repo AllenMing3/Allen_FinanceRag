@@ -198,8 +198,7 @@ def api_kb_query(req: QueryRequest):
             elapsed_ms=fill_elapsed,
         )
 
-    # Hallucination guard: L1-L4 rule layers (确定性规则层，无 LLM 调用；
-    # 深度语义评判由离线 RAGAS faithfulness 承担: eval/ragas_judge.py)
+    # Hallucination guard: L1-L4 rule layers (确定性规则层，无 LLM 调用)
     # 统一走 ReliabilityService：空 answer/空检索 → 显式 skipped（未校验），不静默消失
     hallucination = None
     try:

@@ -5,7 +5,7 @@ financial_rag.guard — 防幻觉层
 - HallucinationGuard: L1-L4 规则层防幻觉校验 (编排器，确定性、零 LLM 依赖)
 - rule_layers: L1-L4 规则层实现
 
-深度语义评判（LLM-as-judge）已迁至离线 eval: financial_rag/eval/ragas_judge.py
+深度语义评判（LLM-as-judge）已删除（2026-12 减法），运行时只保留确定性规则层
 
 用法:
     from financial_rag.guard import HallucinationGuard

@@ -5,6 +5,7 @@ Test 质量评估 AI 预分析（eval/ai_analysis.py）— 辅助观测层的离
 全部用合成 report / stub caller，不跑真实 LLM、不触网。
 """
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,13 +19,14 @@ from financial_rag.eval.ai_analysis import (
 )
 from financial_rag.eval.output_runner import Comparison as L2Comparison
 from financial_rag.eval.output_runner import OutputReport
-from financial_rag.eval.runner import ChannelResult, Comparison, EvalReport
 
 
 # ===================== 合成数据 =====================
 
 def _l1_report():
-    fusion = ChannelResult(
+    # L1 检索评估（eval/runner.py）已随 RAG 测评删除；build_digest_l1 只读属性，
+    # 用 SimpleNamespace 替身构造报告/对比结构即可。
+    fusion = SimpleNamespace(
         macro={"recall": 0.8, "precision": 0.6, "mrr": 0.7, "ndcg": 0.75, "map": 0.65},
         per_query={
             "q_good": {"recall": 1.0, "mrr": 1.0, "ndcg": 1.0},
@@ -33,7 +35,7 @@ def _l1_report():
         },
         per_tag={"bug_scene": {"recall": 0.5, "mrr": 0.4, "ndcg": 0.45}},
     )
-    return EvalReport(
+    return SimpleNamespace(
         top_k=5, query_count=3, doc_count=4, chunk_count=6,
         channels={"fusion": fusion},
         filter_eval={"case_count": 2, "macro": {"leakage_rate": 0.0, "recall": 1.0}},
@@ -48,7 +50,7 @@ def _l1_report():
 
 
 def _l1_cmp():
-    return Comparison(
+    return SimpleNamespace(
         deltas={("fusion", "recall"): -0.05, ("gate", "accuracy"): -0.1},
         regressions=[{"channel": "fusion", "metric": "recall",
                       "baseline": 0.85, "current": 0.8, "delta": -0.05}],

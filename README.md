@@ -10,7 +10,7 @@
 输入一条新闻或一个自然语言问题，系统自动完成：意图路由 → 混合检索 → LLM 分析 → 评判融合 → 防幻觉校验 → 打分。
 
 ![Python](https://img.shields.io/badge/python-3.11-blue)
-![Tests](https://img.shields.io/badge/tests-633%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-521%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-gray)
 
 ---
@@ -25,7 +25,7 @@
 | **话题调研** | 一个赛道话题（如"AI 芯片"） | 多源综合的结构化调研报告（同稿转载自动合并为一条代表，N 家同报计热度不算独立证据；台账已研判旧闻剔除） |
 | **K线技术分析** | 一个股票代码（如 600519） | MACD/RSI/KDJ/BOLL 指标 + LLM 走势解读 |
 | **文档入库** | 拖拽 PDF / 图片 / 文本 | 解析 → 切分 → 建索引，进入可检索知识库 |
-| **质量评估** | 离线体检 + AI 预分析 | 检索/输出质量指标 + AI 先给出结论、证据与修复线索（Web 页签当前为示例数据） |
+| **质量评估** | 离线体检 + AI 预分析 | 输出质量指标 + AI 先给出结论、证据与修复线索（Web 页签当前为示例数据） |
 
 所有结论都经 **L1-L4 确定性防幻觉护栏**校验（来源有据 / 数值保真 / 引用完整 / 结构合规，零 LLM、毫秒级），并附质量评分——计分公式、扣分明细与知识补充建议可展开查看，不是黑盒分数。（新闻解读与话题调研页暂不展示可信度/置信度：置信度展示易误导，产品决定隐藏；校验照常跑，研判复盘与知识库问答页仍可见。）
 
@@ -136,18 +136,17 @@ Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由�
 
 **V1.0 —— 转向成熟产品开发：新功能与体验优先，测试作为质量保障安全网。**
 
-功能面已铺开（多 Agent 路由、混合检索、Web UI），质量用测试度量、而非用文字断言：RAG 流水线 Step 0-7 已逐步验证，**633 个离线测试**（无需 API key）钉住已修复的回归。加固期内 CI 门禁临时改为手动触发。
+功能面已铺开（多 Agent 路由、混合检索、Web UI），质量用测试度量、而非用文字断言：RAG 流水线 Step 0-7 已逐步验证，**521 个离线测试**（无需 API key）钉住已修复的回归。加固期内 CI 门禁临时改为手动触发。
 
 ---
 
 ## 开发与测试
 
 ```bash
-python -m pytest tests/ -q          # 633 passed，离线，无需 API key
+python -m pytest tests/ -q          # 521 passed，离线，无需 API key
 python -m pytest -m critical -q     # P0 命脉快跑：静默正确性/防幻觉/主链/评估尺子/回归锁
-python -m financial_rag.eval.runner # L1 检索评估：分通道 IR 指标 + 基线回归锁
 python -m financial_rag.eval.output_runner          # L2 输出评估：质量指标 + 区分度 + 基线锁
-# 两个评估 CLI 均可加 --ai-analysis：LLM 预分析报告（结论/证据/根因/下一步，需 API key，不改退出码）
+# 评估 CLI 可加 --ai-analysis：LLM 预分析报告（结论/证据/根因/下一步，需 API key，不改退出码）
 ```
 
 用例双维分级：**重要性**（critical 命脉 / 普通）× **执行形态**（unit/integration/regression/eval），收集期门禁强制每个用例带执行形态标记（判定标准见 pytest.ini）。

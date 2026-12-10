@@ -5,7 +5,7 @@
 const { ref, reactive, onActivated } = Vue;
 
 // ── 示例数据（mock）──
-// 数值形态与真实评估一致：L2 区分度偏弱 + 编造数字短板；L1 无回归但长尾低召回。
+// 数值形态与真实评估一致：L2 区分度偏弱 + 编造数字短板。
 const MOCK_INSIGHTS = [
   {
     kind: 'l2_output',
@@ -30,31 +30,6 @@ const MOCK_INSIGHTS = [
       '重点分析编造数字与无据声明两类样本的生成提示词与数值校验逻辑是否缺失或失效',
       '抽查 nb_bad_fabnum_02 等低分样本的原始输入、检索片段与流水线日志，确认是否存在来源缺失或幻觉放大',
       '评估是否在后处理中增加数值一致性校验与情态动词（「预计」「拟」「将」）未锚定检测',
-    ],
-  },
-  {
-    kind: 'l1_retrieval',
-    title: '检索质量',
-    icon: '🔍',
-    desc: '知识库能否找全、找准相关内容 · 30 条查询 × 3 检索通道',
-    timestamp: '2026-11-19 00:50',
-    overall: 'watch',
-    summary: '整体指标稳定无回退，但存在显著低召回查询（q30/q31 召回率仅 0.3333），research 类别召回率 0.6667 低于其他类别约 0.2，需关注长尾场景覆盖能力。',
-    findings: [
-      { severity: 'high', finding: '存在 5 个低召回查询（召回率 ≤ 0.5），其中 q30 和 q31 仅 0.3333，远低于整体 0.8667', evidence: 'q30 / q31 / q13 / q33 / q35' },
-      { severity: 'high', finding: 'research 类别召回率 0.6667、map 0.6，为所有类别中最低，分别比整体低 0.2 和 0.2226', evidence: 'research.recall = 0.6667, research.map = 0.6' },
-      { severity: 'medium', finding: 'financial_report 与 non_ai 类别精确率分别仅 0.2286 和 0.2，显著低于整体 0.3163', evidence: 'financial_report.precision = 0.2286' },
-      { severity: 'low', finding: '过滤模块召回率 0.8125 略低于主通道，但无泄漏、无陷阱命中', evidence: 'filter.leakage_rate = 0.0, filter.trap_hits = 0.0' },
-    ],
-    possible_causes: [
-      '低召回查询（q30/q31）可能涉及罕见术语、歧义表达或文档覆盖不足',
-      'research 类别文档 chunk 粒度粗、语义稀疏或向量表征能力弱',
-      '低精确率类别可能因相关文档噪声多、词频匹配失效或向量检索引入不相关高分片段',
-    ],
-    next_steps: [
-      '抽样分析 q30/q31 的查询文本、真实相关文档与 top5 检索结果，定位漏检原因',
-      '检查 research 类别文档的切分策略与 embedding 质量，对比其向量相似度分布',
-      '对低精确率类别做坏例分析，验证是否由过滤规则过松或融合权重失衡导致',
     ],
   },
 ];

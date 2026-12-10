@@ -7,8 +7,8 @@ Test Step 7 生成有据化 — 防幻觉护栏质量验证（RAG 流水线第�
   - financial_rag/guard/reflector.py（HallucinationGuard 编排：加权/风险）
   - financial_rag/guard/serializer.py（3 个调用点统一输出格式）
 
-旧 L5/L6 手写 prompt LLM 层已淘汰删除，深度语义评判前移到离线
-LLM-as-judge（RAGAS faithfulness: eval/ragas_judge.py，另见 test_ragas_judge.py）。
+旧 L5/L6 手写 prompt LLM 层已淘汰删除；离线 LLM-as-judge（RAGAS）与 L1 检索
+测评已于 2026-12 减法整体删除，本文件只锁运行时 L1-L4 确定性规则层。
 
 按项目四条测试标准组织：① 证明效果 ② 可观测 ③ 一致性 ④ 回归锁定
 
@@ -198,7 +198,7 @@ class TestObservability:
     def test_llm_layers_retired_no_residue(self):
         """L5/L6 已淘汰：check() 结果只含 L1-L4 + overall，无跳过标记残留。
 
-        深度语义评判已前移到离线 RAGAS faithfulness（eval/ragas_judge.py），
+        深度语义评判与离线 RAGAS faithfulness 已随 2026-12 减法删除，
         运行时不得再出现 LLM 层键 —— 若变红说明旧层被误恢复。
         """
         result = HallucinationGuard().check(GROUNDED_ANSWER, _sources())

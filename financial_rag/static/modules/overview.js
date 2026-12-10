@@ -6,7 +6,7 @@ const { ref, reactive, computed, onActivated } = Vue;
 
 export const OverviewPanel = {
   setup() {
-    const stats = reactive({ agents: 3, tools: 43, tests: 633, docs: '-', index: '-', model: '-' });
+    const stats = reactive({ agents: 3, tools: 43, tests: 521, docs: '-', index: '-', model: '-' });
     const live = reactive({ docs: '-', index: '-', chroma: '-', meta: '-' });
 
     const sources = computed(() => store.kb.sources || {});

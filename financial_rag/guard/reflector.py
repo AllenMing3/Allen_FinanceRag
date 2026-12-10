@@ -9,8 +9,8 @@
 各层实现已拆分到独立模块:
 - L1-L4 (规则层): guard/rule_layers.py
 
-深度语义评判（LLM-as-judge）不在运行时路径，由离线 RAGAS faithfulness
-评估承担: financial_rag/eval/ragas_judge.py（旧 L5/L6 LLM 层已淘汰删除）。
+深度语义评判（LLM-as-judge）与旧 L5/L6 LLM 层均已删除（2026-12 减法），
+运行时只保留 L1-L4 确定性规则层。
 """
 from typing import List, Dict
 
