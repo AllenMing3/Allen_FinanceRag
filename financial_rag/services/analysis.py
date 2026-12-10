@@ -97,11 +97,15 @@ def analyze_news_text(
         _first = _companies[0]
         _target_hint = (_first.get("name", "") if isinstance(_first, dict) else str(_first)).strip()
     hist_cases = verdict_ledger.find_similar_verdicts(pre_event, target_name=_target_hint, news_text=text)
-    historical_cases = _build_historical_cases(hist_cases)
+    # 同类基率（全量统计，非 3 条样本）：命中率/幅度中位数注入 prompt，样本不足诚实标注
+    base_rate = verdict_ledger.base_rate(pre_event, news_text=text)
+    historical_cases = _build_historical_cases(hist_cases, base_rate=base_rate)
     # 事件链前情：观察期内全部在途研判注入（不预筛，相关性由 LLM 判），输出 chain_relation
     active_cases = verdict_ledger.find_active_related(news_text=text)
     active_events = _build_active_events(active_cases)
-    logger.info(f"[analyze_news] 判断增强: 事件框架={pre_event}, 历史同类佐证={len(hist_cases)}条, 在途前情={len(active_cases)}条")
+    logger.info(f"[analyze_news] 判断增强: 事件框架={pre_event}, 历史同类佐证={len(hist_cases)}条, "
+                f"同类基率 n={base_rate.get('n_total')}/resolved={base_rate.get('n_resolved')}"
+                f"(reliable={base_rate.get('reliable')}), 在途前情={len(active_cases)}条")
 
     # 1d. 市场环境：两市成交额流动性背景（输入支撑输出，LLM 判幅度/写 basis 时参考）
     from financial_rag.services import market
@@ -182,6 +186,8 @@ def analyze_news_text(
         "next_node": structured.get("next_node"),
         # 概率输出层（2026-12 P0）：p_hit/p_big_move，随台账落盘做 Brier 与可靠性分箱
         "probabilities": structured.get("probabilities"),
+        # 同类基率（台账实证全量统计）：前端可展示"同类命中率/幅度中位"，样本不足时 reliable=False
+        "base_rate": base_rate,
         # 判断增强：LLM 思考计划（可见+优化抓手，随 structured 透传）+ 历史同类佐证（台账实证）
         "reasoning_plan": structured.get("reasoning_plan", ""),
         "historical_cases": hist_cases,

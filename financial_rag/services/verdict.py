@@ -16,6 +16,7 @@ import math
 import uuid
 import hashlib
 import logging
+import statistics
 import threading
 from datetime import datetime, date, timedelta
 
@@ -438,6 +439,70 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     cases = [c for _, _, c in scored]
     return cases[:limit] if limit else cases
+
+
+def base_rate(event_type: str, news_text: str = "", min_resolved: int = 3,
+              path: str = VERDICT_LEDGER_PATH) -> dict:
+    """同类事件基率（台账实证，零编造）：命中率 / 幅度中位数 / 样本量。
+
+    口径与 find_similar_verdicts 一致（同 event_type、other 跳过、排除同一份资料），
+    但不截断 limit——基率要全量统计，不是取 3 条样本。
+    命中率只用 correct/wrong；幅度只用窗口走完且有实际行情的样本（mock 单列计数）。
+    resolved < min_resolved → reliable=False，调用方须诚实标“暂无可靠基率”。
+    """
+    et = (event_type or "").strip()
+    if not et or et == "other":
+        return {"event_type": et, "n_total": 0, "n_resolved": 0, "reliable": False,
+                "min_resolved": min_resolved}
+    fingerprint = _news_fingerprint(news_text)
+    shingles = _news_shingles(news_text)
+    excerpt = (news_text or "")[:300]
+
+    with _lock:
+        entries = list(load_ledger(path)["entries"].values())
+
+    n_total = n_resolved = n_correct = n_actual = n_actual_mock = 0
+    pred_abs, act_abs = [], []
+    for e in entries:
+        if ((e.get("materiality") or {}).get("event_type") or "") != et:
+            continue
+        if _same_material(e, fingerprint, shingles, excerpt):
+            continue
+        n_total += 1
+        hv = (e.get("review") or {}).get("human_verdict")
+        if hv in ("correct", "wrong"):
+            n_resolved += 1
+            n_correct += 1 if hv == "correct" else 0
+        ref = e.get("price_ref") or {}
+        if not (ref.get("available") and ref.get("window_complete")
+                and ref.get("change_pct") is not None):
+            continue
+        try:
+            act_abs.append(abs(float(ref["change_pct"])))
+        except (TypeError, ValueError):
+            continue
+        n_actual += 1
+        if ref.get("data_source") == "mock":
+            n_actual_mock += 1
+        mag = (e.get("star50_impact") or {}).get("magnitude_pct")
+        if isinstance(mag, (list, tuple)) and len(mag) == 2:
+            try:
+                pred_abs.append(abs((float(mag[0]) + float(mag[1])) / 2.0))
+            except (TypeError, ValueError):
+                pass
+
+    return {
+        "event_type": et,
+        "n_total": n_total,
+        "n_resolved": n_resolved,
+        "hit_rate": round(n_correct / n_resolved, 4) if n_resolved else None,
+        "n_actual": n_actual,
+        "n_actual_mock": n_actual_mock,
+        "median_pred_abs_pct": round(statistics.median(pred_abs), 2) if pred_abs else None,
+        "median_actual_abs_pct": round(statistics.median(act_abs), 2) if act_abs else None,
+        "reliable": n_resolved >= min_resolved,
+        "min_resolved": min_resolved,
+    }
 
 
 def find_active_related(news_text: str = "",
