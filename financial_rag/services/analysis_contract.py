@@ -379,6 +379,34 @@ def _check_probabilities(data: dict, warns: list) -> None:
             f = max(_PROB_MIN, min(_PROB_MAX, f))
         p[k] = round(f, 2)
 
+    # 自洽校验：概率不能与 confidence / 幅度区间打架（只警告，但属可修复软错）
+    def _num(key):
+        v = p.get(key)
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    conf = data.get("confidence", "")
+    p_hit, p_big = _num("p_hit"), _num("p_big_move")
+    if p_hit is not None:
+        if conf == "high" and p_hit < 0.5:
+            warns.append(f"probabilities.p_hit={p_hit} 与 confidence=high 矛盾"
+                         "（高置信却给不到五五开）")
+        elif conf == "low" and p_hit > 0.75:
+            warns.append(f"probabilities.p_hit={p_hit} 与 confidence=low 矛盾"
+                         "（低置信却给高概率）")
+    impact = data.get("star50_impact")
+    mag = impact.get("magnitude_pct") if isinstance(impact, dict) else None
+    if p_big is not None and isinstance(mag, (list, tuple)) and len(mag) == 2:
+        try:
+            top = max(abs(float(mag[0])), abs(float(mag[1])))
+        except (TypeError, ValueError):
+            top = None
+        if top is not None:
+            if top >= 1.0 and p_big < 0.3:
+                warns.append(f"probabilities.p_big_move={p_big} 与幅度区间上限 {top}% 矛盾"
+                             "（预期有 ≥1% 波动却给低概率）")
+            elif top < 1.0 and p_big > 0.5:
+                warns.append(f"probabilities.p_big_move={p_big} 与幅度区间（整体窄于 1%）矛盾")
+
 
 def _repairable_warnings(warns: list) -> list:
     """筛出值得重跑一轮修复的软错（幻觉证据 / 概率校准源 / 幅度依据缺失）。"""

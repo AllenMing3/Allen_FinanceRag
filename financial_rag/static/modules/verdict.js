@@ -185,11 +185,28 @@ export const VerdictPanel = {
     const rateSub = () => summary.value.hit_rate == null ? '尚无明确裁决'
       : `${summary.value.correct || 0}/${(summary.value.correct || 0) + (summary.value.wrong || 0)} 明确裁决`;
 
+    // ── 预测质量对账：概率校准（Brier/可靠性分箱）+ 幅度区间命中（后端 summary 已算好，零编造）──
+    const calib = computed(() => summary.value.calibration || {});
+    const mag = computed(() => summary.value.magnitude || {});
+    const hasMag = computed(() => (mag.value.n || 0) > 0);
+    const hasCalib = computed(() => (calib.value.n_hit || 0) > 0 || (calib.value.n_move || 0) > 0);
+    const fmt2 = (v) => v == null ? '—' : Number(v).toFixed(2);
+    const pct = (v) => v == null ? '—' : `${(Number(v) * 100).toFixed(0)}%`;
+    // Brier 参照系：0=完美，0.25=全猜 0.5（不拿单条样本下结论，n 太小时前端不解读）
+    const brierHint = (b, n) => b == null || (n || 0) < 5 ? '样本不足，不下结论'
+      : b <= 0.18 ? '优于「全猜 0.5」' : b <= 0.25 ? '与「全猜 0.5」相当' : '差于「全猜 0.5」';
+    // bias 已按判断方向归一（后端口径）：>0 一律表示「实际比我们预期的更偏向判断方向」
+    const biasText = (b) => b == null ? ''
+      : b > 0.15 ? '实际比预期更偏向判断方向（系统性低估影响）'
+      : b < -0.15 ? '实际不如预期偏向判断方向（系统性高估影响）'
+      : '基本无偏';
+
     return {
       status, entries, groups, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm,
       load, filter, fetchPriceRef, review, saveWindow, reviewMeta, chainMeta, jumpTo, hitRate, rateSub,
       entryLabel, linkCandidates, openLink, submitLink, unlink,
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint,
+      calib, mag, hasMag, hasCalib, fmt2, pct, brierHint, biasText,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
     };
   },
@@ -214,6 +231,27 @@ export const VerdictPanel = {
       <div class="vd-chip">未发酵<strong>{{ summary.unfermented || 0 }}</strong></div>
       <div class="vd-chip">被覆盖<strong>{{ summary.superseded || 0 }}</strong></div>
       <div class="vd-chip vd-chip-rate">命中率<strong>{{ hitRate() }}</strong><span class="vd-chip-sub">{{ rateSub() }}</span></div>
+    </div>
+
+    <!-- 预测质量对账：把「当时给的概率/幅度区间」与「实际结果」摆在一起（样本不足时诚实说没有） -->
+    <div class="vd-note">
+      <div><b>📐 预测质量对账</b> <span class="vd-chip-sub">只统计已兑现样本；概率与幅度均取自建档当时的判断</span></div>
+      <div v-if="hasMag" class="vd-price-detail">
+        <b>幅度区间</b>：{{ mag.n }} 条窗口走完 · 落在预期区间 <strong>{{ pct(mag.in_range_rate) }}</strong>（{{ mag.n_in_range }}/{{ mag.n }}）
+        <template v-if="mag.n_bias"> · 实际 vs 预期中值 <strong>{{ fmt2(mag.bias_pct) }}pp</strong> {{ biasText(mag.bias_pct) }}</template>
+        <template v-if="mag.median_width_pp != null"> · 区间宽度中位 {{ mag.median_width_pp }}pp vs 实际幅度中位 {{ mag.median_actual_abs_pct }}pp</template>
+        <span v-if="mag.n_mock" style="color:var(--warn)"> · 其中 {{ mag.n_mock }} 条为模拟数据，不当真实校准</span>
+      </div>
+      <div v-else class="vd-price-detail">幅度对账：还没有「窗口走完 + 已拉行情」的样本——到期后点卡片上的「拉取指数涨跌参考」即可积累。</div>
+
+      <div v-if="hasCalib" class="vd-price-detail">
+        <template v-if="calib.n_hit"><b>方向概率</b>：{{ calib.n_hit }} 条已裁决 · Brier <strong>{{ fmt2(calib.brier_hit) }}</strong>（{{ brierHint(calib.brier_hit, calib.n_hit) }}）</template>
+        <template v-if="calib.n_move"> · 大波动概率 Brier {{ fmt2(calib.brier_move) }}（n={{ calib.n_move }}）</template>
+        <div v-if="(calib.reliability_hit || []).length" class="vd-price-detail">
+          可靠性：<span v-for="b in calib.reliability_hit" :key="b.range" style="margin-right:10px">预测 {{ b.range }} → 实际 {{ pct(b.observed_rate) }}（n={{ b.n }}）</span>
+        </div>
+      </div>
+      <div v-else class="vd-price-detail">概率校准：还没有「已裁决 + 建档带概率」的样本——裁决后自动累积。</div>
     </div>
 
     <div class="vd-filters">

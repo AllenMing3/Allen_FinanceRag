@@ -263,6 +263,67 @@ def summarize(entries: list) -> dict:
         "hit_rate": round(reviews["correct"] / denom, 4) if denom else None,
         # 概率校准（2026-12 P0）：Brier + 可靠性分箱，无样本时为 None
         "calibration": calibration(entries),
+        # 幅度对账：预期区间 vs 指数实际涨跌（区间命中率 + 偏差方向）
+        "magnitude": magnitude_stats(entries),
+    }
+
+
+def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
+    """幅度对账（预期区间 vs 指数实际涨跌）：区间命中率 + 偏差方向，零编造。
+
+    只统计窗口走完且有 magnitude_check 的样本——窗口未走完的区间对照是噪声。
+    bias_pct = 「实际 - 预期区间中值」按判断方向归一后的中位数（bullish ×1 / bearish ×-1，
+    neutral 无方向不计入）：>0 统一表示"实际比我们预期的更偏向判断方向"（低估影响），
+    <0 表示高估影响。无样本时全为 None，不给虚假精度。
+    """
+    if entries is None:
+        with _lock:
+            entries = list(load_ledger(path)["entries"].values())
+
+    devs, biases, widths, actuals = [], [], [], []
+    n = n_in = n_mock = n_bias = 0
+    for e in entries:
+        ref = e.get("price_ref") or {}
+        mc = ref.get("magnitude_check")
+        if not (ref.get("available") and ref.get("window_complete") and isinstance(mc, dict)):
+            continue
+        try:
+            lo, hi = float(mc["expected"][0]), float(mc["expected"][1])
+            actual = float(mc["actual"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        n += 1
+        if mc.get("in_range"):
+            n_in += 1
+        else:
+            try:
+                devs.append(float(mc.get("deviation_pp") or 0.0))
+            except (TypeError, ValueError):
+                pass
+        widths.append(abs(hi - lo))
+        actuals.append(abs(actual))
+        if ref.get("data_source") == "mock":
+            n_mock += 1
+        # 方向归一：不归一的话利空事件符号含义与利好相反（跌得少会被读成“低估”）
+        sign = {"bullish": 1.0, "bearish": -1.0}.get(e.get("verdict", ""))
+        if sign is not None:
+            biases.append((actual - (lo + hi) / 2.0) * sign)
+            n_bias += 1
+
+    def _med(xs):
+        return round(statistics.median(xs), 2) if xs else None
+
+    return {
+        "n": n,
+        "n_in_range": n_in,
+        "in_range_rate": round(n_in / n, 4) if n else None,
+        "median_deviation_pp": _med(devs),        # 仅超区间样本：超了多少个百分点
+        "n_bias": n_bias,                         # 参与方向归一 bias 的样本（neutral 除外）
+        "bias_pct": _med(biases),                 # 归一后：>0 低估影响，<0 高估影响
+        "median_width_pp": _med(widths),          # 预期区间宽度中位
+        "median_actual_abs_pct": _med(actuals),   # 实际绝对幅度中位
+        "n_mock": n_mock,
+        "note": "只统计窗口走完的样本；bias 已按判断方向归一（>0=低估影响，<0=高估影响）；无样本为 None",
     }
 
 
