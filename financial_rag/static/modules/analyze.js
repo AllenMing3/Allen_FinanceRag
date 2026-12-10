@@ -1,12 +1,14 @@
 // FinRAG — analyze.js | News analysis + topic research + learning history (Vue)
 //
-// 布局：输入控制台（双 Tab）→ 结论 Hero（左结论/右行动）→ 分层结果区 → 追问 → 学习积累。
-// 技术噪声（融合明细/系数）收进折叠的「技术明细」，结论与依据永远第一屏可见。
+// 布局：输入控制台（双 Tab）→ 结论卡（方向/幅度/一句话/行动）→ 吸顶阅读条 →
+//       编号分段手风琴（为什么 → 影响面 → 怎么做 → 风险）→ 技术明细折叠 → 追问 → 学习积累。
+// 一次只展开一段，段头自带一句话摘要（收起也拿得到要点）；长文按需「展开全文」；
+// 内部机制（思考计划/融合系数/校验警告/抽取统计）全部收进技术明细，不占正文。
 import { api, apiGet } from './api.js';
 import { store, toast, openChat, gotoPanel } from './store.js';
 import { star50Magnitude } from './render.js';
 
-const { ref, reactive, watch, onActivated, onUnmounted, nextTick } = Vue;
+const { ref, reactive, computed, watch, onMounted, onActivated, onUnmounted, nextTick } = Vue;
 
 // 可信度/置信度展示已隐藏（2026-12 用户拍板，仅新闻解读 + 话题调研）：
 // 重大新闻大概率不在知识库里 → KB 佐证 0 分 → 融合置信度结构性偏低，展示出来反而误导。
@@ -25,6 +27,45 @@ const TOPIC_STEPS = ['正在理解调研话题...', '正在搜集近期新闻...
 
 // Hero 底色按结论着色（var() 无法拼 alpha，这里用真实 hex）
 const VERDICT_HEX = { bullish: '#6bcb77', bearish: '#ff6b6b', neutral: '#8b8fa3', unknown: '#f59e0b' };
+
+// ── 结果阅读组件 ──
+// 编号分段：段头 = 编号 + 标题 + 一句话摘要 + 计数徽标，收起时也能扫到要点。
+const AzSection = {
+  props: { num: String, icon: String, title: String, summary: String, badge: String, open: Boolean, tone: String },
+  emits: ['toggle'],
+  template: `
+  <section class="az-sec" :class="[open ? 'az-sec-open' : '', tone ? 'az-sec-' + tone : '']">
+    <div class="az-sec-head" @click="$emit('toggle')">
+      <span class="az-sec-num">{{ num }}</span>
+      <span class="az-sec-title">{{ icon }} {{ title }}</span>
+      <span class="az-sec-summary">{{ summary }}</span>
+      <span v-if="badge" class="az-sec-badge">{{ badge }}</span>
+      <span class="az-sec-caret">▾</span>
+    </div>
+    <div v-if="open" class="az-sec-body"><slot></slot></div>
+  </section>`,
+};
+
+// 长文按需展开：默认夹到 lines 行，实测溢出才给按钮（短文不显示多余控件）。
+const AzClamp = {
+  props: { text: String, lines: { type: Number, default: 7 } },
+  setup(props) {
+    const open = ref(false);
+    const long = ref(false);
+    const el = ref(null);
+    const measure = () => {
+      if (!open.value && el.value) long.value = el.value.scrollHeight > el.value.clientHeight + 2;
+    };
+    onMounted(() => nextTick(measure));
+    watch(() => props.text, () => { open.value = false; nextTick(measure); });
+    return { open, long, el };
+  },
+  template: `
+  <div class="az-clamp" :class="{ 'az-clamp-open': open }">
+    <div ref="el" class="az-clamp-text" :style="{ '--az-lines': lines }">{{ text }}</div>
+    <button v-if="long" class="az-clamp-more" @click="open = !open">{{ open ? '收起 ▴' : '展开全文 ▾' }}</button>
+  </div>`,
+};
 
 export const AnalyzePanel = {
   setup() {
@@ -80,6 +121,7 @@ export const AnalyzePanel = {
       try {
         const d = await api('/api/analyze/news', { text, query: newsQuery.value.trim() });
         newsResult.value = d;
+        openSec.value = 'why'; allOpen.value = false; techOpen.value = false;
         if (d.verdict_id) store.verdictReload++;   // 新建档立刻进台账，侧栏到期计数同步
         if (d.session_id) openChat(d.session_id);
         scrollToResult();
@@ -101,6 +143,7 @@ export const AnalyzePanel = {
       try {
         const d = await api('/api/analyze/topic', { topic, max_news: topicCount.value });
         topicResult.value = d;
+        openSec.value = 'basis'; allOpen.value = false; techOpen.value = false;
         if (d.session_id) openChat(d.session_id);
         scrollToResult();
       } catch (e) {
@@ -170,11 +213,124 @@ export const AnalyzePanel = {
       const hex = VERDICT_HEX[a] || VERDICT_HEX.neutral;
       return { background: `linear-gradient(135deg, ${hex}16, var(--surface) 58%)`, borderColor: hex + '3d' };
     };
-    const hasHeroSide = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped || chainRelOf(d));
+    const hasAction = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped
+      || (d.market_turnover || {}).data_source === 'user_feed');
     const dirColor = (dir) => dir === 'bullish' || dir === 'positive' ? 'var(--ok)'
       : dir === 'bearish' || dir === 'negative' ? 'var(--danger)' : 'var(--border-hover)';
-    // 右栏「信号与风险」卡：有任一内容才占列，否则左栏独占全宽
-    const hasWatch = (d) => { const s = sOf(d); return !!((s.key_signals || []).length || (s.risks || []).length || (s.watch_next || []).length); };
+    // ── 结果阅读：单开手风琴 + 全部展开 + 技术明细 ──
+    const openSec = ref('why');
+    const allOpen = ref(false);
+    const techOpen = ref(false);
+    const isOpen = (id) => allOpen.value || openSec.value === id;
+    function toggleSec(id) {
+      if (allOpen.value) { allOpen.value = false; openSec.value = id; return; }
+      openSec.value = openSec.value === id ? '' : id;
+    }
+    function jumpSec(id) {
+      allOpen.value = false;
+      openSec.value = id;
+      nextTick(() => {
+        const el = document.getElementById('az-sec-' + id);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    function openTech() {
+      techOpen.value = true;
+      nextTick(() => {
+        const el = document.getElementById('az-tech');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    const backToTop = () => {
+      const el = document.getElementById('az-result-anchor');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+
+    // 一句话摘要：取首句（中英句读切分），超长截断；结论卡与段头共用
+    const NUMS = ['①', '②', '③', '④', '⑤'];
+    const firstSentence = (t, n = 78) => {
+      if (!t) return '';
+      const s = String(t).replace(/\s+/g, ' ').trim();
+      const m = s.match(/^[^。；;！!？?]+[。；;！!？?]?/);
+      const out = ((m && m[0]) || s).trim();
+      return out.length > n ? out.slice(0, n) + '…' : out;
+    };
+    const impactSummary = (s) => {
+      const im = s.impact || {};
+      return IMPACT_DIMS.filter(d => im[d.key]).map(d => {
+        const dir = (im[d.key] || {}).direction;
+        const a = (dir === 'bullish' || dir === 'positive') ? '↑' : (dir === 'bearish' || dir === 'negative') ? '↓' : '→';
+        return d.label + a;
+      }).join(' · ');
+    };
+    const withNums = (list) => list.filter(x => x.has).map((x, i) => ({ ...x, num: NUMS[i] || '·' }));
+
+    // 新闻解读四段：为什么 → 影响面 → 怎么做 → 风险（无内容的段不占位，编号自动顺移）
+    const newsSections = computed(() => {
+      const d = newsResult.value;
+      if (!d) return [];
+      const s = sOf(d);
+      const sig = s.key_signals || [], risks = s.risks || [], watch = s.watch_next || [];
+      const nn = nextNodeOf(d), ap = d.action_plan;
+      return withNums([
+        { id: 'why', icon: '🧭', title: '为什么这么判', tone: 'accent',
+          summary: firstSentence(s.verdict_reasoning) || (s.verdict ? '已给出方向判定（本次无结构化依据）' : '本次未提供结构化依据'),
+          badge: sig.length ? sig.length + ' 条原文信号' : '',
+          has: !!(s.verdict || sig.length || (!magOf(d) && ((d.materiality || {}).reasons || []).length)) },
+        { id: 'impact', icon: '📊', title: '影响面', tone: '',
+          summary: impactSummary(s) || firstSentence((d.star50_impact || {}).transmission) || firstSentence(d.analysis),
+          badge: s.impact ? '4 个维度' : '',
+          has: !!(s.impact || d.analysis || (d.star50_impact || {}).transmission) },
+        { id: 'action', icon: '⏱', title: '怎么做 · 跟踪节奏', tone: 'warn',
+          summary: [d.verdict_due_at ? '到期 ' + d.verdict_due_at : '',
+            (nn && nn.in_days) ? nn.in_days + ' 日后看节点' : '',
+            ap ? (ap.stance === 'bullish' ? '利好节奏' : '利空节奏') : ''].filter(Boolean).join(' · ') || '验证窗与节点',
+          badge: ap ? '关注 / 兑现 / 离场' : '',
+          has: !!(ap || d.verdict_id || d.verdict_skipped || (nn && nn.in_days) || chainRelOf(d) || d.fermentation) },
+        { id: 'risk', icon: '⚠️', title: '风险与观察', tone: 'danger',
+          summary: firstSentence(risks[0]) || firstSentence(watch[0]) || '无额外风险提示',
+          badge: (risks.length || watch.length) ? risks.length + ' 风险 · ' + watch.length + ' 关注' : '',
+          has: !!(risks.length || watch.length) },
+      ]);
+    });
+
+    // 话题调研四段：结论依据 → 子话题与玩家 → 研判参考 → 相关新闻
+    const topicSections = computed(() => {
+      const d = topicResult.value;
+      if (!d) return [];
+      const s = sOf(d);
+      const subs = s.sub_topics || [], players = s.key_players || [], news = d.news || [];
+      const contra = s.contrarian_signals || [], risks = s.risks || [];
+      return withNums([
+        { id: 'basis', icon: '🧭', title: '结论与依据', tone: 'accent',
+          summary: firstSentence(s.verdict_reasoning) || firstSentence(d.analysis) || '方向判定',
+          badge: '', has: !!(s.verdict || d.analysis) },
+        { id: 'map', icon: '🧩', title: '子话题与关键玩家', tone: '',
+          summary: subs.slice(0, 3).map(x => x.name).filter(Boolean).join(' · ') || '聚类与玩家清单',
+          badge: (subs.length + players.length) ? subs.length + ' 子话题 · ' + players.length + ' 玩家' : '',
+          has: !!(subs.length || players.length) },
+        { id: 'view', icon: '💰', title: '研判参考', tone: 'warn',
+          summary: firstSentence(s.investment_implication) || firstSentence(contra[0]) || '投资启示 / 逆向信号 / 风险',
+          badge: (contra.length || risks.length) ? contra.length + ' 逆向 · ' + risks.length + ' 风险' : '',
+          has: hasTopicSide(d) },
+        { id: 'news', icon: '📰', title: '相关新闻', tone: '',
+          summary: '本次调研引用的新闻清单', badge: news.length + ' 条', has: news.length > 0 },
+      ]);
+    });
+
+    // 结论卡一句话：幅度依据优先，其次判定依据首句
+    const heroLine = (d) => firstSentence((d.star50_impact || {}).basis, 110) || firstSentence(sOf(d).verdict_reasoning, 110);
+    // 影响可信度的异常压成一行（明细在技术明细里，不在正文铺开）
+    const heroFlags = (d) => {
+      const st = d.assessment_stats || {}, out = [];
+      if ((d.star50_impact || {}).degraded) out.push('幅度为规则侧估算（降级）');
+      if (sOf(d).degraded) out.push('结构化解析降级');
+      if (st.truncated) out.push('输出被截断');
+      if (st.input_truncated) out.push('输入超 6000 字已截断');
+      if ((st.validation_warnings || []).length) out.push(st.validation_warnings.length + ' 条输出校验警告');
+      if (st.attempts > 1) out.push('重试 ' + (st.attempts - 1) + ' 次');
+      return out;
+    };
     const hasTopicSide = (d) => { const s = sOf(d); return !!(s.investment_implication || (s.contrarian_signals || []).length || (s.risks || []).length); };
 
     return {
@@ -185,9 +341,12 @@ export const AnalyzePanel = {
       IMPACT_DIMS, TREND_LABELS,
       sOf, magOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow, sentColor,
       chainRelOf, chainMeta, chainPrior,
-      histType, histColor, secs, gotoPanel, heroStyle, hasHeroSide, dirColor, hasWatch, hasTopicSide,
+      histType, histColor, secs, gotoPanel, heroStyle, hasAction, dirColor, hasTopicSide,
+      openSec, allOpen, techOpen, isOpen, toggleSec, jumpSec, openTech, backToTop,
+      newsSections, topicSections, heroLine, heroFlags,
     };
   },
+  components: { AzSection, AzClamp },
   template: `
   <div class="panel active">
     <div class="panel-header">
@@ -232,144 +391,95 @@ export const AnalyzePanel = {
     <!-- ══ 新闻解读结果 ══ -->
     <div v-if="mode === 'news' && newsResult" id="az-result-anchor" class="az-result">
 
-      <!-- 结论 Hero：左结论 / 右行动 -->
-      <div class="az-hero" :class="{ 'az-hero-single': !hasHeroSide(newsResult) }" :style="heroStyle(newsResult.assessment)">
+      <!-- 结论卡：方向 + 幅度 + 一句话 + 行动（第一屏只放这些） -->
+      <div class="az-hero" :class="{ 'az-hero-single': !hasAction(newsResult) }" :style="heroStyle(newsResult.assessment)">
         <div class="az-hero-main">
           <div class="az-verdict-row">
             <verdict-badge :value="newsResult.assessment" :grade="sOf(newsResult).verdict_grade || ''"></verdict-badge>
             <span v-if="newsResult.materiality && newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
             <span v-if="newsResult.materiality" class="az-chip" :style="{ color: newsResult.materiality.is_material ? 'var(--ok)' : 'var(--text3)' }">{{ newsResult.materiality.is_material ? '重大节点' : '非重大' }} {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
           </div>
-
+      
           <template v-if="magOf(newsResult)">
             <div class="az-mag" :style="{ color: magOf(newsResult).color }">{{ magOf(newsResult).text }}</div>
             <div class="az-mag-sub">{{ newsResult.star50_impact.horizon_days || '?' }} {{ newsResult.star50_impact.horizon_type === 'calendar' ? '自然日' : '交易日' }}内 · {{ newsResult.star50_impact.index_name || '科创50' }} <code>{{ newsResult.star50_impact.index_code || '' }}</code></div>
-            <div v-if="newsResult.star50_impact.degraded" class="az-warn">⚠️ LLM 未给出可用幅度，仅用自研规则侧估算（降级）</div>
-            <div v-if="newsResult.star50_impact.basis" class="az-basis">幅度依据：{{ newsResult.star50_impact.basis }}</div>
-            <div v-if="newsResult.star50_impact.transmission" class="az-trans">传导：{{ newsResult.star50_impact.transmission }}</div>
-            <div v-for="(w, i) in newsResult.star50_impact.warnings || []" :key="i" class="az-warn">🔍 {{ w }}</div>
           </template>
-          <template v-else>
-            <div class="az-minor-note">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不追求准确率，也不进复盘台账）</div>
-            <div v-if="((newsResult.materiality || {}).reasons || []).length" class="az-reasons">
-              <div v-for="(r, i) in newsResult.materiality.reasons" :key="i">• {{ r }}</div>
-            </div>
-          </template>
+          <div v-else class="az-minor-note">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不进复盘台账）</div>
+      
+          <div v-if="heroLine(newsResult)" class="az-hero-line">{{ heroLine(newsResult) }}</div>
+      
+          <div v-if="heroFlags(newsResult).length" class="az-flags">
+            <span>⚠️ {{ heroFlags(newsResult).join(' · ') }}</span>
+            <button class="az-flags-btn" @click="openTech">看明细</button>
+          </div>
         </div>
-
-        <div v-if="hasHeroSide(newsResult)" class="az-hero-side">
-          <div v-if="nextNodeOf(newsResult) && nextNodeOf(newsResult).in_days" class="az-side-card" style="border-left:3px solid var(--accent)">
-            <div class="az-side-title">⏭ 下一个重要节点
-              <span class="az-chip" style="color:var(--accent)">{{ nextNodeOf(newsResult).in_days }} {{ nextNodeOf(newsResult).horizon_type === 'calendar' ? '自然日' : '交易日' }}后</span>
-              <span v-if="nextNodeOf(newsResult).source === 'fallback'" style="font-size:10px;color:var(--text3);font-weight:400">系统兜底</span>
+      
+        <div v-if="hasAction(newsResult)" class="az-hero-side">
+          <div class="az-action">
+            <div class="az-action-title">🎯 跟踪与裁决</div>
+            <div v-if="newsResult.verdict_id" class="az-action-due">
+              到期 <strong>{{ newsResult.verdict_due_at || '—' }}</strong>
+              <span>{{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}后验证</span>
             </div>
-            <div class="az-side-event">{{ nextNodeOf(newsResult).event || '待补充' }}</div>
-            <div v-if="nextNodeOf(newsResult).criteria" class="az-side-sub">届时看：{{ nextNodeOf(newsResult).criteria }}</div>
-            <div v-if="nextNodeOf(newsResult).basis" class="az-side-sub">依据：<span :style="{ color: nodeDimMeta(nextNodeOf(newsResult))[1] }">{{ nodeDimMeta(nextNodeOf(newsResult))[0] }}</span> · {{ nextNodeOf(newsResult).basis }}</div>
-            <div class="az-side-note">相对窗口，非公告日历日期；到期去「研判复盘」页裁决</div>
-          </div>
-
-          <div v-if="newsResult.verdict_id" class="az-side-card" style="border-left:3px solid var(--warn)">
-            <div class="az-side-title">🎯 已建档复盘 · {{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}后验证</div>
-            <div v-if="newsResult.verdict_reused" class="az-side-note" style="margin-top:0">♻️ 同一份资料已建档：复用并刷新结论，不新增条目</div>
-            <div class="az-side-sub">到期 {{ newsResult.verdict_due_at || '' }}</div>
-            <div v-if="(newsResult.verification || {}).criteria" class="az-side-sub">到期看：{{ newsResult.verification.criteria }}</div>
-            <div v-else class="az-side-note">模型未给验证口径，可在复盘页补一句「到期看什么」</div>
-            <div v-if="(newsResult.verification || {}).source === 'default'" class="az-warn">验证窗口为系统默认，可手动调整</div>
-            <template v-if="newsResult.fermentation">
-              <div class="az-side-sub" style="margin-top:4px">🌱 发酵窗 {{ newsResult.fermentation.horizon_days }} 自然日 · 到期 {{ newsResult.ferment_due_at || '' }}</div>
-              <div v-if="newsResult.fermentation.criteria" class="az-side-sub">发酵看：{{ newsResult.fermentation.criteria }}</div>
-              <div v-else class="az-side-note">发酵窗为系统默认，到期看影响是否真正兑现（未发酵/被降温与判错分开裁决）</div>
-            </template>
-            <div v-if="!chainRelOf(newsResult) && (newsResult.active_events || []).length" class="az-side-note">已对照 {{ newsResult.active_events.length }} 条在途前情，未建立关联（判为独立）；若你看出两条是同一件事的进展，到复盘页点「🔗 关联前情」手动串起来</div>
-            <div style="margin-top:8px"><button class="vd-link" @click="gotoPanel('verdict')">去研判复盘页裁决 →</button></div>
-          </div>
-          <div v-else-if="newsResult.verdict_skipped" class="az-side-card">
-            <div class="az-side-title" style="margin-bottom:2px">🎯 未进复盘台账</div>
-            <div class="az-side-note" style="margin-top:0">{{ newsResult.verdict_skipped }}</div>
-          </div>
-
-          <div v-if="chainRelOf(newsResult)" class="az-side-card" style="border-left:3px solid var(--accent)">
-            <div class="az-side-title">🔗 事件链
-              <span class="az-chip" :style="{ color: chainMeta(chainRelOf(newsResult).relation)[1] }">{{ chainMeta(chainRelOf(newsResult).relation)[0] }}前事件</span>
+            <div v-if="nextNodeOf(newsResult) && nextNodeOf(newsResult).in_days" class="az-action-node">⏭ {{ nextNodeOf(newsResult).in_days }} 日后：{{ nextNodeOf(newsResult).event || '待补充' }}</div>
+            <div v-if="newsResult.verdict_reused" class="az-side-note" style="margin-top:4px">♻️ 同一份资料已建档：复用并刷新结论</div>
+            <div v-if="newsResult.verdict_skipped" class="az-side-note" style="margin-top:4px">{{ newsResult.verdict_skipped }}</div>
+            <button v-if="newsResult.verdict_id" class="btn btn-primary btn-xs az-action-btn" @click="gotoPanel('verdict')">去复盘裁决 →</button>
+            <div v-if="(newsResult.market_turnover || {}).data_source === 'user_feed'" class="az-action-mkt"
+                 :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · 用户每日feed'">
+              💹 两市 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : ''}}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%
             </div>
-            <div v-if="chainPrior(newsResult)" class="az-side-event">前情：{{ chainPrior(newsResult).topic || chainPrior(newsResult).news_excerpt || chainRelOf(newsResult).related_verdict_id }}</div>
-            <div v-else class="az-side-sub">前情建档 <code>{{ chainRelOf(newsResult).related_verdict_id }}</code></div>
-            <div v-if="chainRelOf(newsResult).reason" class="az-side-sub">{{ chainRelOf(newsResult).reason }}</div>
-            <div v-if="chainRelOf(newsResult).combined_view" class="az-side-sub" style="color:var(--text1)">合成看法：{{ chainRelOf(newsResult).combined_view }}</div>
-            <div class="az-side-note">已串联进台账，复盘页可按链回看；覆盖不自动关闭前事件，由你裁决</div>
           </div>
         </div>
       </div>
-
-      <!-- 操作节奏参考：把研判翻译成「什么时候看 / 什么时候算兑现 / 什么时候离场」 -->
-      <div v-if="newsResult.action_plan" class="az-plan">
-        <div class="az-plan-head">
-          <span class="az-plan-title">🧭 操作节奏参考</span>
-          <span class="az-plan-stance" :style="{ color: newsResult.action_plan.stance === 'bullish' ? 'var(--ok)' : 'var(--danger)' }">{{ newsResult.action_plan.stance === 'bullish' ? '利好节奏' : '利空节奏' }}</span>
-        </div>
-        <div class="az-plan-grid">
-          <div class="az-plan-col">
-            <div class="az-plan-col-title">👀 关注窗口</div>
-            <div v-for="(t, i) in newsResult.action_plan.watch.items" :key="'w' + i" class="az-plan-item">{{ t }}</div>
-          </div>
-          <div class="az-plan-col">
-            <div class="az-plan-col-title">🎯 兑现条件</div>
-            <div v-for="(t, i) in newsResult.action_plan.realize.items" :key="'r' + i" class="az-plan-item">{{ t }}</div>
-          </div>
-          <div class="az-plan-col">
-            <div class="az-plan-col-title">🚪 离场条件</div>
-            <div v-for="(t, i) in newsResult.action_plan.exit.items" :key="'e' + i" class="az-plan-item">{{ t }}</div>
-          </div>
-        </div>
-        <div class="az-plan-basis">
-          <span v-for="(b, i) in newsResult.action_plan.basis" :key="'b' + i" class="az-chip">{{ b }}</span>
-        </div>
-        <div class="az-plan-bound">⚠️ {{ newsResult.action_plan.boundaries.join(' ') }}</div>
-      </div>
-
-      <!-- 元信息条 -->
-      <div class="az-meta-strip">
-        <template v-if="newsResult.assessment_stats">
-          <span>⏱ {{ secs(newsResult.assessment_stats.elapsed_ms) }}s</span>
-          <span v-if="newsResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ newsResult.assessment_stats.attempts - 1 }} 次</span>
-          <span v-if="newsResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
-          <span v-if="newsResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
-        </template>
-        <!-- 仅真实 feed 才显示：mock 成交额数字不冒充真实流动性 -->
-        <span v-if="(newsResult.market_turnover || {}).data_source === 'user_feed'"
-              :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · 用户每日feed'">
-          💹 两市成交额 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : '' }}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%
+      
+      <!-- 吸顶阅读条：结论常驻 + 编号导航，滚到哪里都知道自己在看什么 -->
+      <div class="az-navbar">
+        <verdict-badge class="az-nav-badge" :value="newsResult.assessment" :grade="sOf(newsResult).verdict_grade || ''"></verdict-badge>
+        <span v-if="magOf(newsResult)" class="az-nav-mag" :style="{ color: magOf(newsResult).color }">{{ magOf(newsResult).text }}</span>
+        <span v-if="newsResult.verdict_due_at" class="az-nav-due">到期 {{ newsResult.verdict_due_at }}</span>
+        <span class="az-nav-secs">
+          <button v-for="sec in newsSections" :key="sec.id" class="az-nav-sec" :class="{ active: isOpen(sec.id) }"
+                  :title="sec.title + '：' + sec.summary" @click="jumpSec(sec.id)">{{ sec.num }}</button>
         </span>
+        <button class="az-nav-all" @click="allOpen = !allOpen">{{ allOpen ? '收起全部' : '展开全部' }}</button>
+        <button class="az-nav-top" title="回到结论" @click="backToTop">↑</button>
       </div>
-
-      <div v-if="((newsResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
-        🔍 输出校验警告 ({{ newsResult.assessment_stats.validation_warnings.length }})：
-        <div v-for="(w, i) in newsResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
-      </div>
-
-      <!-- 双栏正文：左分析主线（依据→影响→综合）/ 右信号与风险 -->
-      <div class="az-columns" :class="{ 'az-columns-single': !hasWatch(newsResult) }">
-        <div class="az-col-main">
-          <!-- 判定依据 -->
-          <template v-if="sOf(newsResult).verdict">
-            <div v-if="sOf(newsResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
-            <div v-if="!sOf(newsResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
-            <div v-else class="az-block">
-              <div class="az-block-title">🧭 判定依据</div>
-              <div class="az-reasoning">{{ sOf(newsResult).verdict_reasoning }}</div>
-            </div>
-          </template>
-
-          <!-- 思考计划（LLM 分析步骤与维度，可见 + 优化抓手）-->
-          <div v-if="sOf(newsResult).reasoning_plan" class="az-block">
-            <div class="az-block-title">🧠 思考计划</div>
-            <div class="az-reasoning">{{ sOf(newsResult).reasoning_plan }}</div>
+      
+      <div class="az-readpath">按编号顺序看：<strong>为什么 → 影响面 → 怎么做 → 风险</strong>。点段头展开，一次只看一段；段头那行字就是该段要点。</div>
+      
+      <!-- 编号分段（单开手风琴）：正文不再平铺，长文按需展开 -->
+      <az-section v-for="sec in newsSections" :key="sec.id" :id="'az-sec-' + sec.id"
+                  :num="sec.num" :icon="sec.icon" :title="sec.title" :summary="sec.summary"
+                  :badge="sec.badge" :tone="sec.tone" :open="isOpen(sec.id)" @toggle="toggleSec(sec.id)">
+      
+        <template v-if="sec.id === 'why'">
+          <div v-if="sOf(newsResult).degraded" class="az-warn" style="margin:0 0 10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
+          <div v-if="sOf(newsResult).verdict_reasoning" class="az-block">
+            <div class="az-block-title">🧭 判定依据</div>
+            <az-clamp class="az-reasoning" :text="sOf(newsResult).verdict_reasoning" :lines="7"></az-clamp>
           </div>
-
-          <!-- 多维影响 -->
+          <div v-else-if="sOf(newsResult).verdict" class="az-side-note" style="margin:0 0 12px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
+          <div v-if="(sOf(newsResult).key_signals || []).length" class="az-block">
+            <div class="az-block-title">🔔 关键信号 · 原文依据</div>
+            <div v-for="(sig, i) in sOf(newsResult).key_signals" :key="i" class="az-signal">
+              <span style="flex-shrink:0;padding-top:3px"><severity-bar :level="sig.severity"></severity-bar></span>
+              <div class="az-signal-text">
+                {{ sig.signal || '' }}
+                <div v-if="sig.evidence" class="az-signal-evidence">📎 原文依据：“{{ sig.evidence }}”</div>
+              </div>
+              <span class="az-signal-arrow" :style="{ color: signalColor(sig.type) }">{{ signalArrow(sig.type) }}</span>
+            </div>
+          </div>
+          <div v-if="!magOf(newsResult) && ((newsResult.materiality || {}).reasons || []).length" class="az-block">
+            <div class="az-block-title">🚦 为什么不算重大节点</div>
+            <div v-for="(r, i) in newsResult.materiality.reasons" :key="i" class="az-watch-item">• {{ r }}</div>
+          </div>
+        </template>
+      
+        <template v-if="sec.id === 'impact'">
           <div v-if="sOf(newsResult).impact" class="az-block">
-            <div class="az-block-title">🧭 多维影响</div>
+            <div class="az-block-title">📊 多维影响</div>
             <div class="az-impact-grid">
               <div v-for="dim in IMPACT_DIMS" :key="dim.key" class="az-impact-card" :style="{ borderTopColor: dirColor((sOf(newsResult).impact[dim.key] || {}).direction) }">
                 <div class="az-impact-head"><span>{{ dim.icon }} {{ dim.label }}</span><direction-arrow :dir="(sOf(newsResult).impact[dim.key] || {}).direction || 'neutral'"></direction-arrow></div>
@@ -377,68 +487,147 @@ export const AnalyzePanel = {
               </div>
             </div>
           </div>
-
-          <!-- 综合分析 -->
-          <div v-if="newsResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ newsResult.analysis }}</div></div>
-        </div>
-
-        <div v-if="hasWatch(newsResult)" class="az-col-side">
-          <div class="az-watch-card">
-            <div class="az-watch-title">👁 信号与风险</div>
-            <div v-if="(sOf(newsResult).key_signals || []).length" class="az-watch-sec">
-              <div class="az-watch-sub">🔔 关键信号</div>
-              <div v-for="(sig, i) in sOf(newsResult).key_signals" :key="i" class="az-signal">
-                <span style="flex-shrink:0;padding-top:3px"><severity-bar :level="sig.severity"></severity-bar></span>
-                <div class="az-signal-text">
-                  {{ sig.signal || '' }}
-                  <div v-if="sig.evidence" class="az-signal-evidence">📎 原文依据：“{{ sig.evidence }}”</div>
-                </div>
-                <span class="az-signal-arrow" :style="{ color: signalColor(sig.type) }">{{ signalArrow(sig.type) }}</span>
+          <div v-if="(newsResult.star50_impact || {}).transmission" class="az-block">
+            <div class="az-block-title">🔀 传导路径</div>
+            <az-clamp class="az-reasoning" :text="newsResult.star50_impact.transmission" :lines="5"></az-clamp>
+          </div>
+          <div v-if="newsResult.analysis" class="az-block">
+            <div class="az-block-title">💡 综合分析</div>
+            <az-clamp class="az-reasoning az-prose" :text="newsResult.analysis" :lines="9"></az-clamp>
+          </div>
+        </template>
+      
+        <template v-if="sec.id === 'action'">
+          <div v-if="newsResult.action_plan" class="az-plan">
+            <div class="az-plan-head">
+              <span class="az-plan-title">🧭 操作节奏参考</span>
+              <span class="az-plan-stance" :style="{ color: newsResult.action_plan.stance === 'bullish' ? 'var(--ok)' : 'var(--danger)' }">{{ newsResult.action_plan.stance === 'bullish' ? '利好节奏' : '利空节奏' }}</span>
+            </div>
+            <div class="az-plan-grid">
+              <div class="az-plan-col">
+                <div class="az-plan-col-title">👀 关注窗口</div>
+                <div v-for="(t, i) in newsResult.action_plan.watch.items" :key="'w' + i" class="az-plan-item">{{ t }}</div>
+              </div>
+              <div class="az-plan-col">
+                <div class="az-plan-col-title">🎯 兑现条件</div>
+                <div v-for="(t, i) in newsResult.action_plan.realize.items" :key="'r' + i" class="az-plan-item">{{ t }}</div>
+              </div>
+              <div class="az-plan-col">
+                <div class="az-plan-col-title">🚪 离场条件</div>
+                <div v-for="(t, i) in newsResult.action_plan.exit.items" :key="'e' + i" class="az-plan-item">{{ t }}</div>
               </div>
             </div>
-            <div v-if="(sOf(newsResult).risks || []).length" class="az-watch-sec">
-              <div class="az-watch-sub" style="color:var(--danger)">⚠️ 风险提示</div>
+            <div class="az-plan-basis">
+              <span v-for="(b, i) in newsResult.action_plan.basis" :key="'b' + i" class="az-chip">{{ b }}</span>
+            </div>
+            <div class="az-plan-bound">⚠️ {{ newsResult.action_plan.boundaries.join(' ') }}</div>
+          </div>
+      
+          <div class="az-track-grid">
+            <div v-if="nextNodeOf(newsResult) && nextNodeOf(newsResult).in_days" class="az-side-card" style="border-left:3px solid var(--accent)">
+              <div class="az-side-title">⏭ 下一个重要节点
+                <span class="az-chip" style="color:var(--accent)">{{ nextNodeOf(newsResult).in_days }} {{ nextNodeOf(newsResult).horizon_type === 'calendar' ? '自然日' : '交易日' }}后</span>
+              </div>
+              <div class="az-side-event">{{ nextNodeOf(newsResult).event || '待补充' }}</div>
+              <div v-if="nextNodeOf(newsResult).criteria" class="az-side-sub">届时看：{{ nextNodeOf(newsResult).criteria }}</div>
+              <div v-if="nextNodeOf(newsResult).basis" class="az-side-sub">依据：<span :style="{ color: nodeDimMeta(nextNodeOf(newsResult))[1] }">{{ nodeDimMeta(nextNodeOf(newsResult))[0] }}</span> · {{ nextNodeOf(newsResult).basis }}</div>
+              <div class="az-side-note">相对窗口，非公告日历日期</div>
+            </div>
+      
+            <div v-if="newsResult.verdict_id" class="az-side-card" style="border-left:3px solid var(--warn)">
+              <div class="az-side-title">🎯 验证窗 · {{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}</div>
+              <div class="az-side-sub">到期 {{ newsResult.verdict_due_at || '' }}</div>
+              <div v-if="(newsResult.verification || {}).criteria" class="az-side-sub">到期看：{{ newsResult.verification.criteria }}</div>
+              <div v-else class="az-side-note">模型未给验证口径，可在复盘页补一句「到期看什么」</div>
+              <div v-if="(newsResult.verification || {}).source === 'default'" class="az-warn">验证窗口为系统默认，可手动调整</div>
+              <template v-if="newsResult.fermentation">
+                <div class="az-side-sub" style="margin-top:6px">🌱 发酵窗 {{ newsResult.fermentation.horizon_days }} 自然日 · 到期 {{ newsResult.ferment_due_at || '' }}</div>
+                <div v-if="newsResult.fermentation.criteria" class="az-side-sub">发酵看：{{ newsResult.fermentation.criteria }}</div>
+                <div v-else class="az-side-note">发酵窗为系统默认，到期看影响是否真正兑现（未发酵/被降温与判错分开裁决）</div>
+              </template>
+              <div v-if="!chainRelOf(newsResult) && (newsResult.active_events || []).length" class="az-side-note">已对照 {{ newsResult.active_events.length }} 条在途前情，未建立关联（判为独立）；若你看出两条是同一件事的进展，到复盘页点「🔗 关联前情」手动串起来</div>
+            </div>
+            <div v-else-if="newsResult.verdict_skipped" class="az-side-card">
+              <div class="az-side-title" style="margin-bottom:2px">🎯 未进复盘台账</div>
+              <div class="az-side-note" style="margin-top:0">{{ newsResult.verdict_skipped }}</div>
+            </div>
+      
+            <div v-if="chainRelOf(newsResult)" class="az-side-card" style="border-left:3px solid var(--accent)">
+              <div class="az-side-title">🔗 事件链
+                <span class="az-chip" :style="{ color: chainMeta(chainRelOf(newsResult).relation)[1] }">{{ chainMeta(chainRelOf(newsResult).relation)[0] }}前事件</span>
+              </div>
+              <div v-if="chainPrior(newsResult)" class="az-side-event">前情：{{ chainPrior(newsResult).topic || chainPrior(newsResult).news_excerpt || chainRelOf(newsResult).related_verdict_id }}</div>
+              <div v-else class="az-side-sub">前情建档 <code>{{ chainRelOf(newsResult).related_verdict_id }}</code></div>
+              <div v-if="chainRelOf(newsResult).reason" class="az-side-sub">{{ chainRelOf(newsResult).reason }}</div>
+              <div v-if="chainRelOf(newsResult).combined_view" class="az-side-sub" style="color:var(--text1)">合成看法：{{ chainRelOf(newsResult).combined_view }}</div>
+              <div class="az-side-note">已串联进台账，复盘页可按链回看；覆盖不自动关闭前事件，由你裁决</div>
+            </div>
+          </div>
+        </template>
+      
+        <template v-if="sec.id === 'risk'">
+          <div class="az-track-grid">
+            <div v-if="(sOf(newsResult).risks || []).length" class="az-side-card" style="border-left:3px solid var(--danger)">
+              <div class="az-side-title" style="color:var(--danger)">⚠️ 风险提示</div>
               <div v-for="(r, i) in sOf(newsResult).risks" :key="i" class="az-watch-item">• {{ r }}</div>
             </div>
-            <div v-if="(sOf(newsResult).watch_next || []).length" class="az-watch-sec">
-              <div class="az-watch-sub">👁 后续关注</div>
+            <div v-if="(sOf(newsResult).watch_next || []).length" class="az-side-card">
+              <div class="az-side-title">👁 后续关注</div>
               <div v-for="(w, i) in sOf(newsResult).watch_next" :key="i" class="az-watch-item">• {{ w }}</div>
             </div>
           </div>
-        </div>
-      </div>
+        </template>
+      </az-section>
 
-      <!-- 抽取统计（原始抽取数据，默认收起）-->
-      <details v-if="newsResult.doc_type || newsResult.entities || newsResult.metrics" class="az-tech">
-        <summary>🧾 抽取统计：文档类型 / 实体 / 财务指标</summary>
+      <!-- 技术明细：内部机制与运行信息统一收纳（默认收起，不占正文） -->
+      <details id="az-tech" class="az-tech az-tech-all" :open="techOpen" @toggle="techOpen = $event.target.open">
+        <summary>🔬 技术明细与运行信息 · 耗时 / 校验 / 思考计划 / 抽取 / 融合口径 / 历史佐证</summary>
         <div class="az-tech-body">
-          <div class="stats">
-            <div v-if="newsResult.doc_type" class="stat">文档类型 <strong>{{ newsResult.doc_type }}</strong></div>
-            <div v-if="((newsResult.entities || {}).companies || []).length" class="stat">公司 <strong>{{ newsResult.entities.companies.map(entName).join(', ') }}</strong></div>
-            <div v-if="((newsResult.entities || {}).persons || []).length" class="stat">人物 <strong>{{ newsResult.entities.persons.slice(0, 3).map(entName).join(', ') }}</strong></div>
-            <div v-if="((newsResult.entities || {}).ai_models || []).length" class="stat">AI模型 <strong>{{ newsResult.entities.ai_models.slice(0, 3).map(entName).join(', ') }}</strong></div>
-            <div v-if="(newsResult.metrics || {}).revenue" class="stat">营收 <strong>{{ newsResult.metrics.revenue }}</strong></div>
-            <div v-if="(newsResult.metrics || {}).net_profit" class="stat">净利润 <strong>{{ newsResult.metrics.net_profit }}</strong></div>
+          <div v-if="newsResult.assessment_stats" class="az-meta-strip" style="margin:0 0 8px">
+            <span>⏱ {{ secs(newsResult.assessment_stats.elapsed_ms) }}s</span>
+            <span v-if="newsResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ newsResult.assessment_stats.attempts - 1 }} 次</span>
+            <span v-if="newsResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
+            <span v-if="newsResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
           </div>
-        </div>
-      </details>
-
-      <!-- 技术明细（融合过程 + 幅度口径，默认收起，不干扰主结论）-->
-      <details v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis" class="az-tech">
-        <summary>🔬 技术明细：融合过程与幅度口径</summary>
-        <div class="az-tech-body">
-          <template v-if="(newsResult.judgment_trace || {}).magnitude">
-            <div>规则基线 {{ fmtRange(newsResult.judgment_trace.magnitude.rule_range) }} → KB 校准 {{ fmtRange(newsResult.judgment_trace.magnitude.kb_range) }}；LLM 预期 {{ fmtRange(newsResult.judgment_trace.magnitude.llm_range) }} → 自研侧 {{ fmtRange(newsResult.judgment_trace.magnitude.self_range) }} → <strong>融合 {{ fmtRange(newsResult.judgment_trace.magnitude.fused_range) }}</strong></div>
-            <div>系数：强度 {{ newsResult.judgment_trace.magnitude.intensity_factor ?? '—' }} · 影响面传导 {{ newsResult.judgment_trace.magnitude.transmission_factor ?? '—' }} · KB 佐证 {{ newsResult.judgment_trace.magnitude.kb_factor ?? '—' }}</div>
-          </template>
-          <div v-if="(newsResult.star50_impact || {}).magnitude_basis">⚖️ {{ newsResult.star50_impact.magnitude_basis }}</div>
-          <template v-if="magOf(newsResult) && ((newsResult.materiality || {}).reasons || []).length">
-            <div v-for="(r, i) in newsResult.materiality.reasons" :key="i">• {{ r }}</div>
-          </template>
-          <template v-if="(newsResult.historical_cases || []).length">
-            <div style="margin-top:6px">📚 历史同类研判佐证（台账实证，仅供参考校准）：</div>
+          <div v-if="((newsResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
+            🔍 输出校验警告 ({{ newsResult.assessment_stats.validation_warnings.length }})：
+            <div v-for="(w, i) in newsResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
+          </div>
+          <div v-for="(w, i) in (newsResult.star50_impact || {}).warnings || []" :key="'sw' + i" class="az-warn" style="margin-top:0">🔍 {{ w }}</div>
+    
+          <div v-if="sOf(newsResult).reasoning_plan" class="az-tech-sec">
+            <div class="az-tech-sec-title">🧠 思考计划</div>
+            <div class="az-reasoning">{{ sOf(newsResult).reasoning_plan }}</div>
+          </div>
+    
+          <div v-if="newsResult.doc_type || newsResult.entities || newsResult.metrics" class="az-tech-sec">
+            <div class="az-tech-sec-title">🧾 抽取统计：文档类型 / 实体 / 财务指标</div>
+            <div class="stats">
+              <div v-if="newsResult.doc_type" class="stat">文档类型 <strong>{{ newsResult.doc_type }}</strong></div>
+              <div v-if="((newsResult.entities || {}).companies || []).length" class="stat">公司 <strong>{{ newsResult.entities.companies.map(entName).join(', ') }}</strong></div>
+              <div v-if="((newsResult.entities || {}).persons || []).length" class="stat">人物 <strong>{{ newsResult.entities.persons.slice(0, 3).map(entName).join(', ') }}</strong></div>
+              <div v-if="((newsResult.entities || {}).ai_models || []).length" class="stat">AI模型 <strong>{{ newsResult.entities.ai_models.slice(0, 3).map(entName).join(', ') }}</strong></div>
+              <div v-if="(newsResult.metrics || {}).revenue" class="stat">营收 <strong>{{ newsResult.metrics.revenue }}</strong></div>
+              <div v-if="(newsResult.metrics || {}).net_profit" class="stat">净利润 <strong>{{ newsResult.metrics.net_profit }}</strong></div>
+            </div>
+          </div>
+    
+          <div v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis" class="az-tech-sec">
+            <div class="az-tech-sec-title">⚖️ 融合过程与幅度口径</div>
+            <template v-if="(newsResult.judgment_trace || {}).magnitude">
+              <div>规则基线 {{ fmtRange(newsResult.judgment_trace.magnitude.rule_range) }} → KB 校准 {{ fmtRange(newsResult.judgment_trace.magnitude.kb_range) }}；LLM 预期 {{ fmtRange(newsResult.judgment_trace.magnitude.llm_range) }} → 自研侧 {{ fmtRange(newsResult.judgment_trace.magnitude.self_range) }} → <strong>融合 {{ fmtRange(newsResult.judgment_trace.magnitude.fused_range) }}</strong></div>
+              <div>系数：强度 {{ newsResult.judgment_trace.magnitude.intensity_factor ?? '—' }} · 影响面传导 {{ newsResult.judgment_trace.magnitude.transmission_factor ?? '—' }} · KB 佐证 {{ newsResult.judgment_trace.magnitude.kb_factor ?? '—' }}</div>
+            </template>
+            <div v-if="(newsResult.star50_impact || {}).magnitude_basis">⚖️ {{ newsResult.star50_impact.magnitude_basis }}</div>
+            <template v-if="magOf(newsResult) && ((newsResult.materiality || {}).reasons || []).length">
+              <div v-for="(r, i) in newsResult.materiality.reasons" :key="i">• {{ r }}</div>
+            </template>
+          </div>
+    
+          <div v-if="(newsResult.historical_cases || []).length" class="az-tech-sec">
+            <div class="az-tech-sec-title">📚 历史同类研判佐证（台账实证，仅供参考校准）</div>
             <div v-for="(c, i) in newsResult.historical_cases" :key="i">• {{ histCase(c) }}</div>
-          </template>
+          </div>
         </div>
       </details>
     </div>
@@ -454,38 +643,46 @@ export const AnalyzePanel = {
             <span class="az-chip">情绪趋势 <direction-arrow :dir="sOf(topicResult).sentiment_trend || 'mixed'"></direction-arrow> {{ TREND_LABELS[sOf(topicResult).sentiment_trend || 'mixed'] || (sOf(topicResult).sentiment_trend || 'mixed') }}</span>
           </div>
           <div class="az-mag" style="font-size:22px">{{ topicResult.topic }}</div>
+          <div v-if="heroLine(topicResult)" class="az-hero-line">{{ heroLine(topicResult) }}</div>
+          <div v-if="heroFlags(topicResult).length" class="az-flags">
+            <span>⚠️ {{ heroFlags(topicResult).join(' · ') }}</span>
+            <button class="az-flags-btn" @click="openTech">看明细</button>
+          </div>
         </div>
       </div>
 
-      <div class="az-meta-strip">
-        <template v-if="topicResult.assessment_stats">
-          <span>⏱ {{ secs(topicResult.assessment_stats.elapsed_ms) }}s</span>
-          <span v-if="topicResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ topicResult.assessment_stats.attempts - 1 }} 次</span>
-          <span v-if="topicResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
-          <span v-if="topicResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
-        </template>
+      <div class="az-navbar">
+        <verdict-badge class="az-nav-badge" :value="topicResult.assessment" :grade="sOf(topicResult).verdict_grade || ''"></verdict-badge>
+        <span class="az-nav-due">📰 {{ topicResult.news_count }} 条新闻</span>
+        <span class="az-nav-secs">
+          <button v-for="sec in topicSections" :key="sec.id" class="az-nav-sec" :class="{ active: isOpen(sec.id) }"
+                  :title="sec.title + '：' + sec.summary" @click="jumpSec(sec.id)">{{ sec.num }}</button>
+        </span>
+        <button class="az-nav-all" @click="allOpen = !allOpen">{{ allOpen ? '收起全部' : '展开全部' }}</button>
+        <button class="az-nav-top" title="回到结论" @click="backToTop">↑</button>
       </div>
 
-      <div v-if="((topicResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
-        🔍 输出校验警告 ({{ topicResult.assessment_stats.validation_warnings.length }})：
-        <div v-for="(w, i) in topicResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
-      </div>
+      <div class="az-readpath">按编号顺序看：<strong>结论依据 → 子话题与玩家 → 研判参考 → 相关新闻</strong>。点段头展开，一次只看一段。</div>
 
-      <!-- 双栏正文：左调研主线 / 右研判参考 -->
-      <div class="az-columns" :class="{ 'az-columns-single': !hasTopicSide(topicResult) }">
-        <div class="az-col-main">
-          <template v-if="sOf(topicResult).verdict">
-            <div v-if="sOf(topicResult).degraded" class="az-warn" style="margin-bottom:10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
-            <div v-if="!sOf(topicResult).verdict_reasoning" style="font-size:11px;color:var(--text3);margin-bottom:14px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
-            <div v-else class="az-block">
-              <div class="az-block-title">🧭 判定依据</div>
-              <div class="az-reasoning">{{ sOf(topicResult).verdict_reasoning }}</div>
-            </div>
-          </template>
+      <az-section v-for="sec in topicSections" :key="sec.id" :id="'az-sec-' + sec.id"
+                  :num="sec.num" :icon="sec.icon" :title="sec.title" :summary="sec.summary"
+                  :badge="sec.badge" :tone="sec.tone" :open="isOpen(sec.id)" @toggle="toggleSec(sec.id)">
 
+        <template v-if="sec.id === 'basis'">
+          <div v-if="sOf(topicResult).degraded" class="az-warn" style="margin:0 0 10px">⚠️ 降级解析：仅展示真实解析出的字段，多维影响/严重度等结构化信息不完整</div>
+          <div v-if="sOf(topicResult).verdict_reasoning" class="az-block">
+            <div class="az-block-title">🧭 判定依据</div>
+            <az-clamp class="az-reasoning" :text="sOf(topicResult).verdict_reasoning" :lines="7"></az-clamp>
+          </div>
+          <div v-else-if="sOf(topicResult).verdict" class="az-side-note" style="margin:0 0 12px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
           <provenance-note :prov="topicResult.provenance"></provenance-note>
+          <div v-if="topicResult.analysis" class="az-block">
+            <div class="az-block-title">💡 综合分析</div>
+            <az-clamp class="az-reasoning az-prose" :text="topicResult.analysis" :lines="9"></az-clamp>
+          </div>
+        </template>
 
-          <!-- 子话题聚类 -->
+        <template v-if="sec.id === 'map'">
           <div v-if="(sOf(topicResult).sub_topics || []).length" class="az-block">
             <div class="az-block-title">🧩 子话题聚类</div>
             <div class="az-subtopics">
@@ -496,8 +693,6 @@ export const AnalyzePanel = {
               </div>
             </div>
           </div>
-
-          <!-- 关键玩家 -->
           <div v-if="(sOf(topicResult).key_players || []).length" class="az-block">
             <div class="az-block-title">👤 关键玩家</div>
             <div v-for="(p, i) in sOf(topicResult).key_players" :key="i" class="az-player">
@@ -506,35 +701,43 @@ export const AnalyzePanel = {
               <span v-if="p.mentions" class="tag tag-info">{{ p.mentions }}次提及</span>
             </div>
           </div>
+        </template>
 
-          <!-- 综合分析 -->
-          <div v-if="topicResult.analysis" class="answer-section"><h3>💡 综合分析</h3><div class="answer-text">{{ topicResult.analysis }}</div></div>
-        </div>
-
-        <div v-if="hasTopicSide(topicResult)" class="az-col-side">
-          <div class="az-watch-card">
-            <div class="az-watch-title">💰 研判参考</div>
-            <div v-if="sOf(topicResult).investment_implication" class="az-watch-sec">
-              <div class="az-watch-sub" style="color:var(--accent2)">💰 投资启示</div>
+        <template v-if="sec.id === 'view'">
+          <div class="az-track-grid">
+            <div v-if="sOf(topicResult).investment_implication" class="az-side-card" style="border-left:3px solid var(--accent2)">
+              <div class="az-side-title" style="color:var(--accent2)">💰 投资启示</div>
               <div class="az-watch-item">{{ sOf(topicResult).investment_implication }}</div>
             </div>
-            <div v-if="(sOf(topicResult).contrarian_signals || []).length" class="az-watch-sec">
-              <div class="az-watch-sub" style="color:#f59e0b">🔄 逆向信号</div>
+            <div v-if="(sOf(topicResult).contrarian_signals || []).length" class="az-side-card" style="border-left:3px solid #f59e0b">
+              <div class="az-side-title" style="color:#f59e0b">🔄 逆向信号</div>
               <div v-for="(c, i) in sOf(topicResult).contrarian_signals" :key="i" class="az-watch-item">• {{ c }}</div>
             </div>
-            <div v-if="(sOf(topicResult).risks || []).length" class="az-watch-sec">
-              <div class="az-watch-sub" style="color:var(--danger)">⚠️ 风险提示</div>
+            <div v-if="(sOf(topicResult).risks || []).length" class="az-side-card" style="border-left:3px solid var(--danger)">
+              <div class="az-side-title" style="color:var(--danger)">⚠️ 风险提示</div>
               <div v-for="(r, i) in sOf(topicResult).risks" :key="i" class="az-watch-item">• {{ r }}</div>
             </div>
           </div>
-        </div>
-      </div>
+        </template>
 
-      <!-- 相关新闻（原始清单，默认收起）-->
-      <details v-if="(topicResult.news || []).length" class="az-tech">
-        <summary>📰 相关新闻（{{ topicResult.news.length }} 条，点击展开）</summary>
-        <div class="az-tech-body">
+        <template v-if="sec.id === 'news'">
           <div v-for="(n, i) in topicResult.news" :key="i" class="news-item"><h4>{{ n.title }}</h4><div class="meta">{{ n.source }} · {{ n.publish_time }}</div></div>
+        </template>
+      </az-section>
+
+      <details id="az-tech" class="az-tech az-tech-all" :open="techOpen" @toggle="techOpen = $event.target.open">
+        <summary>🔬 技术明细与运行信息 · 耗时 / 重试 / 截断 / 输出校验</summary>
+        <div class="az-tech-body">
+          <div v-if="topicResult.assessment_stats" class="az-meta-strip" style="margin:0 0 8px">
+            <span>⏱ {{ secs(topicResult.assessment_stats.elapsed_ms) }}s</span>
+            <span v-if="topicResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ topicResult.assessment_stats.attempts - 1 }} 次</span>
+            <span v-if="topicResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
+            <span v-if="topicResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
+          </div>
+          <div v-if="((topicResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
+            🔍 输出校验警告 ({{ topicResult.assessment_stats.validation_warnings.length }})：
+            <div v-for="(w, i) in topicResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
+          </div>
         </div>
       </details>
     </div>
