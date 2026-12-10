@@ -99,6 +99,8 @@ def _valid_data(**over):
         "next_node": {"dimension": "type_norm", "in_days": 10, "horizon_type": "trading",
                       "event": "Q3财报披露", "criteria": "看营收是否兑现30%增长",
                       "basis": "业绩兑现是本次判断能否成立的最直接验证", "evidence": ""},
+        # 概率输出层（2026-12 P0）：缺失只留软警告，不阻断主链路
+        "probabilities": {"p_hit": 0.72, "p_big_move": 0.4},
     }
     data.update(over)
     return data

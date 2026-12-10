@@ -872,6 +872,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 5. 传导具体：事件→板块/产业链→科创50 链条具体可懂，basis 不写“影响较大”空话
 6. 节点有据：next_node 的 dimension 与 basis 已填；news_stated 的 evidence 是原文逐字摘录，type_norm 已标明是惯例推演而非事实
 7. 双窗不重复：fermentation 判据看中期兑现，与 verification 的短期价格反应判据不写同一句话；chain_relation 的 id 来自在途注入列表
+8. 概率诚实：p_hit/p_big_move 与证据强度、幅度区间自洽，没有为了好看写高，也没有用 0.5 敷衍
 </self_check>
 
 <output_schema>
@@ -925,6 +926,10 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
     "magnitude_pct": [下限, 上限],
     "basis": "1-2句：为什么是这个幅度（事件量级/影响面/传导链条）",
     "transmission": "传导路径：事件→科创板整体或相关产业链→科创50指数（不列个股）"
+  },
+  "probabilities": {
+    "p_hit": 0.05到0.95的两位小数,
+    "p_big_move": 0.05到0.95的两位小数
   }
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
@@ -964,6 +969,13 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - 幅度必须与 verdict_grade 强度拉开差距（参考锚点非硬约束，按事件量级调整）：major 区间中心约为 moderate 的 1.5-2 倍、minor 约为 moderate 的一半；板块级 major 利好参考 +2%~+5%，公司级 minor 利好参考 +0.2%~+0.8%
 - 不做个股映射：只看科创50 指数这一个指标，禁止输出成分股名单、个股权重或个股幅度
 - basis 必须说明幅度依据（事件量级/影响面/传导链条/市场环境流动性），禁止写“影响较大”“值得关注”这类空话
+- probabilities 是校准用概率，不是给用户的准确率承诺，两个字段都必须给：
+  p_hit = 本次方向判断在 verification 窗内被判定为正确的概率（verdict=neutral 时指"确实无显著方向"的概率）
+  p_big_move = verification 窗内科创50 绝对涨跌 ≥1% 的概率
+- 概率必须与证据强度自洽：confidence=high 通常 0.65-0.85、medium 0.5-0.65、low 0.3-0.5；
+  证据弱却写 0.8 属虚高，真正五五开才写 0.5（不要用 0.5 敷衍）——概率会入库做 Brier 校准，写虚高会直接损害系统可信度
+- p_big_move 与 star50_impact 幅度自洽：区间绝对值上限 ≥1% 时 p_big_move 不应低于 0.3；区间整体窄于 1% 时不应高于 0.5；
+  未达重大门槛（star50_impact 为 null）时 p_big_move 按"无重大事件、指数大概率无 ≥1% 波动"给低值
 - 如果知识库背景与新闻无关（相关度低于0.5），请忽略它
 </output_schema>"""
 

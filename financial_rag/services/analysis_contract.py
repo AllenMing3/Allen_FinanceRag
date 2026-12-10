@@ -11,6 +11,7 @@ Functions:
     _normalize_chain_relation — 事件链关系规范化（id 真实性由台账建档时校验）
     _normalize_next_node   — 下一个重要节点规范化（含空转节点识别与依据维度校验）
     _check_star50_impact   — 科创50 幅度区间校验
+    _check_probabilities   — 概率输出层校验（p_hit / p_big_move，全软错 clamp + 警告）
     _default_verification  — 诚实默认验证窗口
     _default_fermentation  — 诚实默认发酵窗
     _fallback_next_node    — 节点兜底（不编造事件与日期）
@@ -36,6 +37,11 @@ _SPIN_NODE_RE = re.compile(r"窗口到期|验证窗口|窗口结束|window expir
 _NODE_DIMENSION_ENUM = {"news_stated", "type_norm", "ledger_chain", "none"}
 # 空话 basis：说了等于没说（未说明「为什么是这个节点」）→ 判无效回落
 _VAGUE_BASIS_RE = re.compile(r"持续关注|值得关注|后续观察|待观察|保持关注|持续跟踪|观察后续进展", re.IGNORECASE)
+
+# 概率输出层（2026-12 P0）：p_hit=方向在验证窗内被判正确的概率；p_big_move=|指数涨跌|≥1% 的概率
+# 区间 0.05-0.95：0 与 1 是"绝对确定"的声明，模型不该给；越界一律 clamp + 警告
+_PROB_FIELDS = ("p_hit", "p_big_move")
+_PROB_MIN, _PROB_MAX = 0.05, 0.95
 
 
 def _norm_ws(s: str) -> str:
@@ -335,6 +341,41 @@ def _check_verdict_grade(data: dict, warns: list, kind: str = "news") -> None:
             warns.append("verdict_grade=major 但 key_signals 无 severity≥4，强度与证据脱节")
 
 
+def _check_probabilities(data: dict, warns: list) -> None:
+    """校验 probabilities（全软错：clamp + 警告，不阻断）。
+
+    缺失只警告不阻断——free-text 降级路径本就没有概率，不能因为缺概率把降级结果判死。
+    数值归一为两位小数入库，后续 Brier/可靠性分箱依赖它。
+    """
+    p = data.get("probabilities")
+    if p is None:
+        warns.append("probabilities 缺失（p_hit/p_big_move），本次研判无法参与概率校准")
+        return
+    if not isinstance(p, dict):
+        warns.append(f"probabilities 非对象: {type(p).__name__}，已忽略")
+        data["probabilities"] = None
+        return
+    for k in _PROB_FIELDS:
+        v = p.get(k)
+        if v is None:
+            warns.append(f"probabilities.{k} 缺失")
+            continue
+        if isinstance(v, bool):
+            warns.append(f"probabilities.{k} 非数值: {v!r}，已丢弃")
+            p[k] = None
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            warns.append(f"probabilities.{k} 非数值: {v!r}，已丢弃")
+            p[k] = None
+            continue
+        if not _PROB_MIN <= f <= _PROB_MAX:
+            warns.append(f"probabilities.{k} 越界: {f}（契约 {_PROB_MIN}-{_PROB_MAX}），已 clamp")
+            f = max(_PROB_MIN, min(_PROB_MAX, f))
+        p[k] = round(f, 2)
+
+
 def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tuple:
     """研判输出程序化校验（rubric 一致性不再只靠 prompt 自觉）。
 
@@ -376,6 +417,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         _normalize_chain_relation(data, warns)
         _normalize_next_node(data, warns, source_text)
         _check_star50_impact(data, warns)
+        _check_probabilities(data, warns)
     else:
         subs = data.get("sub_topics") or []
         for i, st in enumerate(subs):

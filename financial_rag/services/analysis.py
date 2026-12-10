@@ -180,6 +180,8 @@ def analyze_news_text(
         "star50_impact": judged["star50_impact"],
         "judgment_trace": judged["judgment_trace"],
         "next_node": structured.get("next_node"),
+        # 概率输出层（2026-12 P0）：p_hit/p_big_move，随台账落盘做 Brier 与可靠性分箱
+        "probabilities": structured.get("probabilities"),
         # 判断增强：LLM 思考计划（可见+优化抓手，随 structured 透传）+ 历史同类佐证（台账实证）
         "reasoning_plan": structured.get("reasoning_plan", ""),
         "historical_cases": hist_cases,

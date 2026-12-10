@@ -260,6 +260,69 @@ def summarize(entries: list) -> dict:
         **counts,
         **reviews,
         "hit_rate": round(reviews["correct"] / denom, 4) if denom else None,
+        # 概率校准（2026-12 P0）：Brier + 可靠性分箱，无样本时为 None
+        "calibration": calibration(entries),
+    }
+
+
+def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
+    """概率校准统计：Brier 分数 + 可靠性分箱（只用已兑现样本，零编造）。
+
+    p_hit      ↔ 人工裁决 correct=1 / wrong=0（inconclusive/unfermented/superseded 不进分母）
+    p_big_move ↔ |实际涨跌|≥1%（需窗口走完且有行情；mock 数据也计入但由 data_source 标记）
+    样本为空时 brier=None：1-2 条样本算不出"校准"，不给虚假精度。
+    """
+    if entries is None:
+        with _lock:
+            entries = list(load_ledger(path)["entries"].values())
+
+    hit_pairs, move_pairs = [], []
+    for e in entries:
+        probs = e.get("probabilities") or {}
+        review = e.get("review") or {}
+        hv = review.get("human_verdict")
+        p_hit = probs.get("p_hit")
+        if isinstance(p_hit, (int, float)) and not isinstance(p_hit, bool) \
+                and hv in ("correct", "wrong"):
+            hit_pairs.append((float(p_hit), 1.0 if hv == "correct" else 0.0))
+        p_big = probs.get("p_big_move")
+        ref = e.get("price_ref") or {}
+        if (isinstance(p_big, (int, float)) and not isinstance(p_big, bool)
+                and ref.get("available") and ref.get("window_complete")
+                and ref.get("change_pct") is not None):
+            try:
+                change = float(ref["change_pct"])
+            except (TypeError, ValueError):
+                continue
+            move_pairs.append((float(p_big), 1.0 if abs(change) >= 1.0 else 0.0))
+
+    def _brier(pairs):
+        if not pairs:
+            return None
+        return round(sum((p - y) ** 2 for p, y in pairs) / len(pairs), 4)
+
+    def _bins(pairs, edges=(0.0, 0.2, 0.4, 0.6, 0.8, 1.01)):
+        out = []
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            sel = [(p, y) for p, y in pairs if lo <= p < hi]
+            if not sel:
+                continue
+            out.append({
+                "range": f"{lo:.1f}-{min(hi, 1.0):.1f}",
+                "n": len(sel),
+                "mean_pred": round(sum(p for p, _ in sel) / len(sel), 3),
+                "observed_rate": round(sum(y for _, y in sel) / len(sel), 3),
+            })
+        return out
+
+    return {
+        "n_hit": len(hit_pairs),
+        "brier_hit": _brier(hit_pairs),
+        "reliability_hit": _bins(hit_pairs),
+        "n_move": len(move_pairs),
+        "brier_move": _brier(move_pairs),
+        "reliability_move": _bins(move_pairs),
+        "note": "Brier 越低越好（0=完美，0.25=全猜 0.5）；无样本为 None，不做校准结论",
     }
 
 
@@ -586,6 +649,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "star50_impact": structured.get("star50_impact"),
         "materiality": materiality or None,
         "next_node": structured.get("next_node"),
+        # 概率输出层（2026-12 P0）：p_hit / p_big_move，落盘供 Brier 与可靠性分箱
+        "probabilities": structured.get("probabilities"),
         # 事件链：前情关联（chain）与后续事件反向链接（chain_links）
         "chain": None,
         "chain_links": [],
@@ -614,6 +679,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "star50_impact": entry["star50_impact"],
                 "materiality": entry["materiality"],
                 "next_node": entry["next_node"],
+                "probabilities": entry["probabilities"],
                 "news_fingerprint": fingerprint or dup.get("news_fingerprint", ""),
                 "news_shingles": shingles or dup.get("news_shingles", []),
                 "reanalyze_count": dup.get("reanalyze_count", 0) + 1,

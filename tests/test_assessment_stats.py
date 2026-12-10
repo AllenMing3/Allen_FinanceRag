@@ -49,6 +49,8 @@ _VALID_JSON = json.dumps({
     "verdict_reasoning": "营收增长支撑利好", "analysis": "分析正文",
     "key_signals": [{"signal": "营收增长30%", "severity": 4, "type": "positive",
                      "evidence": "营收增长30%"}],
+    # 概率输出层（2026-12 P0）：缺失只留软警告，不阻断主链路
+    "probabilities": {"p_hit": 0.7, "p_big_move": 0.35},
 }, ensure_ascii=False)
 
 _FREETEXT = "【判断】利空\n【置信度】高\n【关键信号】\n- 订单下滑\n【影响分析】\n因果链正文"
