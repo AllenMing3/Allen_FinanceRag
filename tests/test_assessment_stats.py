@@ -196,7 +196,8 @@ class TestEndToEndStats:
     def test_news_llm_path_stats_passthrough(self):
         stub = StubLLM([_VALID_JSON])
         result = svc.analyze_news_text(
-            "端到端stats测试-LLM路径：英伟达发布新芯片，订单增长。",
+            # evidence 需逐字在原文，否则幻觉软错触发修复轮 = 2 次调用
+            "端到端stats测试-LLM路径：英伟达发布新芯片，营收增长30%。",
             llm=stub, retriever=None, kb_built=False)
         assert result["analysis_path"] == "llm_json"
         stats = result["assessment_stats"]

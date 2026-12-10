@@ -12,6 +12,7 @@ Functions:
     _normalize_next_node   — 下一个重要节点规范化（含空转节点识别与依据维度校验）
     _check_star50_impact   — 科创50 幅度区间校验
     _check_probabilities   — 概率输出层校验（p_hit / p_big_move，全软错 clamp + 警告）
+    _repairable_warnings   — 筛出值得重跑一轮修复的软错（其余软错只警告）
     _default_verification  — 诚实默认验证窗口
     _default_fermentation  — 诚实默认发酵窗
     _fallback_next_node    — 节点兜底（不编造事件与日期）
@@ -42,6 +43,9 @@ _VAGUE_BASIS_RE = re.compile(r"持续关注|值得关注|后续观察|待观察|
 # 区间 0.05-0.95：0 与 1 是"绝对确定"的声明，模型不该给；越界一律 clamp + 警告
 _PROB_FIELDS = ("p_hit", "p_big_move")
 _PROB_MIN, _PROB_MAX = 0.05, 0.95
+# 可修复软错：值得再花一次调用换正确性的那几类（幻觉证据 / 概率校准源 / 幅度依据缺失）
+# 其余软错（窗口越界、条数、措辞类）只警告——为它们多跑一次 LLM 不划算
+_REPAIRABLE_MARKERS = ("evidence 未在原文", "probabilities", "star50_impact.basis 为空")
 
 
 def _norm_ws(s: str) -> str:
@@ -374,6 +378,11 @@ def _check_probabilities(data: dict, warns: list) -> None:
             warns.append(f"probabilities.{k} 越界: {f}（契约 {_PROB_MIN}-{_PROB_MAX}），已 clamp")
             f = max(_PROB_MIN, min(_PROB_MAX, f))
         p[k] = round(f, 2)
+
+
+def _repairable_warnings(warns: list) -> list:
+    """筛出值得重跑一轮修复的软错（幻觉证据 / 概率校准源 / 幅度依据缺失）。"""
+    return [w for w in warns if any(m in w for m in _REPAIRABLE_MARKERS)]
 
 
 def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tuple:

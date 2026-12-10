@@ -11,11 +11,12 @@ Functions:
 
 Returns: (assessment, structured, confidence, path, stats) — path 透出生成路径
 (llm_json / llm_freetext / llm_failed)，stats 为消耗诊断 (elapsed_ms/tokens/
-attempts/truncated/cache_hit/validation_warnings/input_truncated)。
+attempts/truncated/cache_hit/validation_warnings/input_truncated/
+repair_warnings/repaired)。
 """
 import logging
 
-from financial_rag.services.analysis_contract import _validate_assessment
+from financial_rag.services.analysis_contract import _validate_assessment, _repairable_warnings
 from financial_rag.services.assessment_fallback import (
     _PROMPT_TEXT_LIMIT, _truncate_for_prompt,
     _parse_verdict, _parse_verdict_grade, _extract_confidence,
@@ -25,6 +26,19 @@ from financial_rag.services.assessment_fallback import (
 logger = logging.getLogger(__name__)
 
 
+def _build_repair_hint(warns: list) -> str:
+    """软错修复轮指令：把违规清单回灌给模型，只让它改这些问题并重出完整 JSON。
+
+    不复述 schema、不要求重新分析——修复轮的目标是"改错"，不是"重判"。
+    """
+    items = "\n".join(f"{i + 1}. {w}" for i, w in enumerate(warns))
+    return (
+        "\n\n<repair>\n上一版输出存在以下问题，请只修正这些问题并重新输出完整 JSON"
+        "（其余字段与判断保持不变，不要新增字段，不要解释修正过程）：\n"
+        f"{items}\n</repair>"
+    )
+
+
 def _run_llm_assessment(
     llm, *, kind: str, user_kwargs: dict, source_text: str,
     system: str, user_template: str, fallback_system: str,
@@ -32,10 +46,14 @@ def _run_llm_assessment(
     json_max_tokens: int, fallback_max_tokens: int,
     parse_freetext, input_text_len: int,
 ) -> tuple:
-    """共享评判脚手架：JSON 主路径（硬错重试一次，软错记警告）+ free-text 降级。
+    """共享评判脚手架：JSON 主路径（硬错重试一次 / 高价值软错修复一轮）+ free-text 降级。
 
     parse_freetext: (content, verdict, confidence, grade) -> structured dict
     source_text: 契约校验的原文依据（evidence 逐字比对）
+
+    调用上限恒为 2 次 JSON 调用：第 2 次要么是硬错重试（同 prompt、禁缓存），
+    要么是软错修复轮（带违规清单）；修复轮结果"可修复项减少且总警告不增加"才采纳，
+    否则保留首轮——修复不该让结果变差。诊断字段随采纳的那一轮走（不取最后一次调用）。
     """
     from financial_rag.llm.caller import LLMCaller
 
@@ -44,7 +62,8 @@ def _run_llm_assessment(
     stats = {"path": "llm_failed", "elapsed_ms": 0.0, "attempts": 0,
              "tokens": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
              "finish_reason": "", "truncated": False, "cache_hit": False, "model": "",
-             "validation_warnings": [], "input_truncated": input_text_len > _PROMPT_TEXT_LIMIT}
+             "validation_warnings": [], "input_truncated": input_text_len > _PROMPT_TEXT_LIMIT,
+             "repair_warnings": [], "repaired": False}
 
     def _finish(path):
         stats["path"] = path
@@ -54,16 +73,24 @@ def _run_llm_assessment(
 
     user = user_template.format(instruction=json_instruction, **user_kwargs)
 
-    # --- 主路径: call_json 结构化输出（硬错重试一次，软错记警告）---
+    # --- 主路径: call_json 结构化输出（硬错重试一次 / 高价值软错修复一轮）---
     try:
         caller = LLMCaller(llm)
         data, hard_errors = None, []
+        candidate = None      # (data, warns, repairable, meta)：首个通过硬校验的结果（修复轮回落基线）
+        repair_hint = ""
         for round_idx in range(2):
-            data, meta = caller.call_json(
-                user, system=system, max_tokens=json_max_tokens,
-                temperature=0.0, return_meta=True,
-                use_cache=(round_idx == 0),  # 重试禁缓存：避免命中同一错误响应
-            )
+            try:
+                data, meta = caller.call_json(
+                    user + repair_hint, system=system, max_tokens=json_max_tokens,
+                    temperature=0.0, return_meta=True,
+                    use_cache=(round_idx == 0),  # 重试/修复禁缓存：避免命中同一错误响应
+                )
+            except Exception:
+                if candidate is not None:
+                    logger.warning(f"[{kind}_assessment] 修复轮调用失败，回落首轮结果")
+                    break
+                raise
             stats["attempts"] += meta["attempts"]
             for k in ("input_tokens", "output_tokens", "total_tokens"):
                 stats["tokens"][k] += meta["usage"].get(k, 0) or 0
@@ -73,13 +100,38 @@ def _run_llm_assessment(
             if not (data and isinstance(data, dict) and "verdict" in data):
                 break
             hard_errors, warns = _validate_assessment(data, source_text, kind=kind)
-            stats["validation_warnings"] = warns
-            if not hard_errors:
+            if hard_errors:
+                logger.warning(f"[{kind}_assessment] 输出校验硬错 (round {round_idx + 1}): {hard_errors}")
+                continue
+            repairable = _repairable_warnings(warns)
+            if candidate is None:
+                if repairable and round_idx == 0:
+                    candidate = (data, warns, repairable, meta)
+                    stats["repair_warnings"] = repairable
+                    repair_hint = _build_repair_hint(repairable)
+                    logger.info(f"[{kind}_assessment] 高价值软错 {len(repairable)} 项 → 修复轮: {repairable}")
+                    continue
+                stats["validation_warnings"] = warns
                 logger.info(f"[{kind}_assessment] JSON 结构化成功: verdict={data.get('verdict')}, "
                             f"tokens={stats['tokens']['total_tokens']}, attempts={stats['attempts']}, "
                             f"finish={meta['finish_reason']}, warns={len(warns)}")
                 return data["verdict"], data, data.get("confidence", ""), "llm_json", _finish("llm_json")
-            logger.warning(f"[{kind}_assessment] 输出校验硬错 (round {round_idx + 1}): {hard_errors}")
+            # 修复轮返回：可修复项必须减少 且 总警告不增加才采纳
+            # （只看总数会漏掉"修好幻觉证据但新增一条别的警告"——打平就等于白跑一轮还留着幻觉证据）
+            if len(repairable) < len(candidate[2]) and len(warns) <= len(candidate[1]):
+                candidate = (data, warns, repairable, meta)
+                stats["repaired"] = True
+            break
+        if candidate is not None:
+            data, warns, _, adopted_meta = candidate
+            # 诊断字段跟采纳的那一轮走：修复轮截断/未命中缓存不该污染首轮结果的诊断
+            stats["finish_reason"] = adopted_meta["finish_reason"]
+            stats["cache_hit"] = adopted_meta["cache_hit"]
+            stats["validation_warnings"] = warns
+            logger.info(f"[{kind}_assessment] JSON 结构化成功(修复轮 adopted={stats['repaired']}): "
+                        f"verdict={data.get('verdict')}, tokens={stats['tokens']['total_tokens']}, "
+                        f"attempts={stats['attempts']}, warns={len(warns)}")
+            return data["verdict"], data, data.get("confidence", ""), "llm_json", _finish("llm_json")
         if hard_errors:
             logger.warning(f"[{kind}_assessment] 重试后仍校验失败，降级到 free-text")
     except Exception as e:

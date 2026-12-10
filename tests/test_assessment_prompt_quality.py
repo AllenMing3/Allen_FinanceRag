@@ -11,7 +11,8 @@
   - _truncate_for_prompt: >_PROMPT_TEXT_LIMIT（6000）字截断并追加标记；≤限额恒等
   - _validate_assessment: 硬错（verdict/confidence 非法枚举）→ 重试一次
     （use_cache=False 防缓存命中同一错误响应），仍失败走 free-text 降级；
-    软错（evidence 不在原文/severity 越界/条数超界）→ stats.validation_warnings
+    高价值软错（evidence 不在原文/概率缺失越界/幅度 basis 空）→ 带违规清单修复一轮
+    （上限仍为 2 次 JSON 调用，可修复项减少且总警告不增加才采纳）；其余软错 → stats.validation_warnings
   - 降级 structured: degraded=True，无 impact/watch_next 伪造字段，
     severity 缺失不填假值，无占位信号/套话风险
   - stats 新增 validation_warnings / input_truncated（只增不改）
@@ -189,17 +190,20 @@ class TestValidationHardRetry:
 
 
 class TestValidationSoftWarnings:
-    def test_fabricated_evidence_warns_not_retries(self, stub_caller):
+    def test_fabricated_evidence_triggers_repair_round(self, stub_caller):
+        """幻觉 evidence 属高价值软错：带违规清单修复一轮；修复轮没改好则保留首轮结果。"""
         stub_caller.json_results = [_valid_data(key_signals=[
             {"signal": "编造信号", "severity": 4, "type": "positive",
              "evidence": "原文中不存在的话"},
         ])]
         r = svc.analyze_news_text(_NEWS_TEXT, llm=object(),
                                   retriever=None, kb_built=False)
-        assert r["analysis_path"] == "llm_json"      # 软错不重试
-        assert stub_caller.json_calls == 1
+        assert r["analysis_path"] == "llm_json"      # 修复轮不改变路径
+        assert stub_caller.json_calls == 2           # 上限仍为 2 次调用
+        assert "<repair>" in stub_caller.prompts[1]  # 违规清单回灌给模型
         warns = r["assessment_stats"]["validation_warnings"]
-        assert any("evidence" in w for w in warns)
+        assert any("evidence" in w for w in warns)   # 修复轮没改好 → 首轮警告仍然透出
+        assert any("evidence" in w for w in r["assessment_stats"]["repair_warnings"])
 
     def test_kb_evidence_prefix_exempt(self, stub_caller):
         stub_caller.json_results = [_valid_data(key_signals=[
