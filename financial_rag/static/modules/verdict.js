@@ -5,6 +5,7 @@
 // 布局：「现在该做什么」行动条 → 裁决工作台（一次一条）→ 筛选 → 列表。
 // 列表卡片默认只显一行摘要（方向/标题/幅度/状态/到期 + 主行动），点开才看详情；
 // 统计与预测质量对账收进折叠区；事件链渲染成带关系标签的时间轴，不是两张卡粘一起。
+// 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）。
 import { api, apiGet, apiDelete } from './api.js';
 import { store, toast, openChat } from './store.js';
 import { star50Magnitude } from './render.js';
@@ -48,6 +49,30 @@ export const VerdictPanel = {
     const busy = reactive({});
     const fetching = reactive({});
     const linkForm = reactive({});   // 手动关联前情表单（机器漏连时人补上）
+
+    // ── 单条隐藏：卡片头部 ✕ 关掉这条，按条目 id 记住偏好（localStorage），列表上方可一键恢复 ──
+    // 纯展示偏好：不改台账、不影响裁决与命中率统计，只是这条不再出现在列表与裁决流里。
+    const HIDDEN_KEY = 'finrag-verdict-hidden';
+    const hiddenIds = ref([]);
+    try {
+      const raw = JSON.parse(localStorage.getItem(HIDDEN_KEY) || '[]');
+      if (Array.isArray(raw)) hiddenIds.value = raw.filter((x) => typeof x === 'string');
+    } catch { /* 存储不可用或内容被污染：按未隐藏处理 */ }
+    const persistHidden = () => { try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(hiddenIds.value)); } catch { /* ignore */ } };
+    const isHidden = (id) => hiddenIds.value.includes(id);
+    const visibleEntries = computed(() => entries.value.filter(e => !isHidden(e.id)));
+    const hiddenCount = computed(() => entries.value.length - visibleEntries.value.length);
+    function hideCard(id) {
+      if (!isHidden(id)) { hiddenIds.value = [...hiddenIds.value, id]; persistHidden(); }
+      if (focusId.value === id) focusId.value = null;
+      toast('已隐藏这条研判，列表上方可一键恢复', 'info');
+    }
+    function restoreAll() {
+      if (!hiddenIds.value.length) return;
+      hiddenIds.value = [];
+      persistHidden();
+      toast('已恢复全部隐藏的研判', 'success');
+    }
 
     // ── 口径助手：终局口径（terminal）裁决与统计锚终局窗；旧条目（reaction_v1）行为不变 ──
     const isTerminal = (e) => !!e && e.caliber === 'terminal';
@@ -130,7 +155,7 @@ export const VerdictPanel = {
 
     // ── 链组视图：chain/chain_links 连通分量成组，组内按时间升序 → 一条故事线时间轴 ──
     const groups = computed(() => {
-      const es = entries.value;
+      const es = visibleEntries.value;
       const idx = new Map(es.map((e, i) => [e.id, i]));
       const parent = es.map((_, i) => i);
       const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
@@ -190,19 +215,19 @@ export const VerdictPanel = {
     // 「已串链」双向算：被别人当前情引用的那条也算在链上，不能拿它去催用户再串一次
     const linkedIds = computed(() => {
       const s = new Set();
-      for (const e of entries.value) {
+      for (const e of visibleEntries.value) {
         if (e.chain && e.chain.related_verdict_id) { s.add(e.id); s.add(e.chain.related_verdict_id); }
         for (const l of (e.chain_links || [])) { s.add(e.id); s.add(l.id); }
       }
       return s;
     });
-    const unlinkedCount = computed(() => entries.value.filter(e => !linkedIds.value.has(e.id)).length);
-    const showChainHint = computed(() => entries.value.length >= 2 && unlinkedCount.value > 0);
+    const unlinkedCount = computed(() => visibleEntries.value.filter(e => !linkedIds.value.has(e.id)).length);
+    const showChainHint = computed(() => visibleEntries.value.length >= 2 && unlinkedCount.value > 0);
 
     // ── 手动关联/解除事件链 ──
     const entryLabel = (e) => `${(e.created_at || '').slice(0, 10)} ${e.topic || e.id}`;
     const entryLabelById = (id) => { const e = entries.value.find(x => x.id === id); return e ? entryLabel(e) : id; };
-    const linkCandidates = (id) => entries.value.filter((x) => x.id !== id);
+    const linkCandidates = (id) => visibleEntries.value.filter((x) => x.id !== id);
     function openLink(id) {
       linkForm[id] = { target: '', relation: 'reinforce', reason: '' };
     }
@@ -235,7 +260,7 @@ export const VerdictPanel = {
         if (focusId.value !== id) return;
         const done = entries.value.find(x => x.id === id);
         if (!done || !done.review) return;
-        const next = entries.value.find(e => !e.review && e.id !== id);
+        const next = visibleEntries.value.find(e => !e.review && e.id !== id);
         if (next) focusOn(next.id);
         else { focusId.value = null; toast('当前列表已全部裁决完成', 'success'); }
       });
@@ -308,17 +333,17 @@ export const VerdictPanel = {
       const v = !groupAllOpen(g);
       g.list.forEach(e => { cardOpen[e.id] = v; });
     }
-    function expandAll(v) { entries.value.forEach(e => { cardOpen[e.id] = v; }); }
+    function expandAll(v) { visibleEntries.value.forEach(e => { cardOpen[e.id] = v; }); }
 
     // ── 裁决工作台：一次一条，当时判断 vs 客观证据 vs 裁决按钮同屏 ──
     const focusId = ref(null);
-    const focusEntry = computed(() => entries.value.find(e => e.id === focusId.value) || null);
-    const focusIdx = computed(() => entries.value.findIndex(e => e.id === focusId.value));
-    const todoCount = computed(() => entries.value.filter(e => e.status === 'due' && !e.review).length);
+    const focusEntry = computed(() => visibleEntries.value.find(e => e.id === focusId.value) || null);
+    const focusIdx = computed(() => visibleEntries.value.findIndex(e => e.id === focusId.value));
+    const todoCount = computed(() => visibleEntries.value.filter(e => e.status === 'due' && !e.review).length);
     const reviewedCount = computed(() => (summary.value.correct || 0) + (summary.value.wrong || 0)
       + (summary.value.inconclusive || 0) + (summary.value.unfermented || 0) + (summary.value.superseded || 0));
     // 终局口径条目的终局窗就是裁决窗（已计入待裁决），这里只统计旧口径的独立发酵窗
-    const fermentDueCount = computed(() => entries.value.filter(e =>
+    const fermentDueCount = computed(() => visibleEntries.value.filter(e =>
       !isTerminal(e) && !e.review && e.ferment_days_left != null && e.ferment_days_left <= 0).length);
     const consoleSub = computed(() => {
       const parts = [`窗口内 ${summary.value.pending || 0} 条`, `已裁决 ${reviewedCount.value} 条`,
@@ -335,13 +360,13 @@ export const VerdictPanel = {
       });
     }
     function startReview() {
-      const t = entries.value.find(e => e.status === 'due' && !e.review) || entries.value.find(e => !e.review);
+      const t = visibleEntries.value.find(e => e.status === 'due' && !e.review) || visibleEntries.value.find(e => !e.review);
       if (!t) { toast('当前列表没有待裁决的研判', 'info'); return; }
       focusOn(t.id);
     }
     function stepFocus(d) {
       const n = focusIdx.value + d;
-      if (n >= 0 && n < entries.value.length) focusId.value = entries.value[n].id;
+      if (n >= 0 && n < visibleEntries.value.length) focusId.value = visibleEntries.value[n].id;
     }
     function closeFocus() { focusId.value = null; }
     const filterCount = (s) => {
@@ -427,6 +452,7 @@ export const VerdictPanel = {
       oneLine, magShort, dueText, fermentText, priceShort, cardAct, runCardAct,
       focusId, focusEntry, focusIdx, todoCount, consoleSub, fermentDueCount,
       focusOn, startReview, stepFocus, closeFocus,
+      visibleEntries, hiddenCount, hideCard, restoreAll,
     };
   },
   template: `
@@ -446,7 +472,7 @@ export const VerdictPanel = {
         <div class="vd-console-sub">{{ consoleSub }}</div>
       </div>
       <div class="vd-console-act">
-        <button class="btn btn-primary vd-console-go" :disabled="!entries.some(e => !e.review)" @click="startReview">⚖️ 开始裁决</button>
+        <button class="btn btn-primary vd-console-go" :disabled="!visibleEntries.some(e => !e.review)" @click="startReview">⚖️ 开始裁决</button>
         <button class="vd-mini-btn" @click="filter('due')">只看待裁决</button>
         <button class="vd-mini-btn" :class="{ active: statsOpen }" @click="statsOpen = !statsOpen">📐 统计与质量对账</button>
       </div>
@@ -459,12 +485,12 @@ export const VerdictPanel = {
     <div v-if="focusEntry" id="vd-focus" class="vd-focus">
       <div class="vd-focus-head">
         <span class="vd-focus-title">⚖️ 裁决工作台</span>
-        <span class="vd-focus-progress">{{ focusIdx + 1 }} / {{ entries.length }}</span>
+        <span class="vd-focus-progress">{{ focusIdx + 1 }} / {{ visibleEntries.length }}</span>
         <span class="vd-status" :class="'vd-status-' + focusEntry.status">{{ STATUS_MAP[focusEntry.status] || focusEntry.status }}</span>
         <span class="vd-focus-spacer"></span>
         <button class="vd-mini-btn" @click="cardOpen[focusEntry.id] = true; jumpTo(focusEntry.id)">详情与改窗口</button>
         <button class="vd-mini-btn" :disabled="focusIdx <= 0" @click="stepFocus(-1)">← 上一条</button>
-        <button class="vd-mini-btn" :disabled="focusIdx >= entries.length - 1" @click="stepFocus(1)">下一条 →</button>
+        <button class="vd-mini-btn" :disabled="focusIdx >= visibleEntries.length - 1" @click="stepFocus(1)">下一条 →</button>
         <button class="vd-mini-btn" @click="closeFocus">✕ 关闭</button>
       </div>
 
@@ -594,9 +620,13 @@ export const VerdictPanel = {
       <button v-for="f in FILTERS" :key="f.status" class="vd-filter" :class="{ active: status === f.status }" @click="filter(f.status)">{{ f.label }}<span class="vd-filter-n">{{ filterCount(f.status) }}</span></button>
     </div>
 
-    <div v-if="entries.length" class="vd-list-tools">
-      <span class="vd-chip-sub">当前 {{ entries.length }} 条 · 点卡片看详情，「⚖️ 裁决」进工作台一次判一条</span>
+    <div v-if="visibleEntries.length || hiddenCount" class="vd-list-tools">
+      <span class="vd-chip-sub">当前 {{ visibleEntries.length }} 条 · 点卡片看详情，「⚖️ 裁决」进工作台一次判一条</span>
       <span class="vd-story-spacer"></span>
+      <template v-if="hiddenCount">
+        <span class="vd-chip-sub">已隐藏 {{ hiddenCount }} 条</span>
+        <button class="vd-mini-btn" @click="restoreAll">↺ 恢复隐藏</button>
+      </template>
       <button class="vd-mini-btn" @click="expandAll(true)">全部展开</button>
       <button class="vd-mini-btn" @click="expandAll(false)">全部收起</button>
     </div>
@@ -604,9 +634,12 @@ export const VerdictPanel = {
     <loading-box :show="loading" text="正在读取研判台账..."></loading-box>
     <div v-if="error" class="vd-price-na">❌ 读取台账失败：{{ error }}</div>
 
-    <empty-state v-if="!loading && !entries.length && !error" icon="🎯"
-      :text="status === 'all' ? '台账还没有研判记录' : '该状态下没有记录'"
-      hint="在「深度分析」解读一条重大新闻，结论会自动建档并给出终局结算窗（非重大不建档）"></empty-state>
+    <empty-state v-if="!loading && !visibleEntries.length && !error" icon="🎯"
+      :text="hiddenCount ? '已隐藏 ' + hiddenCount + ' 条研判' : (status === 'all' ? '台账还没有研判记录' : '该状态下没有记录')"
+      :hint="hiddenCount ? '隐藏只是不再显示，台账与命中率不受影响' : '在「深度分析」解读一条重大新闻，结论会自动建档并给出终局结算窗（非重大不建档）'"></empty-state>
+    <div v-if="!loading && !visibleEntries.length && hiddenCount" style="text-align:center;margin-top:8px">
+      <button class="vd-mini-btn" @click="restoreAll">↺ 恢复全部隐藏</button>
+    </div>
 
     <div v-for="g in groups" :key="g.key" class="vd-group" :class="{ 'vd-story': g.multi }">
       <div v-if="g.multi" class="vd-story-head" @click="toggleGroup(g.key)">
@@ -636,6 +669,7 @@ export const VerdictPanel = {
         <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
         <span v-else class="vd-status" :class="'vd-status-' + e.status">{{ STATUS_MAP[e.status] || e.status }}</span>
         <button class="vd-card-act" :class="'vd-card-act-' + cardAct(e).kind" :disabled="busy[e.id]" @click.stop="runCardAct(e)">{{ cardAct(e).label }}</button>
+        <button class="vd-mini-btn vd-card-hide" title="隐藏这条（列表上方可一键恢复，不影响台账与命中率）" @click.stop="hideCard(e.id)">✕</button>
       </div>
       <div v-if="!cardOpen[e.id]" class="vd-card-sub">
         <span v-if="magShort(e)" class="vd-card-mag" :style="{ color: magShort(e).color }" :title="magShort(e).title">{{ magShort(e).text }}</span>
