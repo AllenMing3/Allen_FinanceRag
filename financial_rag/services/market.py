@@ -2,8 +2,9 @@
 Financial RAG — 指数行情数据层（能力优先：mock + 用户每日数据 feed）
 
 数据源优先级（唯一指数行情入口，换源不影响调用方）：
-1. 用户每日 feed：data/market/index_daily.json（source 层，不可再生）——
-   用户每天提供当日指数 OHLCV，经 append_index_rows 按日期 upsert 落盘
+1. 用户每日 feed：data/market/market_daily.json（source 层，不可再生）——
+   指数 OHLCV 与两市成交额合存一个文件（键为指数代码 / "turnover"），
+   经 append_index_rows / append_turnover_rows 按日期 upsert 落盘
 2. mock：mock_data.mock_index_kline（显式标 source="mock"，能力演示用）
 
 背景：Tushare 指数接口当前账号无权限（2026-12 探针实测）；东财公开 K 线
@@ -22,9 +23,11 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 # 用户每日数据 feed（相对项目根 CWD，与 config.data_dir 同约定；path 参数可覆盖供测试隔离）
-MARKET_FEED_PATH = os.path.join("data", "market", "index_daily.json")
-# 两市成交额每日 feed（沪深合计，单位亿元；与指数 feed 同策略：user_feed → mock）
-TURNOVER_FEED_PATH = os.path.join("data", "market", "turnover_daily.json")
+# 指数与成交额合存一个文件：{"000688.SH": [OHLCV rows], "turnover": [{date, amount}]}
+MARKET_FEED_PATH = os.path.join("data", "market", "market_daily.json")
+# 成交额与指数同文件（保留常量名供调用方引用；读取入口仍显式传自己的默认路径，
+# 不靠 _load_feed 兜底——写读路径不对称曾导致成交额恒回落 mock）
+TURNOVER_FEED_PATH = MARKET_FEED_PATH
 
 DEFAULT_INDEX = "000688.SH"
 INDEX_NAMES = {
@@ -171,7 +174,7 @@ def append_turnover_rows(rows: List[dict], path: Optional[str] = None) -> dict:
     """写入用户提供的每日两市成交额（亿元，按日期 upsert 合并，原子写）。
 
     rows: [{"date": "YYYY-MM-DD", "amount": 亿元}]。date 与 amount 必填，
-    缺失行跳过不伪造。feed 结构 {"turnover": [rows]}，与指数 feed 共用 _load_feed。
+    缺失行跳过不伪造。与指数同文件，本函数只动 {"turnover": [rows]} 这一个键。
     """
     p = path or TURNOVER_FEED_PATH
     feed = _load_feed(p)

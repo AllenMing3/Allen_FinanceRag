@@ -302,7 +302,8 @@ POST /api/kline → 直接实例化 AnalysisAgent (intent=kline)
 ```
 analysis_router: GET /api/config · POST /api/news · GET /api/metadata/status · POST /api/metadata/clear
 chat_router:     GET|POST /api/chat/sessions · GET|DELETE /api/chat/sessions/{id} · POST /api/chat/followup
-data_router:     GET /api/data-layer（存储归属 / 写入流向 / 一致性体检）
+data_router:     GET /api/data-layer（存储归属 / 写入流向 / 一致性体检，只读）·
+                 POST /api/market-feed（行情每日登记：指数 OHLCV + 两市成交额按日期 upsert 同一 feed）
 kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · GET /api/kb/search ·
                  GET /api/kb/history · DELETE /api/kb/source/{name} · DELETE /api/kb/keyword/{kw}
 ```

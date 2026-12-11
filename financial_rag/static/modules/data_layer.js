@@ -1,7 +1,8 @@
-// FinRAG — data_layer.js | 数据层可观测面板（存储归属 · 数据流 · 一致性体检）(Vue)
-import { apiGet } from './api.js';
+// FinRAG — data_layer.js | 数据层面板（存储归属 · 数据流 · 一致性体检 · 行情每日登记）(Vue)
+import { api, apiGet } from './api.js';
+import { toast } from './store.js';
 
-const { ref, computed, onActivated } = Vue;
+const { ref, reactive, computed, onActivated } = Vue;
 
 const LAYER_ICON = { source: '🔒', index: '⚙️', state: '📊', input: '📥' };
 
@@ -46,15 +47,78 @@ export const DataLayerPanel = {
 
     const liveCount = (live) => live.count === null || live.count === undefined ? '—' : live.count;
 
-    return { m, loading, error, load, storesByLayer, nameOf, metaRows, countChips, liveCount, LAYER_ICON };
+    // ── 行情每日登记：本页唯一写入口（其余仍只读巡检）；同一天重复登记 = 更新不新增 ──
+    const feedForm = reactive({
+      date: new Date().toISOString().slice(0, 10),
+      close: '', open: '', high: '', low: '', turnover: '',
+    });
+    const saving = ref(false);
+    const marketFeed = computed(() => ((m.value || {}).stores || []).find(s => s.id === 'market_feed') || null);
+    const numOrUndef = (v) => {
+      const s = String(v === null || v === undefined ? '' : v).trim();
+      if (!s) return undefined;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    async function submitFeed() {
+      const date = (feedForm.date || '').trim();
+      const close = numOrUndef(feedForm.close);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('日期须为 YYYY-MM-DD', 'error'); return; }
+      if (close === undefined) { toast('科创50收盘必填（数值）', 'error'); return; }
+      const row = { date, close };
+      for (const k of ['open', 'high', 'low']) {
+        const v = numOrUndef(feedForm[k]);
+        if (v !== undefined) row[k] = v;
+      }
+      const body = { index_rows: [row] };
+      const amt = numOrUndef(feedForm.turnover);
+      if (amt !== undefined) body.turnover_rows = [{ date, amount: amt }];
+      saving.value = true;
+      try {
+        const d = await api('/api/market-feed', body);
+        const i = d.index || {}, t = d.turnover || {};
+        const parts = [`指数 +${i.added || 0} 改${i.updated || 0}`];
+        if (d.turnover) parts.push(`成交额 +${t.added || 0} 改${t.updated || 0}`);
+        const skipped = (i.skipped || 0) + (t.skipped || 0);
+        if (skipped) parts.push(`跳过 ${skipped} 行（缺日期或数值）`);
+        toast(`${date} 已登记：${parts.join(' · ')}`, 'success');
+        feedForm.close = feedForm.open = feedForm.high = feedForm.low = feedForm.turnover = '';
+        await load();
+      } catch (e) {
+        toast('登记失败: ' + e.message, 'error');
+      }
+      saving.value = false;
+    }
+
+    return {
+      m, loading, error, load, storesByLayer, nameOf, metaRows, countChips, liveCount, LAYER_ICON,
+      feedForm, saving, marketFeed, submitFeed,
+    };
   },
   template: `
   <div class="panel active">
     <div class="panel-header">
       <h2>数据层 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>哪个库归谁管 · 每个操作落进哪几个库 · 各库当下状态与一致性体检（纯只读，不触发重建）</p>
+      <p>哪个库归谁管 · 每个操作落进哪几个库 · 各库当下状态与一致性体检（巡检只读，不触发重建）· 行情每日登记</p>
     </div>
     <loading-box :show="loading" text="正在巡检数据层..."></loading-box>
+
+    <div class="section-divider"><span class="sd-icon">📝</span><span class="sd-title">行情每日登记</span><span class="sd-desc">指数收盘 + 两市成交额 · 按日期 upsert 写进同一个 feed</span></div>
+    <div class="dl-feed">
+      <div class="dl-feed-form">
+        <label class="dl-feed-field"><span>日期</span><input class="input" type="date" v-model="feedForm.date" /></label>
+        <label class="dl-feed-field"><span>科创50收盘 *</span><input class="input" type="number" step="0.01" v-model="feedForm.close" placeholder="如 1381.00" /></label>
+        <label class="dl-feed-field"><span>开盘</span><input class="input" type="number" step="0.01" v-model="feedForm.open" placeholder="缺省用收盘" /></label>
+        <label class="dl-feed-field"><span>最高</span><input class="input" type="number" step="0.01" v-model="feedForm.high" placeholder="缺省用收盘" /></label>
+        <label class="dl-feed-field"><span>最低</span><input class="input" type="number" step="0.01" v-model="feedForm.low" placeholder="缺省用收盘" /></label>
+        <label class="dl-feed-field"><span>两市成交额（亿）</span><input class="input" type="number" step="1" v-model="feedForm.turnover" placeholder="如 14200" /></label>
+        <button class="btn btn-primary btn-xs" :disabled="saving" @click="submitFeed">{{ saving ? '⏳ 写入中...' : '登记这一天' }}</button>
+      </div>
+      <div class="dl-feed-note">
+        收盘必填；开/高/低留空则用收盘补齐，不伪造。同一天重复登记是更新而非新增。成交额只有登记了真实值才注入研判的流动性背景，否则回落模拟数据且不注入数字。
+        <template v-if="marketFeed"> 当前 feed：<strong>{{ liveCount(marketFeed.live) }}</strong> 行 · {{ marketFeed.live.mtime || '' }} · <code>{{ marketFeed.path }}</code></template>
+      </div>
+    </div>
 
     <div class="section-divider"><span class="sd-icon">🩺</span><span class="sd-title">一致性体检</span><span class="sd-desc">真相源 vs 派生索引四方计数</span></div>
     <div v-if="error" class="dl-health dl-health-bad">🚨 数据层加载失败: {{ error }} — 请确认服务已启动后点「刷新」</div>

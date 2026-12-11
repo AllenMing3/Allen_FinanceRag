@@ -24,9 +24,9 @@ from financial_rag.config import config
 from financial_rag.retrievers.dictionary_registry import _DEFAULT_DICT_DIR as _DICT_DIR
 # 行情 feed 目录单一事实源：取自 services/market.py 的常量（feed 独立于 KB 三层、
 # 不走 config）；测试通过 monkeypatch data_layer._MARKET_DIR 隔离。
-from financial_rag.services.market import MARKET_FEED_PATH as _MARKET_INDEX_FEED
+from financial_rag.services.market import MARKET_FEED_PATH as _MARKET_FEED
 
-_MARKET_DIR = os.path.dirname(_MARKET_INDEX_FEED)
+_MARKET_DIR = os.path.dirname(_MARKET_FEED)
 
 logger = logging.getLogger(__name__)
 
@@ -78,16 +78,13 @@ STORE_REGISTRY = [
      "writers": ["save_external", "add_words"], "regenerable": False, "rebuild_source": None,
      "desc": "jieba 外部词典 JSON（内置词表在 dictionaries.py 代码里）；运行时 add_word 注入，"
              "无独立 jieba 词典文件；写 API 无生产调用方，目前手工维护；改词典须重建 BM25"},
-    {"id": "index_feed", "name": "指数日线 feed", "layer": "source", "base": "market_dir",
-     "rel": "index_daily.json", "kind": "json_feed_rows", "owner": "services/market.py",
-     "writers": ["append_index_rows"], "regenerable": False, "rebuild_source": None,
-     "desc": "用户每日提供的指数 OHLCV（默认科创50），按日期 upsert；指数 K 线 / 交易日历 / "
-             "复盘指数验证的真实源，缺则回落 mock 并显式标 data_source=mock"},
-    {"id": "turnover_feed", "name": "两市成交额 feed", "layer": "source", "base": "market_dir",
-     "rel": "turnover_daily.json", "kind": "json_feed_rows", "owner": "services/market.py",
-     "writers": ["append_turnover_rows"], "regenerable": False, "rebuild_source": None,
-     "desc": "用户每日提供的沪深两市成交额（亿元）；只有此源的真实数据才注入研判 prompt 的"
-             "流动性背景，缺则回落 mock 且不注入数字"},
+    {"id": "market_feed", "name": "行情每日 feed", "layer": "source", "base": "market_dir",
+     "rel": "market_daily.json", "kind": "json_feed_rows", "owner": "services/market.py",
+     "writers": ["append_index_rows", "append_turnover_rows"], "regenerable": False,
+     "rebuild_source": None,
+     "desc": "用户每日登记的指数 OHLCV（默认科创50，键为指数代码）与沪深两市成交额（亿元，键 turnover）"
+             "合存一个文件，按日期 upsert；指数 K 线 / 交易日历 / 复盘指数验证的真实源，"
+             "成交额只有此源才注入研判 prompt 的流动性背景；缺则回落 mock 并显式标 data_source=mock"},
     # —— index 派生索引（可删重建）——
     {"id": "kb_index", "name": "索引快照", "layer": "index", "rel": "kb_index.json",
      "kind": "kb_index", "owner": "retrievers/persistence.py",
@@ -165,6 +162,10 @@ FLOW_MAP = [
     {"id": "review_verdict", "name": "复盘裁决", "trigger": "研判复盘 → 拉行情 / 裁决 / 改窗口",
      "writes_to": ["verdict_ledger"],
      "note": "verdict_router：行情快照留证 + 人工裁决落盘 + 改窗口重算到期日（已裁决拒改）"},
+    {"id": "register_market_feed", "name": "行情每日登记", "trigger": "数据层 → 行情每日登记",
+     "writes_to": ["market_feed"],
+     "note": "data_router：append_index_rows / append_turnover_rows 按日期 upsert 原子写同一文件；"
+             "date 与 close/amount 必填，非法行跳过不伪造；登记后指数与成交额转 user_feed"},
 ]
 
 # ---------------------------------------------------------------------------

@@ -51,3 +51,14 @@
 .dl-meta-warn { background: var(--warn); }
 .dl-meta-bad { background: var(--danger); }
 .dl-meta-num { flex: none; width: 110px; text-align: right; font-size: 11px; color: var(--text3); }
+
+/* 行情每日登记（本页唯一写入口，其余仍只读巡检） */
+.dl-feed { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 14px; }
+.dl-feed-form { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.dl-feed-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text2); }
+.dl-feed-field .input { flex: none; min-width: 0; width: 138px; }
+/* 暗色主题下让原生日期控件的图标/弹层跟随深色，否则图标黑底黑看不见 */
+.dl-feed-field .input[type="date"] { color-scheme: dark; width: 152px; }
+.dl-feed-note { font-size: 11px; color: var(--text3); line-height: 1.7; margin-top: 8px; }
+.dl-feed-note strong { color: var(--accent2); }
+.dl-feed-note code { color: var(--text2); font-size: 10px; }

@@ -26,7 +26,7 @@ EXPECTED_STORE_IDS = {
     "kb_index", "bm25", "chroma", "embedding_cache",
     "stats", "kb_version", "conversations", "learning",
     "dictionaries", "financial_input",
-    "index_feed", "turnover_feed",
+    "market_feed",
 }
 
 REQUIRED_KEYS = {"id", "name", "layer", "owner", "writers", "regenerable", "desc"}
