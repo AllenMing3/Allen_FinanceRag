@@ -122,12 +122,14 @@ class TestAssessmentPlaceholderContract:
                       event_framework="事件框架注入", historical_cases="历史佐证注入",
                       active_events="在途前情注入样例",
                       next_node_playbook="节点清单注入样例",
+                      terminal_playbook="终局清单注入样例",
                       market_context="市场环境注入样例")
         for instruction in ("请输出 JSON 分析结果。", "请给出你的分析。"):
             out = prompts.NEWS_ASSESSMENT_USER.format(instruction=instruction, **kwargs)
             assert "新闻注入样例" in out
             assert "事件框架注入" in out
             assert "节点清单注入样例" in out
+            assert "终局清单注入样例" in out
             assert "历史佐证注入" in out
             assert "在途前情注入样例" in out
             assert "市场环境注入样例" in out
@@ -159,6 +161,20 @@ class TestAssessmentSchemaLock:
                       "sentiment_trend", "contrarian_signals",
                       "investment_implication", "risks"):
             assert field in tpl, f"TOPIC_ASSESSMENT 缺字段 {field}"
+
+    def test_terminal_caliber_contract(self):
+        """终局口径契约：fermentation 30-180 自然日、幅度是终局累计、p_big_move 阈值 3%"""
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "30到180" in tpl, "fermentation 终局窗契约应为 30-180 自然日"
+        assert "终局累计" in tpl, "幅度口径应明示为终局累计"
+        assert "≥3%" in tpl, "p_big_move 阈值应为终局 3%"
+        assert "过程观察" in tpl, "verification 应降级为过程观察窗"
+
+    def test_terminal_playbook_render(self):
+        """终局清单按事件类型给常识区间；未知类型回落 other（注入 USER 的 {terminal_playbook}）"""
+        assert hasattr(prompts, "render_terminal_playbook")
+        assert "90-180" in prompts.render_terminal_playbook("policy_regulation")
+        assert prompts.render_terminal_playbook("不存在的类型") == prompts.render_terminal_playbook("other")
 
 
 @pytest.mark.critical

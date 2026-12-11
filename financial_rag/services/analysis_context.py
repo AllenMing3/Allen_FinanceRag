@@ -42,25 +42,36 @@ def _build_star50_context(materiality: dict) -> str:
 
 
 def _render_base_rate(br: dict) -> str:
-    """同类基率统计块（台账实证）：样本不足时诚实标“暂无可靠基率”，不编造命中率。
+    """同类基率统计块（台账实证，按口径分列）：样本不足时诚实标“暂无可靠基率”。
 
+    幅度中位跨口径不可比 → 优先渲染终局口径（terminal）；终局无样本时回落旧短期口径并显式标注。
     基率是起点不是结论：本次事件与同类有差异时由 LLM 按框架维度调整并说明理由。
     """
     if not br or not br.get("n_total"):
         return "同类基率：台账暂无该类事件样本（不编造命中率与幅度中位数）。"
-    if not br.get("reliable"):
-        return (f"同类基率：台账同类建档 {br['n_total']} 条，但已裁决仅 {br.get('n_resolved', 0)} 条"
-                f"（需 ≥{br.get('min_resolved', 3)} 条才算基率）→ 暂无可靠命中率；"
+    by_cal = br.get("by_caliber") or {}
+    term = by_cal.get("terminal")
+    legacy = by_cal.get("reaction_v1")
+    if term and term.get("n_total"):
+        stat, caliber_note = term, "终局累计口径"
+    elif legacy and legacy.get("n_total"):
+        stat, caliber_note = legacy, "旧短期窗口径（幅度是短期量级，勿与终局累计直接对比）"
+    else:
+        stat, caliber_note = br, "跨口径合计"
+    if not stat.get("reliable"):
+        return (f"同类基率（{caliber_note}）：台账同类建档 {stat['n_total']} 条，"
+                f"但已裁决仅 {stat.get('n_resolved', 0)} 条"
+                f"（需 ≥{stat.get('min_resolved', 3)} 条才算基率）→ 暂无可靠命中率；"
                 "请按事件框架给的经验基线判断，禁止编造命中率或历史幅度。")
-    lines = [f"同类基率（台账实证：{br['n_total']} 条建档 / {br['n_resolved']} 条已裁决）：",
-             f"- 方向命中率 {br['hit_rate']:.0%}（correct/(correct+wrong)）"]
-    if br.get("median_pred_abs_pct") is not None:
-        lines.append(f"- 当时预测幅度中位 |{br['median_pred_abs_pct']}%|")
-    if br.get("median_actual_abs_pct") is not None:
-        mock_note = (f"（其中 {br['n_actual_mock']} 条为模拟数据，勿当真实校准）"
-                     if br.get("n_actual_mock") else "")
-        lines.append(f"- 窗口走完样本 {br['n_actual']} 条，实际涨跌中位 "
-                     f"|{br['median_actual_abs_pct']}%|{mock_note}")
+    lines = [f"同类基率（台账实证·{caliber_note}：{stat['n_total']} 条建档 / {stat['n_resolved']} 条已裁决）：",
+             f"- 方向命中率 {stat['hit_rate']:.0%}（correct/(correct+wrong)）"]
+    if stat.get("median_pred_abs_pct") is not None:
+        lines.append(f"- 当时预测幅度中位 |{stat['median_pred_abs_pct']}%|")
+    if stat.get("median_actual_abs_pct") is not None:
+        mock_note = (f"（其中 {stat['n_actual_mock']} 条为模拟数据，勿当真实校准）"
+                     if stat.get("n_actual_mock") else "")
+        lines.append(f"- 裁决窗走完样本 {stat['n_actual']} 条，实际涨跌中位 "
+                     f"|{stat['median_actual_abs_pct']}%|{mock_note}")
     lines.append("用法：基率是起点不是结论——本次事件与同类有差异时按框架维度调整，并在 basis 说明调整理由。")
     return "\n".join(lines)
 
@@ -93,8 +104,10 @@ def _build_historical_cases(cases: list, base_rate: dict = None) -> str:
             act_s = f"实际 {actual:+.2f}%{src}，{wc}"
         hv_s = hv_map.get(c.get("human_verdict"), "未裁决")
         tgt = c.get("target_name") or "无明确标的"
+        cal_s = ("（旧短期窗口径，幅度勿与终局累计直接对比）"
+                 if c.get("caliber") == "reaction_v1" else "")
         lines.append(f"- {c.get('created_at', '')} {tgt} {verdict_cn.get(c.get('verdict'), c.get('verdict', ''))}："
-                     f"当时预测 {pred_s}；{act_s}；{hv_s}")
+                     f"当时预测 {pred_s}；{act_s}；{hv_s}{cal_s}")
     blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -117,10 +130,17 @@ def _build_active_events(cases: list) -> str:
         grade = grade_cn.get(c.get("verdict_grade"), "")
         grade_s = f"×{grade}" if grade else ""
         left = c.get("days_left")
-        win_s = (f"短期窗 {c.get('due_at', '')} 到期（剩 {left} 天）"
+        is_terminal = c.get("caliber") == "terminal"
+        due = (c.get("terminal_due_at") or c.get("due_at", "")) if is_terminal \
+            else c.get("due_at", "")
+        win_label = "终局窗" if is_terminal else "短期窗"
+        win_s = (f"{win_label} {due} 到期（剩 {left} 天）"
                  if isinstance(left, int) and left >= 0
-                 else f"短期窗 {c.get('due_at', '')} 已到期待裁决")
-        if c.get("ferment_due_at"):
+                 else f"{win_label} {due} 已到期待裁决")
+        if is_terminal:
+            if c.get("due_at"):
+                win_s += f"；过程观察窗 {c['due_at']}"
+        elif c.get("ferment_due_at"):
             win_s += f"，发酵窗 {c['ferment_due_at']} 到期"
         node = c.get("next_node") or {}
         node_s = f"；下一节点：{node.get('event', '')}" if isinstance(node, dict) and node.get("event") else ""

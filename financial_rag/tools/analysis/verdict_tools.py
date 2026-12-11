@@ -2,8 +2,8 @@
 研判闭环工具 — 新闻解读结论建档 / 行情参考 / 人工裁决
 
 提供:
-- record_news_verdict: 研判结论建档（短期反应窗 + 发酵窗 + 口径 + 标的 + 到期日），非重大新闻不建档
-- fetch_verdict_price_ref: 指数级验证（主口径，双阶段 phase）+ 个股辅助参考 + 预期幅度偏差对照
+- record_news_verdict: 研判结论建档（终局结算窗 + 过程观察窗 + 口径 + 标的 + 到期日），非重大新闻不建档
+- fetch_verdict_price_ref: 指数级验证（主口径，双窗 phase）+ 个股辅助参考 + 预期幅度偏差对照
 - review_news_verdict: 人工裁决落盘（判对/判错/无法判定/未发酵/被覆盖）
 - link_verdict_chain / unlink_verdict_chain: 人工关联/解除事件链（机器漏连时人补上）
 
@@ -12,6 +12,7 @@
 - 拿不到行情就说拿不到（空数据/未覆盖研判日），不填 0、不猜代码
 - 预测目标是科创50指数，验证主口径就用指数；个股涨跌降为辅助参考
 - mock 数据显式标 data_source="mock"，不假装是真实行情
+- 幅度对照只在「预测所锚定的那个窗」做：终局口径 → fermentation，旧短期口径 → reaction
 """
 import logging
 from typing import Dict, Any
@@ -73,11 +74,13 @@ def record_news_verdict(
 
     return {
         "verdict_id": entry["id"],
+        "caliber": entry.get("caliber", ""),
         "verification": entry["verification"],
         "due_at": entry["due_at"],
         "due_is_estimate": entry["due_is_estimate"],
         "fermentation": entry.get("fermentation"),
         "ferment_due_at": entry.get("ferment_due_at", ""),
+        "terminal_due_at": entry.get("terminal_due_at", ""),
         "target_name": entry["target_name"],
         "market": entry["market"],
         "deduplicated": entry.get("deduplicated", False),
@@ -103,9 +106,10 @@ def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH",
 
     主口径 = 科创50指数（预测目标就是指数，验证必须同口径）：
     任何标的（含港股/未上市/未识别）都能做指数级验证。
-    phase=reaction 短期反应窗（默认）；phase=fermentation 发酵窗（中期兑现，自然日截止）。
-    个股涨跌降为辅助参考（stock_ref，仅短期反应窗且 A 股有代码时拉取）。
-    另给 magnitude_check：预期幅度区间 vs 指数实际涨跌的偏差对照（仅短期窗，幅度预期针对该窗）。
+    phase=reaction 过程观察窗（默认，看市场是否即时定价，不计对错）；
+    phase=fermentation 终局结算窗（预测与裁决主口径，自然日截止）。
+    个股涨跌降为辅助参考（stock_ref，仅过程观察窗且 A 股有代码时拉取）。
+    magnitude_check 只在预测所锚定的窗做：终局口径 → fermentation，旧短期口径 → reaction。
     """
     if phase not in ("reaction", "fermentation"):
         return {"error": f"非法验证阶段: {phase!r}（须为 reaction/fermentation）"}
@@ -113,7 +117,7 @@ def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH",
     if not entry:
         return {"error": f"研判记录不存在: {verdict_id}"}
     if phase == "fermentation" and not entry.get("fermentation"):
-        return {"error": "该研判无发酵窗（早期建档），仅支持短期反应窗验证"}
+        return {"error": "该研判无终局结算窗（早期建档），仅支持过程观察窗验证"}
 
     ref = _fetch_index_ref(entry, index_code, phase=phase)
 
@@ -148,9 +152,9 @@ def _magnitude_check(entry: dict, actual_pct: float) -> dict:
 def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "reaction") -> dict:
     """指数级验证（主口径）：研判日 → 窗口末（未走完则最新）的指数涨跌。
 
-    基准价 = 研判日当天或之前最近交易日收盘。短期反应窗（reaction）用第 horizon 个
-    交易日收盘（预期幅度就是针对该窗的）；发酵窗（fermentation）用自然日截止，
-    取截止日前最后交易日收盘，行情数据越过截止日才算窗口走完。
+    基准价 = 研判日当天或之前最近交易日收盘。过程观察窗（reaction）用第 horizon 个
+    交易日收盘；终局结算窗（fermentation）用自然日截止，取截止日前最后交易日收盘，
+    行情数据越过截止日才算窗口走完。
     K 线行即交易日，trading_days_covered 是真实覆盖数。
     """
     from financial_rag.services import market
@@ -214,10 +218,16 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
     else:
         direction_match = None
 
+    is_terminal = entry.get("caliber") == "terminal"
+    # 幅度预期只锚定一个窗：终局口径 → fermentation，旧短期口径 → reaction（避免口径错位）
+    do_mag_check = (phase == "fermentation") if is_terminal else (phase == "reaction")
+
     note = "指数涨跌只作证据，不等于判断对错——利好出尽也会跌，最终裁决权在人"
     if phase == "fermentation":
-        note = ("发酵期看中期兑现：短期没反应不代表判错，影响可能滞后发酵或被人为降温；"
-                "未发酵/被降温与判错分开裁决，最终裁决权在人")
+        note = ("终局结算窗：预测与裁决的主口径——看研判日到终局日的累计结果；"
+                "短期没反应不代表判错，最终裁决权在人")
+    elif is_terminal:
+        note = "过程观察窗：只看市场是否即时定价，不作为对错裁决口径，也不做幅度对照"
     if source == "mock":
         note += "；当前指数为模拟数据（source=mock），仅演示验证能力，接入每日数据后转真实口径"
 
@@ -236,8 +246,7 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         "horizon_days": horizon,
         "window_complete": window_complete,
         "direction_match": direction_match,
-        # 幅度预期针对短期反应窗，发酵窗不做偏差对照（避免口径错位）
-        "magnitude_check": _magnitude_check(entry, change_pct) if phase == "reaction" else None,
+        "magnitude_check": _magnitude_check(entry, change_pct) if do_mag_check else None,
         "fetched_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
         "note": note,
     }
@@ -385,15 +394,15 @@ VERDICT_TOOLS = [
         name="fetch_verdict_price_ref",
         description="拉取研判日至今的科创50指数涨跌作为主口径验证（预测目标是指数）: "
                     "锚定研判日收盘、算窗口内涨跌与真实覆盖交易日数，并对照预期幅度区间；"
-                    "phase=reaction 短期反应窗（默认），phase=fermentation 发酵窗（中期兑现）；"
-                    "个股涨跌作辅助参考。行情只作证据，对错由人裁决。",
+                    "phase=reaction 过程观察窗（默认，不计对错），phase=fermentation 终局结算窗"
+                    "（预测与裁决主口径，做幅度对照）；个股涨跌作辅助参考。行情只作证据，对错由人裁决。",
         parameters={
             "type": "object",
             "properties": {
                 "verdict_id": {"type": "string", "description": "台账记录 ID"},
                 "index_code": {"type": "string", "description": "验证指数代码，默认 000688.SH 科创50"},
                 "phase": {"type": "string", "enum": ["reaction", "fermentation"],
-                          "description": "验证阶段：reaction 短期反应窗 / fermentation 发酵窗"},
+                          "description": "验证窗：reaction 过程观察窗 / fermentation 终局结算窗"},
             },
             "required": ["verdict_id"],
         },

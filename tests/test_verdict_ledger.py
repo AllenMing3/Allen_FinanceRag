@@ -118,16 +118,22 @@ class TestStatusAndHitRate:
 
     @pytest.mark.critical
     def test_hit_rate_excludes_inconclusive(self):
-        """命中率 = correct/(correct+wrong)；无法判定单列，不美化数字。"""
+        """命中率 = correct/(correct+wrong)；无法判定单列，不美化数字。
+
+        口径改造后命中率按 caliber 分列（顶层不给跨口径命中率）；
+        无 caliber 字段的存量条目读取时推导为 reaction_v1。
+        """
         entries = [{"review": {"human_verdict": v}} for v in
                    ("correct", "correct", "wrong", "inconclusive", "inconclusive")]
         s = ledger.summarize(entries)
-        assert s["hit_rate"] == round(2 / 3, 4)
+        assert s["hit_rate"] is None                      # 跨口径不给，统计一律读 by_caliber
+        assert s["by_caliber"]["reaction_v1"]["hit_rate"] == round(2 / 3, 4)
         assert s["inconclusive"] == 2 and s["reviewed"] == 5
 
     def test_hit_rate_none_without_decisive_review(self):
-        assert ledger.summarize([])["hit_rate"] is None
-        assert ledger.summarize([{"review": {"human_verdict": "inconclusive"}}])["hit_rate"] is None
+        assert ledger.summarize([])["by_caliber"]["terminal"]["hit_rate"] is None
+        s = ledger.summarize([{"review": {"human_verdict": "inconclusive"}}])
+        assert s["by_caliber"]["reaction_v1"]["hit_rate"] is None
 
 
 # ===================== 台账落盘（tmp_path 隔离） =====================
@@ -148,19 +154,22 @@ class TestLedgerRoundTrip:
         reviewed = ledger.save_review(e["id"], "wrong", "利好出尽反而跌", path=p)
         assert reviewed["status"] == "reviewed"
         assert ledger.get_entry(e["id"], path=p)["review"]["human_verdict"] == "wrong"
-        assert ledger.summarize(ledger.list_entries(path=p))["hit_rate"] == 0.0
+        s = ledger.summarize(ledger.list_entries(path=p))
+        assert s["by_caliber"]["terminal"]["hit_rate"] == 0.0   # 新条目一律终局口径
 
     def test_window_edit_keeps_original_and_recomputes_due(self, tmp_path):
+        """改过程观察窗（target=observation）：旧行为不变；终局条目默认改的是终局窗。"""
         p = str(tmp_path / "led.json")
         e = _record(p)
         old_due = e["due_at"]
         edited = ledger.update_window(e["id"], horizon_days=10, horizon_type="calendar",
-                                      criteria="看订单是否确认收入", path=p)
+                                      criteria="看订单是否确认收入",
+                                      target="observation", path=p)
         assert edited["due_at"] != old_due and edited["due_is_estimate"] is False
         assert edited["window_edited"] is True and edited["verification"]["source"] == "user"
         assert edited["original_verification"]["horizon_days"] == 5
 
-        again = ledger.update_window(e["id"], horizon_days=20, path=p)
+        again = ledger.update_window(e["id"], horizon_days=20, target="observation", path=p)
         assert again["original_verification"]["horizon_days"] == 5   # 原窗口只留第一次的证
 
     def test_reviewed_entry_rejects_window_edit(self, tmp_path):
@@ -341,7 +350,7 @@ class TestContracts:
         assert store["owner"] == "services/verdict.py"
 
 
-# ===================== 双阶段观察（短期反应窗 + 发酵窗） =====================
+# ===================== 终局结算窗 + 过程观察窗（新旧口径分列） =====================
 
 @pytest.mark.unit
 class TestDualPhaseObservation:
@@ -362,40 +371,94 @@ class TestDualPhaseObservation:
         ledger.save_review(b["id"], "unfermented", path=p)
         ledger.save_review(c["id"], "superseded", path=p)
         s = ledger.summarize(ledger.list_entries(path=p))
-        assert s["hit_rate"] == 1.0
+        assert s["by_caliber"]["terminal"]["hit_rate"] == 1.0
         assert s["unfermented"] == 1 and s["superseded"] == 1
 
-    def test_ferment_due_default_calendar_30(self, tmp_path):
-        """发酵窗缺失补诚实默认 30 自然日，到期精确（calendar 不需交易日历）。"""
+    def test_ferment_due_default_calendar_90(self, tmp_path):
+        """终局窗缺失补诚实默认 90 自然日（不编造兑现判据），到期精确（calendar 不需交易日历）。"""
         from datetime import datetime, timedelta
         p = str(tmp_path / "led.json")
         e = _record(p)
+        assert e["caliber"] == "terminal"
         assert e["fermentation"]["source"] == "default"
-        assert e["fermentation"]["horizon_days"] == 30
+        assert e["fermentation"]["horizon_days"] == 90
         assert e["fermentation"]["horizon_type"] == "calendar"
+        assert e["fermentation"]["criteria"] == "" and e["fermentation"]["basis"] == ""
         base = datetime.strptime(e["created_at"], "%Y-%m-%d %H:%M:%S")
-        assert e["ferment_due_at"] == (base + timedelta(days=30)).strftime("%Y-%m-%d")
+        assert e["ferment_due_at"] == (base + timedelta(days=90)).strftime("%Y-%m-%d")
         assert e["ferment_due_is_estimate"] is False
         assert e["ferment_price_ref"] is None
         assert isinstance(e["ferment_days_left"], int)
+        # 裁决窗 = 终局窗（不是过程观察窗）
+        assert e["terminal_due_at"] == e["ferment_due_at"]
+        assert e["terminal_days_left"] == e["ferment_days_left"]
+
+    def test_terminal_window_edit_clamps_and_keeps_original(self, tmp_path):
+        """终局口径默认改终局窗：固定自然日、clamp 30-180、只留第一次的原窗作证。"""
+        from datetime import datetime, timedelta
+        p = str(tmp_path / "led.json")
+        e = _record(p)
+        edited = ledger.update_window(e["id"], horizon_days=999, horizon_type="trading",
+                                      criteria="看到终局日订单是否转化为收入", path=p)
+        base = datetime.strptime(edited["created_at"], "%Y-%m-%d %H:%M:%S")
+        assert edited["fermentation"]["horizon_days"] == 180
+        assert edited["fermentation"]["horizon_type"] == "calendar"   # 传入 trading 被忽略
+        assert edited["fermentation"]["source"] == "user"
+        assert edited["original_fermentation"]["horizon_days"] == 90
+        assert edited["ferment_due_at"] == (base + timedelta(days=180)).strftime("%Y-%m-%d")
+
+        again = ledger.update_window(e["id"], horizon_days=5, path=p)
+        assert again["fermentation"]["horizon_days"] == 30               # 下限 clamp
+        assert again["original_fermentation"]["horizon_days"] == 90     # 原窗只留第一次的证
 
     def test_normalize_fermentation_clamps_and_forces_calendar(self):
         from financial_rag.services.analysis_contract import _normalize_fermentation
-        data = {"fermentation": {"horizon_days": 90, "criteria": ""}}
+        data = {"fermentation": {"horizon_days": 15, "criteria": "", "horizon_type": "trading"}}
         warns = []
         _normalize_fermentation(data, warns)
         f = data["fermentation"]
-        assert f["horizon_days"] == 60 and f["horizon_type"] == "calendar" and f["source"] == "llm"
-        assert len(warns) >= 2
+        assert f["horizon_days"] == 30 and f["horizon_type"] == "calendar" and f["source"] == "llm"
+        assert f["basis"] == "" and len(warns) >= 2      # 越界 clamp + criteria 为空
+        data_hi = {"fermentation": {"horizon_days": 999, "criteria": "看到终局日累计兑现"}}
+        _normalize_fermentation(data_hi, [])
+        assert data_hi["fermentation"]["horizon_days"] == 180
         data2 = {"fermentation": "非法结构"}
         _normalize_fermentation(data2, [])
         assert data2["fermentation"] is None
+
+    def test_caliber_split_and_terminal_due_derivation(self, tmp_path):
+        """新旧口径分列统计 + 终局裁决窗派生；旧条目零迁移（caliber 读取时推导，不回写）。"""
+        p = str(tmp_path / "led.json")
+        new = _record(p, news_text="新口径资料：寒武纪获大额订单")
+        data = ledger.load_ledger(p)
+        legacy = dict(data["entries"][new["id"]])
+        legacy.pop("caliber", None)              # 存量条目没有 caliber 字段
+        legacy["id"] = "vd_legacy"
+        legacy["news_fingerprint"] = "legacy_fp"
+        legacy["news_shingles"] = ["legacy_shingle"]
+        data["entries"]["vd_legacy"] = legacy
+        ledger._save_ledger(data, p)
+
+        got_new = ledger.get_entry(new["id"], path=p)
+        got_old = ledger.get_entry("vd_legacy", path=p)
+        assert got_new["caliber"] == "terminal"
+        assert got_old["caliber"] == "reaction_v1"
+        assert got_new["terminal_due_at"] == got_new["ferment_due_at"] != ""
+        assert got_old["terminal_due_at"] == "" and got_old["terminal_days_left"] is None
+
+        ledger.save_review(new["id"], "correct", path=p)
+        ledger.save_review("vd_legacy", "wrong", path=p)
+        s = ledger.summarize(ledger.list_entries(path=p))
+        assert s["hit_rate"] is None and s["calibration"] is None and s["magnitude"] is None
+        assert s["by_caliber"]["terminal"]["hit_rate"] == 1.0
+        assert s["by_caliber"]["reaction_v1"]["hit_rate"] == 0.0
+        assert "by_caliber" in s["note"]
 
 
 @pytest.mark.integration
 class TestFermentPriceRef:
     def test_ferment_phase_calendar_deadline(self, monkeypatch):
-        """发酵窗按自然日截止：数据未越过截止日→窗口未走完；幅度预期针对短期窗不做对照。"""
+        """终局窗按自然日截止：数据未越过截止日→窗口未走完；旧口径条目幅度锚在 reaction 窗，此处不对照。"""
         df = pd.DataFrame({
             "date": pd.to_datetime(["2026-11-20", "2026-11-23", "2026-11-24"]),
             "close": [100.0, 105.0, 110.0],
@@ -409,7 +472,28 @@ class TestFermentPriceRef:
         assert ref["available"] is True and ref["phase"] == "fermentation"
         assert ref["window_complete"] is False      # 数据只到 11-24，未到 15 自然日截止
         assert ref["change_pct"] == 10.0            # (110-100)/100*100
-        assert ref["magnitude_check"] is None       # 发酵窗不做短期幅度偏差对照
+        assert ref["magnitude_check"] is None       # 旧口径（无 caliber）不在此窗做幅度对照
+
+    def test_terminal_phase_does_magnitude_check(self, monkeypatch):
+        """终局口径：幅度预期锚定终局窗，fermentation 出 magnitude_check；过程观察窗降级不对照。"""
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2026-11-20", "2026-11-23", "2026-11-24"]),
+            "close": [100.0, 105.0, 110.0],
+        })
+        monkeypatch.setattr("financial_rag.services.market.get_index_kline",
+                            lambda index_code="000688.SH", days=120, path=None: (df, "mock"))
+        entry = {"created_at": "2026-11-20", "verdict": "bullish", "caliber": "terminal",
+                 "verification": {"horizon_days": 5, "horizon_type": "trading"},
+                 "fermentation": {"horizon_days": 15, "horizon_type": "calendar"},
+                 "star50_impact": {"magnitude_pct": [2.0, 8.0]}}
+        ref = verdict_tools._fetch_index_ref(entry, phase="fermentation")
+        mc = ref["magnitude_check"]
+        assert mc["expected"] == [2.0, 8.0] and mc["actual"] == 10.0
+        assert mc["in_range"] is False and mc["deviation_pp"] == 2.0
+        assert "终局结算窗" in ref["note"]
+        # 过程观察窗降级：只看是否即时定价，不做幅度对照
+        obs = verdict_tools._fetch_index_ref(entry, phase="reaction")
+        assert obs["magnitude_check"] is None and "过程观察窗" in obs["note"]
 
 
 # ===================== 事件链（在途前情注入 + 台账关联） =====================
@@ -519,4 +603,4 @@ class TestManualChainLink:
         ledger.link_chain(b["id"], a["id"], "override", path=p)
         assert ledger.get_entry(a["id"], path=p)["chain_links"][0]["id"] == b["id"]
         s = ledger.summarize(ledger.list_entries(path=p))
-        assert s["hit_rate"] == 1.0 and s["correct"] == 1
+        assert s["by_caliber"]["terminal"]["hit_rate"] == 1.0 and s["correct"] == 1

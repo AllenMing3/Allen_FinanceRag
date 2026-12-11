@@ -804,6 +804,78 @@ def render_next_node_playbook(event_type: str) -> str:
     return NEXT_NODE_PLAYBOOK.get(event_type) or NEXT_NODE_PLAYBOOK["other"]
 
 
+# 终局结算窗候选清单（自研评判资产）：按事件类型给「影响要多久才见分晓 / 什么算兑现节点 / 何时该给 null」，
+# 注入 USER 的 {terminal_playbook}。作用是给 LLM 定 fermentation.horizon_days 的量级，避免随手拍一个天数；
+# 清单是常识候选而非事实，禁止照抄或据此编造具体日期。
+TERMINAL_PLAYBOOK = {
+    "policy_regulation": (
+        "终局窗口常识区间：90-180 自然日（配套细则与执行口径落地通常要一个季度到半年）。\n"
+        "什么算兑现节点：细则出台、补贴或准入实际执行、首批试点名单落地、执行数据披露。\n"
+        "该给 null：只有原则性表述或长期规划，新闻里没有任何可期的落地路径。"
+    ),
+    "sanction_restrict": (
+        "终局窗口常识区间：60-180 自然日（管制生效、缓冲期结束与对方反制都要时间）。\n"
+        "什么算兑现节点：管制正式生效、豁免或修订清单公布、国产替代方订单或验证进展、对方反制措施。\n"
+        "该给 null：仅传闻或拟议阶段，没有生效或落地时点。"
+    ),
+    "earnings": (
+        "终局窗口常识区间：60-120 自然日（到下期财报或业绩预告披露）。\n"
+        "什么算兑现节点：下期财报或业绩预告、正式年报与审计意见、公司指引调整、同行可比公司业绩。\n"
+        "该给 null：一次性事件，新闻里没有后续披露节点。"
+    ),
+    "order_contract": (
+        "终局窗口常识区间：90-180 自然日（交付验收到确认收入通常跨一到两个季度）。\n"
+        "什么算兑现节点：交付与验收、收入确认时点、框架协议转正式合同、追加或后续订单。\n"
+        "该给 null：只是意向或框架，新闻里没有交付或确认时点。"
+    ),
+    "capacity_production": (
+        "终局窗口常识区间：120-180 自然日（投产、良率爬坡到满产要数月）。\n"
+        "什么算兑现节点：投产或量产时点、良率爬坡与满产、首批出货、下游客户导入验证。\n"
+        "该给 null：只提规划产能，没有投产或出货时点。"
+    ),
+    "tech_breakthrough": (
+        "终局窗口常识区间：120-180 自然日（客户验证、流片到量产商用周期长）。\n"
+        "什么算兑现节点：客户验证或流片结果、量产与商用时点、竞品追平、专利或标准落地。\n"
+        "该给 null：实验室阶段成果，新闻里没有兑现路径。"
+    ),
+    "product_launch": (
+        "终局窗口常识区间：60-120 自然日（上市开售到销量与订单数据出来）。\n"
+        "什么算兑现节点：上市开售或首批交付、销量与订单数据、生态或客户接入、竞品发布。\n"
+        "该给 null：只有发布会，没有上市或交付时点。"
+    ),
+    "ma_restructure": (
+        "终局窗口常识区间：90-180 自然日（监管审批到交割并表周期长）。\n"
+        "什么算兑现节点：监管审批或问询回复、交割与并表、业绩承诺兑现、整合进展。\n"
+        "该给 null：只是意向或停牌，没有审批或交割时点。"
+    ),
+    "accident_litigation": (
+        "终局窗口常识区间：60-180 自然日（处罚决定、复产到整改验收）。\n"
+        "什么算兑现节点：处罚决定或判决、复产或召回完成、整改验收、监管后续检查。\n"
+        "该给 null：仅立案或调查，没有处理时点。"
+    ),
+    "shareholding": (
+        "终局窗口常识区间：60-120 自然日（减持计划实施到届满、解禁日）。\n"
+        "什么算兑现节点：减持计划实施或届满、解禁日、回购进展与注销、质押到期。\n"
+        "该给 null：只是计划公告，没有实施或到期时点。"
+    ),
+    "price_change": (
+        "终局窗口常识区间：30-90 自然日（同行跟进与成本传导较快见分晓）。\n"
+        "什么算兑现节点：同行跟涨跟跌、成本端变化、份额或毛利率数据、后续调价。\n"
+        "该给 null：单家促销或一次性调价，没有行业后续。"
+    ),
+    "other": (
+        "终局窗口常识区间：60-120 自然日（先看新闻原文有没有提到后续时点，再按事件惯例推演）。\n"
+        "什么算兑现节点：披露、交付、审批、生效这类可核对的落地动作。\n"
+        "该给 null：新闻里没有任何可观测的兑现路径——宁可不给，也不要凑一个窗口。"
+    ),
+}
+
+
+def render_terminal_playbook(event_type: str) -> str:
+    """按事件类型取终局结算窗候选清单；未知类型回落 other。注入 USER 的 {terminal_playbook}。"""
+    return TERMINAL_PLAYBOOK.get(event_type) or TERMINAL_PLAYBOOK["other"]
+
+
 NEWS_ASSESSMENT_SYSTEM = """你是专业的 AI/科技行业分析师。请对以下新闻进行深度结构化分析。
 
 <analysis_framework>
@@ -871,7 +943,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 4. 幅度合理：区间与 verdict 同号、与 grade 拉开差距，并结合「市场环境」成交额放量/缩量说明流动性放大或抑制
 5. 传导具体：事件→板块/产业链→科创50 链条具体可懂，basis 不写“影响较大”空话
 6. 节点有据：next_node 的 dimension 与 basis 已填；news_stated 的 evidence 是原文逐字摘录，type_norm 已标明是惯例推演而非事实
-7. 双窗不重复：fermentation 判据看中期兑现，与 verification 的短期价格反应判据不写同一句话；chain_relation 的 id 来自在途注入列表
+7. 两窗不重复：fermentation 判据看终局兑现（累计结果），与 verification 的过程观察判据不写同一句话；chain_relation 的 id 来自在途注入列表
 8. 概率诚实：p_hit/p_big_move 与证据强度、幅度区间自洽，没有为了好看写高，也没有用 0.5 敷衍
 </self_check>
 
@@ -899,12 +971,13 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   "verification": {
     "horizon_days": 1到60的整数,
     "horizon_type": "trading 或 calendar",
-    "criteria": "1-2句：短期反应窗内看什么才算市场已定价（具体价格反应/情绪指标）",
+    "criteria": "1-2句：过程观察窗内看什么能说明市场已即时定价（具体价格反应/情绪指标）；只作过程观察，不作为对错裁决口径",
     "target": "主要验证标的公司名；无明确标的填空字符串"
   },
   "fermentation": {
-    "horizon_days": 15到60的整数,
-    "criteria": "1-2句：发酵期看什么才算影响真正兑现（政策细则落地/业绩兑现/持续性价格反应，区别于短期情绪）"
+    "horizon_days": 30到180的整数,
+    "criteria": "1-2句：到终局日看什么才算影响真正兑现（累计结果：政策细则落地/业绩兑现/持续性价格反应，区别于短期情绪）",
+    "basis": "1句：为什么这类事件的影响要这么久才见分晓（传导链条/落地节奏）"
   } 或 null（未达重大门槛时）,
   "chain_relation": {
     "related_verdict_id": "在途列表中最相关一条的 id（必须来自注入列表，禁止编造）",
@@ -935,16 +1008,17 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
 - verdict_grade 按 <verdict_grading> 四维判强度（影响面×数据硬度×预期差×确认状态），必须与 key_signals 的 severity 分布一致
 - risks 和 watch_next 各 1-2 条
-- verification 是本次研判的短期反应窗（市场即时定价）：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)
-- 窗口选择：verification 一律给短期反应窗 trading 3-10；长期发酵交给 fermentation（15-60 自然日，看影响是否真正兑现而非短期情绪）
-- 两窗 criteria 必须区分：verification 写短期价格反应判据，fermentation 写中期兑现判据（政策细则/业绩/持续性反应），禁止两窗写同一句话
-- fermentation 只在达到重大门槛时给；未达门槛输出 null。重大事件的影响可能滞后发酵或被人为降温，发酵窗就是用来区分"没发酵"与"判错"的
+- verification 是过程观察窗（看市场是否即时定价）：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)；它只作过程观察，不作为对错裁决口径
+- 窗口选择：verification 一律给 trading 3-10；终局结算交给 fermentation（30-180 自然日，看影响到截止日的累计兑现而非短期情绪）
+- 两窗 criteria 必须区分：verification 写即时价格反应判据，fermentation 写终局兑现判据（政策细则/业绩/持续性反应/累计价格结果），禁止两窗写同一句话
+- fermentation 是本次研判的终局结算窗：方向与幅度预测、对错裁决都锚在它上面；只在达到重大门槛时给，未达门槛输出 null
 - chain_relation 回答本事件与在途重大事件的关系：reinforce(增强前事件影响)/weaken(削弱)/override(覆盖，前事件影响被本事件取代)/independent(虽相关但影响独立)；
   注入列表是观察期内全部在途事件（未经规则预筛，可能与本事件无关）：只在确有增强/削弱/覆盖关系时关联，无关的判 independent 或不输出；
   在途列表为空时输出 null；combined_view 给串联后的合成看法，不要求精确数字，禁止编造前事件不存在的信息
 - criteria 必须具体可核对（如"看Q3财报营收是否兑现30%增长""看5个交易日内股价是否上行"），禁止写"观察市场反应""持续关注"这类空话
 - target 必须是新闻原文中出现的公司名；行业/政策类无明确标的时填空字符串
 - next_node 是本次判断完成后「下一个重要节点」，只给一个：选最近且最能改变本次判断的那个
+- next_node 是通往终局结算窗的中间里程碑：节点落地时可据此更新判断，但不替代终局裁决
 - next_node 只给相对窗口（in_days + horizon_type），禁止输出任何绝对日期（年月日/具体日历日）；
   系统不查交易日历与公告日历，编造日期视为幻觉
 - next_node.event 必须是具体事件，禁止写"持续关注""观察后续进展"；criteria 必须可核对
@@ -963,19 +1037,20 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - event_type 选最贴切的一类，无法归类填 other
 - reasoning_plan 严格控制在 50-100 字，写思考步骤与维度（不是结论复述）；这是用户理解与优化你判断的抓手，必须真实反映你的分析路径
 - star50_impact 是本条新闻对科创50指数（000688.SH）的预期影响幅度，单位 %，区间形式 [下限, 上限]
+- 幅度口径是终局累计：从研判日到 fermentation 截止日（终局结算窗）的累计涨跌，不是事件后几天的即时反馈
 - 只有当下方「科创50 重大性判定」告知本条已达重大门槛时才给幅度；未达门槛时 star50_impact 输出 null，禁止硬凑数字
 - magnitude_pct 两端必须与 verdict 同号（bullish 全正、bearish 全负），禁止 [-x, +x] 跨零区间，绝对值不超过 20
 - 区间语义：方向确定、幅度不确定——下限给方向兑现的保守估计（不要贴 0），上限按把握程度放宽，不要编造精确值
-- 幅度必须与 verdict_grade 强度拉开差距（参考锚点非硬约束，按事件量级调整）：major 区间中心约为 moderate 的 1.5-2 倍、minor 约为 moderate 的一半；板块级 major 利好参考 +2%~+5%，公司级 minor 利好参考 +0.2%~+0.8%
+- 幅度必须与 verdict_grade 强度拉开差距（参考锚点非硬约束，按事件量级调整）：major 区间中心约为 moderate 的 1.5-2 倍、minor 约为 moderate 的一半；板块级 major 终局累计参考 +6%~+15%，公司级 minor 终局累计参考 +0.8%~+3%
 - 不做个股映射：只看科创50 指数这一个指标，禁止输出成分股名单、个股权重或个股幅度
 - basis 必须说明幅度依据（事件量级/影响面/传导链条/市场环境流动性），禁止写“影响较大”“值得关注”这类空话
 - probabilities 是校准用概率，不是给用户的准确率承诺，两个字段都必须给：
-  p_hit = 本次方向判断在 verification 窗内被判定为正确的概率（verdict=neutral 时指"确实无显著方向"的概率）
-  p_big_move = verification 窗内科创50 绝对涨跌 ≥1% 的概率
+  p_hit = 本次方向判断在终局窗（fermentation）内被判定为正确的概率（verdict=neutral 时指"确实无显著方向"的概率）
+  p_big_move = 终局窗内科创50 绝对涨跌 ≥3% 的概率
 - 概率必须与证据强度自洽：confidence=high 通常 0.65-0.85、medium 0.5-0.65、low 0.3-0.5；
   证据弱却写 0.8 属虚高，真正五五开才写 0.5（不要用 0.5 敷衍）——概率会入库做 Brier 校准，写虚高会直接损害系统可信度
-- p_big_move 与 star50_impact 幅度自洽：区间绝对值上限 ≥1% 时 p_big_move 不应低于 0.3；区间整体窄于 1% 时不应高于 0.5；
-  未达重大门槛（star50_impact 为 null）时 p_big_move 按"无重大事件、指数大概率无 ≥1% 波动"给低值
+- p_big_move 与 star50_impact 幅度自洽：区间绝对值上限 ≥3% 时 p_big_move 不应低于 0.3；区间整体窄于 3% 时不应高于 0.5；
+  未达重大门槛（star50_impact 为 null）时 p_big_move 按"无重大事件、指数大概率无 ≥3% 波动"给低值
 - 如果知识库背景与新闻无关（相关度低于0.5），请忽略它
 </output_schema>"""
 
@@ -994,6 +1069,9 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 
 本类事件的后续节点候选清单（找 next_node 的方向；清单是常识候选而非事实，禁止照抄或据此编造具体日期）：
 {next_node_playbook}
+
+本类事件的终局结算窗候选清单（定 fermentation.horizon_days 的量级；清单是常识候选而非事实，禁止照抄或据此编造具体日期）：
+{terminal_playbook}
 
 历史同类研判佐证（台账实证，仅供参考校准幅度；样本可能为空，禁止编造历史事件或照搬数字）：
 {historical_cases}

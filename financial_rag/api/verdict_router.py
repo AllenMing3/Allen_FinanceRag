@@ -2,11 +2,11 @@
 研判复盘端点 — 新闻解读闭环的回看与裁决
 
 Endpoints:
-- GET  /api/verdicts                      台账列表 + 命中率汇总
+- GET  /api/verdicts                      台账列表 + 命中率汇总（按口径分列）
 - GET  /api/verdicts/{id}                 单条详情
-- POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池；phase 双阶段）
+- POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池；phase 双窗）
 - POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定/未发酵/被覆盖）
-- POST /api/verdicts/{id}/window          改验证窗口/口径，重算到期日
+- POST /api/verdicts/{id}/window          改窗口/口径，重算到期日（target 指定改哪个窗）
 - POST /api/verdicts/{id}/chain           人工关联事件链（机器漏连时人补上）
 - DELETE /api/verdicts/{id}/chain         人工解除事件链
 
@@ -75,7 +75,8 @@ async def api_get_verdict(verdict_id: str):
 def api_verdict_price_ref(verdict_id: str, phase: str = "reaction"):
     """拉取研判日至今的涨跌幅作客观参考。
 
-    phase=reaction 短期反应窗（默认）；phase=fermentation 发酵窗（中期兑现）。
+    phase=reaction 过程观察窗（看市场是否即时定价，不计对错）；
+    phase=fermentation 终局结算窗（预测与裁决主口径，做幅度对照）。
     行情只作证据，不等于判断对错——利好出尽也会跌，最终裁决权在人。
     """
     _ensure_init()
@@ -102,17 +103,20 @@ async def api_review_verdict(verdict_id: str, req: VerdictReviewRequest):
 
 @router.post("/api/verdicts/{verdict_id}/window")
 async def api_update_verdict_window(verdict_id: str, req: VerdictWindowRequest):
-    """改验证窗口/口径并重算到期日。已裁决条目拒绝（保住原判与窗口一致）。"""
+    """改窗口/口径并重算到期日。已裁决条目拒绝（保住原判与窗口一致）。
+
+    target：observation 改过程观察窗，terminal 改终局结算窗；缺省按条目口径自动判定。
+    """
     try:
         entry = await asyncio.to_thread(
             ledger.update_window, verdict_id,
-            req.horizon_days, req.horizon_type, req.criteria,
+            req.horizon_days, req.horizon_type, req.criteria, req.target,
         )
     except ValueError as e:
         raise HTTPException(400, str(e))
     if not entry:
         raise HTTPException(404, f"研判记录不存在: {verdict_id}")
-    logger.info(f"[API] /verdicts/{verdict_id}/window → 到期 {entry['due_at']}")
+    logger.info(f"[API] /verdicts/{verdict_id}/window → 裁决窗 {entry.get('terminal_due_at') or entry['due_at']}")
     return {"verdict_id": verdict_id, "entry": entry}
 
 

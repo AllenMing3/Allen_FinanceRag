@@ -326,6 +326,9 @@ def api_analyze_news(req: AnalyzeNewsRequest):
                 result["verdict_due_at"] = rec["due_at"]
                 result["fermentation"] = rec.get("fermentation")
                 result["ferment_due_at"] = rec.get("ferment_due_at", "")
+                # 口径标记 + 终局裁决窗（前端建档卡主口径；旧条目复用时按 reaction_v1 降级展示）
+                result["caliber"] = rec.get("caliber", "")
+                result["terminal_due_at"] = rec.get("terminal_due_at", "")
                 if rec.get("deduplicated"):
                     result["verdict_reused"] = True   # 同一份资料复用既有建档，前端提示不新增
             elif rec:

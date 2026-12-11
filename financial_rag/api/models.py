@@ -103,7 +103,11 @@ class VerdictChainLinkRequest(BaseModel):
 
 
 class VerdictWindowRequest(BaseModel):
-    """改验证窗口：None 表示该项不改（部分更新）。"""
+    """改窗口/口径：None 表示该项不改（部分更新）。
+
+    target：observation 改过程观察窗，terminal 改终局结算窗；None 按条目口径自动判定。
+    """
     horizon_days: Optional[int] = None
-    horizon_type: Optional[str] = None   # trading | calendar
+    horizon_type: Optional[str] = None   # trading | calendar（终局窗固定 calendar，传入忽略）
     criteria: Optional[str] = None
+    target: Optional[str] = None         # observation | terminal

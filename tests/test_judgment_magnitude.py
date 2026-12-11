@@ -13,6 +13,8 @@
   - grade 乘数 major 2.0 / moderate 1.0 / minor 0.55；缺失/非法 → 1.0 回落旧行为
   - synthesize 透传 verdict_grade，trace.magnitude 记 grade_factor，
     major/minor 融合区间中心显著分离（≥1.5 倍）
+  - 终局口径：window_factor 缺省 1.0 = 短期基线（旧锁不破）；synthesize 按
+    fermentation 终局天数算 sqrt(d/7)、封顶 3.0，star50_impact 锚定终局窗
   - NEWS prompt 幅度指引：两端同号禁跨零 / 下限不贴 0 / grade 幅度锚点
 
 纯单元，零 LLM、零网络。
@@ -92,6 +94,67 @@ class TestSynthesizeGradeSeparation:
         assert maj["judgment_trace"]["magnitude"]["grade_factor"] == 2.0
         assert mnr["judgment_trace"]["magnitude"]["grade_factor"] == 0.55
         assert "grade乘数" in maj["star50_impact"]["magnitude_basis"]
+
+
+class TestWindowFactor:
+    def test_default_keeps_short_term_baseline(self):
+        """window_factor 缺省 1.0 → 短期规则基线不变（旧锁不破）。"""
+        base = judgment.rule_magnitude("policy_regulation", "bullish", _MAT)
+        assert judgment.rule_magnitude("policy_regulation", "bullish", _MAT,
+                                       window_factor=1.0) == base
+
+    def test_scales_center_and_keeps_shape(self):
+        """终局累计 = 短期基线 × 窗口系数：中心线性放大，方向与不对称结构不变。"""
+        base = judgment.rule_magnitude("policy_regulation", "bullish", _MAT)
+        scaled = judgment.rule_magnitude("policy_regulation", "bullish", _MAT, window_factor=2.0)
+        assert scaled[0] == pytest.approx(base[0] * 2.0, abs=0.02)
+        assert scaled[1] == pytest.approx(base[1] * 2.0, abs=0.02)
+        assert 0 < scaled[0] < scaled[1]
+        assert judgment.rule_magnitude("policy_regulation", "bearish", _MAT,
+                                       window_factor=2.0) == sorted(
+            [-v for v in scaled])   # 利空镜像放大后仍恒负有序
+
+    def test_illegal_falls_back_to_one(self):
+        """非数值/非正 → 回落 1.0，不放大也不收窄（降级路径诚实）。"""
+        base = judgment.rule_magnitude("policy_regulation", "bullish", _MAT)
+        for bad in ("abc", None, 0, -2):
+            assert judgment.rule_magnitude("policy_regulation", "bullish", _MAT,
+                                           window_factor=bad) == base
+
+
+class TestTerminalWindowAnchoring:
+    def test_synthesize_uses_terminal_window_factor(self):
+        """synthesize 按 fermentation 终局天数算窗口系数（sqrt(d/7)、封顶 3.0）并留痕。"""
+        text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
+
+        def run(days):
+            structured = {"verdict": "bullish", "verdict_grade": "moderate",
+                          "event_type": "policy_regulation",
+                          "fermentation": {"horizon_days": days}}
+            out = judgment.synthesize(text, structured, "bullish", "high")
+            assert out["star50_impact"] is not None
+            return out
+
+        out30, out180 = run(30), run(180)
+        m30 = out30["judgment_trace"]["magnitude"]
+        assert m30["terminal_days"] == 30
+        assert m30["window_factor"] == pytest.approx(2.07, abs=0.001)   # sqrt(30/7)
+        assert out180["judgment_trace"]["magnitude"]["window_factor"] == 3.0   # 封顶
+        assert out30["star50_impact"]["horizon_days"] == 30
+        assert out30["star50_impact"]["horizon_type"] == "calendar"
+        assert "窗口系数" in out30["star50_impact"]["magnitude_basis"]
+        assert _mid(out180["star50_impact"]["magnitude_pct"]) > _mid(
+            out30["star50_impact"]["magnitude_pct"])
+
+    def test_missing_fermentation_falls_back_to_90_days(self):
+        """终局天数缺失 → 回落 90 自然日（经验初值），不静默当短期窗。"""
+        text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
+        out = judgment.synthesize(text, {"verdict": "bullish", "verdict_grade": "moderate",
+                                        "event_type": "policy_regulation"},
+                                  "bullish", "high")
+        m = out["judgment_trace"]["magnitude"]
+        assert m["terminal_days"] == 90 and m["window_factor"] == 3.0
+        assert out["star50_impact"]["horizon_days"] == 90
 
 
 class TestPromptMagnitudeGuidance:

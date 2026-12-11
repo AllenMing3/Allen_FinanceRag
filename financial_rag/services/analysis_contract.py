@@ -7,14 +7,14 @@ Financial RAG — Analysis Output Contract
 Functions:
     _validate_assessment   — 研判输出校验入口（hard_errors, warnings）
     _normalize_verification — 验证窗口规范化
-    _normalize_fermentation — 发酵窗规范化（双阶段观察的中期兑现窗）
+    _normalize_fermentation — 终局结算窗规范化（预测与裁决锚定的终局窗）
     _normalize_chain_relation — 事件链关系规范化（id 真实性由台账建档时校验）
     _normalize_next_node   — 下一个重要节点规范化（含空转节点识别与依据维度校验）
     _check_star50_impact   — 科创50 幅度区间校验
     _check_probabilities   — 概率输出层校验（p_hit / p_big_move，全软错 clamp + 警告）
     _repairable_warnings   — 筛出值得重跑一轮修复的软错（其余软错只警告）
     _default_verification  — 诚实默认验证窗口
-    _default_fermentation  — 诚实默认发酵窗
+    _default_fermentation  — 诚实默认终局结算窗
     _fallback_next_node    — 节点兜底（不编造事件与日期）
 """
 import re
@@ -27,7 +27,12 @@ _GRADE_ENUM = {"major", "moderate", "minor"}
 _CONFIDENCE_ENUM = {"high", "medium", "low"}
 _HORIZON_TYPE_ENUM = {"trading", "calendar"}
 _VERIFICATION_DEFAULT_DAYS = 5
-_FERMENT_DEFAULT_DAYS = 30
+# 终局结算窗（fermentation）：30-180 自然日，缺失时回落 90（经验初值，非实测）
+_FERMENT_DEFAULT_DAYS = 90
+_FERMENT_MIN_DAYS = 30
+_FERMENT_MAX_DAYS = 180
+# p_big_move 的终局阈值：终局窗 |指数涨跌| ≥3% 才算大波动（原短期窗口径为 1%）
+_BIG_MOVE_PCT = 3.0
 _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
 
 # 绝对日期（年月日 / ISO）：next_node 契约只允许相对窗口，系统不查日历
@@ -128,20 +133,21 @@ def _normalize_verification(data: dict, source_text: str, warns: list) -> None:
 
 
 def _default_fermentation() -> dict:
-    """重大新闻未给发酵窗时的诚实默认：只给窗口长度，不编造兑现判据。
+    """重大新闻未给终局结算窗时的诚实默认：只给窗口长度，不编造兑现判据。
 
-    发酵窗固定自然日（看中期兑现不受交易日历约束）；source=default 供前端提示。
+    终局窗固定自然日（看累计兑现不受交易日历约束）；source=default 供前端提示。
     """
     return {
         "horizon_days": _FERMENT_DEFAULT_DAYS,
         "horizon_type": "calendar",
         "criteria": "",
+        "basis": "",
         "source": "default",
     }
 
 
 def _normalize_fermentation(data: dict, warns: list) -> None:
-    """校验并规范化 fermentation（全软错：clamp/回落 + 警告，不触发重试）。
+    """校验并规范化 fermentation（终局结算窗，全软错：clamp/回落 + 警告，不触发重试）。
 
     缺失/None 保持 None（是否补默认由建档层按重大性决定）；非法结构置 None。
     """
@@ -160,16 +166,18 @@ def _normalize_fermentation(data: dict, warns: list) -> None:
         except (TypeError, ValueError):
             days = _FERMENT_DEFAULT_DAYS
         warns.append(f"fermentation.horizon_days 非整数: {f.get('horizon_days')!r}，已回落默认值")
-    if not 15 <= days <= 60:
-        warns.append(f"fermentation.horizon_days 越界: {days}（契约 15-60），已 clamp")
-        days = max(15, min(60, days))
+    if not _FERMENT_MIN_DAYS <= days <= _FERMENT_MAX_DAYS:
+        warns.append(f"fermentation.horizon_days 越界: {days}"
+                     f"（契约 {_FERMENT_MIN_DAYS}-{_FERMENT_MAX_DAYS}），已 clamp")
+        days = max(_FERMENT_MIN_DAYS, min(_FERMENT_MAX_DAYS, days))
     f["horizon_days"] = days
-    f["horizon_type"] = "calendar"   # 发酵窗固定自然日，不设可选型
+    f["horizon_type"] = "calendar"   # 终局窗固定自然日，不设可选型
 
     criteria = (f.get("criteria") or "").strip()
     if not criteria:
-        warns.append("fermentation.criteria 为空，发酵期兑现判据待人工补充")
+        warns.append("fermentation.criteria 为空，终局兑现判据待人工补充")
     f["criteria"] = criteria[:200]
+    f["basis"] = (f.get("basis") or "").strip()[:200]
     f["source"] = "llm"
 
 
@@ -401,11 +409,12 @@ def _check_probabilities(data: dict, warns: list) -> None:
         except (TypeError, ValueError):
             top = None
         if top is not None:
-            if top >= 1.0 and p_big < 0.3:
+            if top >= _BIG_MOVE_PCT and p_big < 0.3:
                 warns.append(f"probabilities.p_big_move={p_big} 与幅度区间上限 {top}% 矛盾"
-                             "（预期有 ≥1% 波动却给低概率）")
-            elif top < 1.0 and p_big > 0.5:
-                warns.append(f"probabilities.p_big_move={p_big} 与幅度区间（整体窄于 1%）矛盾")
+                             f"（预期有 ≥{_BIG_MOVE_PCT}% 波动却给低概率）")
+            elif top < _BIG_MOVE_PCT and p_big > 0.5:
+                warns.append(f"probabilities.p_big_move={p_big} 与幅度区间"
+                             f"（整体窄于 {_BIG_MOVE_PCT}%）矛盾")
 
 
 def _repairable_warnings(warns: list) -> list:

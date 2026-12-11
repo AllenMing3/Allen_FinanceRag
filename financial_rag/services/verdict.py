@@ -36,6 +36,17 @@ _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
 
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
 
+# 预测口径：terminal=终局结算窗口径（2026-12 起，预测与裁决锚定终局日）；
+# reaction_v1=旧短期反应窗口径（存量条目，零迁移、零改写）
+CALIBER_TERMINAL = "terminal"
+CALIBER_REACTION_V1 = "reaction_v1"
+_CALIBERS = (CALIBER_TERMINAL, CALIBER_REACTION_V1)
+# p_big_move 的大波动阈值：终局窗累计 ≥3%，旧短期窗 ≥1%
+_BIG_MOVE_PCT_TERMINAL = 3.0
+# 终局结算窗契约范围（与 analysis_contract._FERMENT_MIN/MAX_DAYS 一致）
+_TERMINAL_MIN_DAYS = 30
+_TERMINAL_MAX_DAYS = 180
+
 
 # ---------------------------------------------------------------------------
 # 标的解析：公司名 → ts_code（词典唯一裁决，不猜代码）
@@ -121,7 +132,8 @@ def _parse_dt(value: str) -> datetime:
     return datetime.now()
 
 
-def compute_due(created_at: str, verification: dict, calendar: dict = None) -> tuple:
+def compute_due(created_at: str, verification: dict, calendar: dict = None,
+                max_days: int = 60) -> tuple:
     """算到期日 → (due_at 'YYYY-MM-DD', is_estimate)。
 
     calendar 类型精确加天数；trading 类型：
@@ -129,6 +141,9 @@ def compute_due(created_at: str, verification: dict, calendar: dict = None) -> t
       日历来自 user_feed 且到期日在 feed 覆盖内 → 精确（is_estimate=False），
       mock 日历（工作日近似、无节假日）或超出 feed 覆盖 → 仍标近似。
     - 无日历时回落 5 交易日≈7 自然日近似 +1 天缓冲，显式标 is_estimate=True。
+
+    max_days：窗口上限。过程观察窗沿用 60（旧行为不变）；终局结算窗传
+    _TERMINAL_MAX_DAYS（180），否则 90/180 天的终局窗会被截成 60 天。
     """
     verification = verification or {}
     raw = verification.get("horizon_days")
@@ -137,7 +152,7 @@ def compute_due(created_at: str, verification: dict, calendar: dict = None) -> t
         days = int(raw) if raw is not None else 5
     except (TypeError, ValueError):
         days = 5
-    days = max(1, min(60, days))
+    days = max(1, min(max_days, days))
     base = _parse_dt(created_at)
 
     if verification.get("horizon_type") == "calendar":
@@ -166,18 +181,38 @@ def _trading_calendar_safe() -> dict:
         return None
 
 
+def _caliber(entry: dict) -> str:
+    """口径推导：显式 caliber 优先；缺失一律按旧条目处理（不回写历史文件）。"""
+    c = (entry.get("caliber") or "").strip()
+    return c if c in _CALIBERS else CALIBER_REACTION_V1
+
+
+def _adjudicate_due(entry: dict) -> str:
+    """裁决窗到期日：终局口径看 ferment_due_at，旧口径看 due_at。"""
+    if _caliber(entry) == CALIBER_TERMINAL:
+        return entry.get("ferment_due_at") or entry.get("due_at") or ""
+    return entry.get("due_at") or ""
+
+
+def _price_ref(entry: dict) -> dict:
+    """对账用行情快照：终局口径用 ferment_price_ref，旧口径用 price_ref。"""
+    if _caliber(entry) == CALIBER_TERMINAL:
+        return entry.get("ferment_price_ref") or {}
+    return entry.get("price_ref") or {}
+
+
 def derive_status(entry: dict, today: str = None) -> str:
-    """reviewed（已裁决）> due（已到期）> pending（未到期）。today == due_at 算到期。"""
+    """reviewed（已裁决）> due（裁决窗到期）> pending（未到期）。today == 裁决窗算到期。"""
     if entry.get("review"):
         return "reviewed"
-    due = entry.get("due_at") or ""
+    due = _adjudicate_due(entry)
     today = today or date.today().strftime("%Y-%m-%d")
     return "due" if due and today >= due else "pending"
 
 
 def days_left(entry: dict, today: str = None) -> int:
-    """距到期天数：正数=还剩，负数=已逾期。"""
-    due = entry.get("due_at") or ""
+    """距裁决窗到期天数：正数=还剩，负数=已逾期。"""
+    due = _adjudicate_due(entry)
     if not due:
         return 0
     today = today or date.today().strftime("%Y-%m-%d")
@@ -187,6 +222,7 @@ def days_left(entry: dict, today: str = None) -> int:
 def _decorate(entry: dict, today: str = None) -> dict:
     """给条目附派生字段（不落盘）。"""
     out = dict(entry)
+    out["caliber"] = _caliber(entry)
     out["status"] = derive_status(entry, today)
     out["days_left"] = days_left(entry, today)
     ferment_due = entry.get("ferment_due_at") or ""
@@ -195,6 +231,10 @@ def _decorate(entry: dict, today: str = None) -> dict:
         out["ferment_days_left"] = (_parse_dt(ferment_due).date() - _parse_dt(t).date()).days
     else:
         out["ferment_days_left"] = None
+    # 终局口径的裁决窗（前端主展示口径）；旧条目无终局窗 → 空
+    is_terminal = out["caliber"] == CALIBER_TERMINAL
+    out["terminal_due_at"] = ferment_due if is_terminal else ""
+    out["terminal_days_left"] = out["ferment_days_left"] if is_terminal else None
     return out
 
 
@@ -239,20 +279,15 @@ def list_entries(status: str = "all", limit: int = 50,
     return decorated[:limit] if limit else decorated
 
 
-def summarize(entries: list) -> dict:
-    """汇总 + 命中率。命中率 = correct/(correct+wrong)，inconclusive 不进分母。
-
-    unfermented（未发酵/被降温）与 superseded（被覆盖）同样不进分母，单列计数。
-    无明确裁决时 hit_rate=None（前端显示"—"，不显示 0%）。
-    """
+def _summarize_group(entries: list) -> dict:
+    """单一口径的汇总（命中率/校准/幅度对账都在同口径内算）。"""
     counts = {"pending": 0, "due": 0, "reviewed": 0}
     reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
     for e in entries:
         st = e.get("status") or derive_status(e)
         if st in counts:
             counts[st] += 1
-        review = e.get("review") or {}
-        hv = review.get("human_verdict")
+        hv = (e.get("review") or {}).get("human_verdict")
         if hv in reviews:
             reviews[hv] += 1
     denom = reviews["correct"] + reviews["wrong"]
@@ -268,10 +303,42 @@ def summarize(entries: list) -> dict:
     }
 
 
+def summarize(entries: list) -> dict:
+    """汇总 + 命中率，**按口径分列**（by_caliber），不跨口径混算。
+
+    命中率 = correct/(correct+wrong)，inconclusive/unfermented/superseded 不进分母。
+    终局口径（terminal）与旧短期口径（reaction_v1）窗口长度与幅度量级都不同，
+    混算命中率、Brier 与幅度中位会失真 → 顶层只给计数，统计一律读 by_caliber。
+    """
+    by_caliber = {cal: _summarize_group([e for e in entries if _caliber(e) == cal])
+                  for cal in _CALIBERS}
+    counts = {"pending": 0, "due": 0, "reviewed": 0}
+    reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
+    for e in entries:
+        st = e.get("status") or derive_status(e)
+        if st in counts:
+            counts[st] += 1
+        hv = (e.get("review") or {}).get("human_verdict")
+        if hv in reviews:
+            reviews[hv] += 1
+    return {
+        "total": len(entries),
+        **counts,
+        **reviews,
+        # 跨口径命中率无意义 → 顶层不给，调用方读 by_caliber
+        "hit_rate": None,
+        "calibration": None,
+        "magnitude": None,
+        "by_caliber": by_caliber,
+        "note": "命中率/Brier/幅度对账按口径分列（by_caliber.terminal / by_caliber.reaction_v1），不跨口径混算",
+    }
+
+
 def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
     """幅度对账（预期区间 vs 指数实际涨跌）：区间命中率 + 偏差方向，零编造。
 
-    只统计窗口走完且有 magnitude_check 的样本——窗口未走完的区间对照是噪声。
+    只统计裁决窗走完且有 magnitude_check 的样本——窗口未走完的区间对照是噪声。
+    行情快照按口径取（终局口径 ferment_price_ref / 旧口径 price_ref）。
     bias_pct = 「实际 - 预期区间中值」按判断方向归一后的中位数（bullish ×1 / bearish ×-1，
     neutral 无方向不计入）：>0 统一表示"实际比我们预期的更偏向判断方向"（低估影响），
     <0 表示高估影响。无样本时全为 None，不给虚假精度。
@@ -283,7 +350,7 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
     devs, biases, widths, actuals = [], [], [], []
     n = n_in = n_mock = n_bias = 0
     for e in entries:
-        ref = e.get("price_ref") or {}
+        ref = _price_ref(e)
         mc = ref.get("magnitude_check")
         if not (ref.get("available") and ref.get("window_complete") and isinstance(mc, dict)):
             continue
@@ -331,7 +398,8 @@ def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
     """概率校准统计：Brier 分数 + 可靠性分箱（只用已兑现样本，零编造）。
 
     p_hit      ↔ 人工裁决 correct=1 / wrong=0（inconclusive/unfermented/superseded 不进分母）
-    p_big_move ↔ |实际涨跌|≥1%（需窗口走完且有行情；mock 数据也计入但由 data_source 标记）
+    p_big_move ↔ |实际涨跌| ≥ 大波动阈值（终局口径 3% / 旧短期口径 1%；需裁决窗走完且有行情；
+                 mock 数据也计入但由 data_source 标记）
     样本为空时 brier=None：1-2 条样本算不出"校准"，不给虚假精度。
     """
     if entries is None:
@@ -348,7 +416,8 @@ def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
                 and hv in ("correct", "wrong"):
             hit_pairs.append((float(p_hit), 1.0 if hv == "correct" else 0.0))
         p_big = probs.get("p_big_move")
-        ref = e.get("price_ref") or {}
+        ref = _price_ref(e)
+        big_move_pct = _BIG_MOVE_PCT_TERMINAL if _caliber(e) == CALIBER_TERMINAL else 1.0
         if (isinstance(p_big, (int, float)) and not isinstance(p_big, bool)
                 and ref.get("available") and ref.get("window_complete")
                 and ref.get("change_pct") is not None):
@@ -356,7 +425,7 @@ def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
                 change = float(ref["change_pct"])
             except (TypeError, ValueError):
                 continue
-            move_pairs.append((float(p_big), 1.0 if abs(change) >= 1.0 else 0.0))
+            move_pairs.append((float(p_big), 1.0 if abs(change) >= big_move_pct else 0.0))
 
     def _brier(pairs):
         if not pairs:
@@ -470,11 +539,13 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
             continue
         if _same_material(e, fingerprint, shingles, excerpt):
             continue
-        ref = e.get("price_ref") or {}
+        ref = _price_ref(e)
         review = e.get("review") or {}
         actual = ref.get("change_pct") if ref.get("available") else None
-        # 排序权重：同标的 + 有实证行情 + 已裁决 + 窗口走完
+        # 排序权重：同口径 + 同标的 + 有实证行情 + 已裁决 + 裁决窗走完
         score = 0
+        if _caliber(e) == CALIBER_TERMINAL:
+            score += 5
         if target and (e.get("target_name") or "") == target:
             score += 4
         if actual is not None:
@@ -488,6 +559,7 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
             "id": e.get("id", ""),
             "created_at": (e.get("created_at", "") or "")[:10],
             "event_type": et,
+            "caliber": _caliber(e),
             "target_name": e.get("target_name", ""),
             "verdict": e.get("verdict", ""),
             "news_excerpt": (e.get("news_excerpt", "") or "")[:60],
@@ -502,26 +574,9 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
     return cases[:limit] if limit else cases
 
 
-def base_rate(event_type: str, news_text: str = "", min_resolved: int = 3,
-              path: str = VERDICT_LEDGER_PATH) -> dict:
-    """同类事件基率（台账实证，零编造）：命中率 / 幅度中位数 / 样本量。
-
-    口径与 find_similar_verdicts 一致（同 event_type、other 跳过、排除同一份资料），
-    但不截断 limit——基率要全量统计，不是取 3 条样本。
-    命中率只用 correct/wrong；幅度只用窗口走完且有实际行情的样本（mock 单列计数）。
-    resolved < min_resolved → reliable=False，调用方须诚实标“暂无可靠基率”。
-    """
-    et = (event_type or "").strip()
-    if not et or et == "other":
-        return {"event_type": et, "n_total": 0, "n_resolved": 0, "reliable": False,
-                "min_resolved": min_resolved}
-    fingerprint = _news_fingerprint(news_text)
-    shingles = _news_shingles(news_text)
-    excerpt = (news_text or "")[:300]
-
-    with _lock:
-        entries = list(load_ledger(path)["entries"].values())
-
+def _base_rate_stats(entries: list, et: str, fingerprint: str, shingles: list,
+                      excerpt: str, min_resolved: int) -> dict:
+    """单一口径的同类基率统计（内部用；行情快照按口径取）。"""
     n_total = n_resolved = n_correct = n_actual = n_actual_mock = 0
     pred_abs, act_abs = [], []
     for e in entries:
@@ -534,7 +589,7 @@ def base_rate(event_type: str, news_text: str = "", min_resolved: int = 3,
         if hv in ("correct", "wrong"):
             n_resolved += 1
             n_correct += 1 if hv == "correct" else 0
-        ref = e.get("price_ref") or {}
+        ref = _price_ref(e)
         if not (ref.get("available") and ref.get("window_complete")
                 and ref.get("change_pct") is not None):
             continue
@@ -553,7 +608,6 @@ def base_rate(event_type: str, news_text: str = "", min_resolved: int = 3,
                 pass
 
     return {
-        "event_type": et,
         "n_total": n_total,
         "n_resolved": n_resolved,
         "hit_rate": round(n_correct / n_resolved, 4) if n_resolved else None,
@@ -566,6 +620,49 @@ def base_rate(event_type: str, news_text: str = "", min_resolved: int = 3,
     }
 
 
+def base_rate(event_type: str, news_text: str = "", min_resolved: int = 3,
+              path: str = VERDICT_LEDGER_PATH) -> dict:
+    """同类事件基率（台账实证，零编造）：命中率 / 幅度中位数 / 样本量，**按口径分列**。
+
+    口径与 find_similar_verdicts 一致（同 event_type、other 跳过、排除同一份资料），
+    但不截断 limit——基率要全量统计，不是取 3 条样本。
+    命中率只用 correct/wrong；幅度只用裁决窗走完且有实际行情的样本（mock 单列计数）。
+    resolved < min_resolved → reliable=False，调用方须诚实标“暂无可靠基率”。
+    顶层只给跨口径可比的计数与方向命中率；幅度中位跨口径不可比 → 只在 by_caliber 里给。
+    """
+    et = (event_type or "").strip()
+    if not et or et == "other":
+        return {"event_type": et, "n_total": 0, "n_resolved": 0, "reliable": False,
+                "min_resolved": min_resolved, "by_caliber": {}}
+    fingerprint = _news_fingerprint(news_text)
+    shingles = _news_shingles(news_text)
+    excerpt = (news_text or "")[:300]
+
+    with _lock:
+        entries = list(load_ledger(path)["entries"].values())
+
+    by_caliber = {cal: _base_rate_stats([e for e in entries if _caliber(e) == cal],
+                                        et, fingerprint, shingles, excerpt, min_resolved)
+                  for cal in _CALIBERS}
+    overall = _base_rate_stats(entries, et, fingerprint, shingles, excerpt, min_resolved)
+
+    return {
+        "event_type": et,
+        "n_total": overall["n_total"],
+        "n_resolved": overall["n_resolved"],
+        "hit_rate": overall["hit_rate"],
+        "n_actual": overall["n_actual"],
+        "n_actual_mock": overall["n_actual_mock"],
+        # 幅度量级跨口径不可比（旧短期窗 vs 终局累计）→ 顶层不给，读 by_caliber
+        "median_pred_abs_pct": None,
+        "median_actual_abs_pct": None,
+        "reliable": overall["reliable"],
+        "min_resolved": min_resolved,
+        "by_caliber": by_caliber,
+        "note": "幅度中位按口径分列（by_caliber.terminal / by_caliber.reaction_v1），不跨口径混算",
+    }
+
+
 def find_active_related(news_text: str = "",
                         limit: int = 5, path: str = VERDICT_LEDGER_PATH) -> list:
     """找观察期内的全部在途研判，供新事件分析时注入前情（事件链）。
@@ -573,12 +670,13 @@ def find_active_related(news_text: str = "",
     不做规则预筛：在途台账本就小（只重大新闻建档+去重），全量注入（上限 limit），
     相关性交给 LLM 判（主题相关但措辞/类型/标的不同的事件也能被看到，
     无关的判 independent 或 null 兜底）。
-    排除：已裁决、创建超 60 天、同一份资料（去重层已处理）。按创建时间倒序。
+    排除：已裁决、创建超 180 天（与终局窗上限对齐，旧 60 天会把仍在终局观察期的事件误剔）、
+    同一份资料（去重层已处理）。按创建时间倒序。
     """
     fingerprint = _news_fingerprint(news_text)
     shingles = _news_shingles(news_text)
     excerpt = (news_text or "")[:300]
-    cutoff = (date.today() - timedelta(days=60)).strftime("%Y-%m-%d")
+    cutoff = (date.today() - timedelta(days=180)).strftime("%Y-%m-%d")
 
     with _lock:
         entries = list(load_ledger(path)["entries"].values())
@@ -594,6 +692,7 @@ def find_active_related(news_text: str = "",
         if _same_material(e, fingerprint, shingles, excerpt):
             continue
         imp = e.get("star50_impact") or {}
+        cal = _caliber(e)
         matched.append({
             "id": e.get("id", ""),
             "created_at": created,
@@ -603,9 +702,11 @@ def find_active_related(news_text: str = "",
             "verdict_grade": e.get("verdict_grade", ""),
             "target_name": e.get("target_name", ""),
             "predicted_pct": imp.get("magnitude_pct"),
+            "caliber": cal,
             "due_at": e.get("due_at", ""),
             "days_left": days_left(e, today),
             "ferment_due_at": e.get("ferment_due_at", ""),
+            "terminal_due_at": e.get("ferment_due_at", "") if cal == CALIBER_TERMINAL else "",
             "next_node": e.get("next_node"),
         })
     matched.sort(key=lambda c: c["created_at"], reverse=True)
@@ -707,7 +808,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
 
     科创50 温度与重大性一并落盘，供复盘时对照「当时预期幅度 vs 实际」。
-    双阶段观察：短期反应窗（verification）+ 发酵窗（fermentation，缺失补默认 30 自然日）。
+    终局口径（2026-12）：新条目一律 caliber=terminal——预测与裁决锚定终局结算窗
+    （fermentation，缺失补默认 90 自然日）；verification 降为过程观察窗。
     事件链：chain_relation 指向在途前情，非法关联丢弃不阻断建档。
     """
     from financial_rag.services.analysis_contract import _default_verification, _default_fermentation
@@ -736,7 +838,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     calendar = _trading_calendar_safe()
     due_at, is_estimate = compute_due(created_at, verification, calendar=calendar)
-    ferment_due_at, ferment_is_estimate = compute_due(created_at, fermentation, calendar=calendar)
+    ferment_due_at, ferment_is_estimate = compute_due(
+        created_at, fermentation, calendar=calendar, max_days=_TERMINAL_MAX_DAYS)
     verdict_id = f"vd_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
     fingerprint = _news_fingerprint(news_text)
     shingles = _news_shingles(news_text)
@@ -744,6 +847,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
 
     entry = {
         "id": verdict_id,
+        "caliber": CALIBER_TERMINAL,
         "session_id": session_id or "",
         "created_at": created_at,
         "topic": (topic or "")[:50],
@@ -785,11 +889,15 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     with _lock:
         data = load_ledger(path)
         # 同一份资料去重：复用未裁决的既有建档，刷新结论不新增条目；
-        # 已裁决的是历史快照不动，重新分析开新周期
+        # 已裁决的是历史快照不动，重新分析开新周期。
+        # 只在同口径内复用：旧口径（reaction_v1）条目的幅度是短期量级，
+        # 拿终局结论去刷新它会造成口径错位 → 旧条目不动，新分析另建终局条目。
         dup = None
         if fingerprint or shingles:
             candidates = [e for e in data["entries"].values()
-                          if not e.get("review") and _same_material(e, fingerprint, shingles, excerpt)]
+                          if not e.get("review")
+                          and _caliber(e) == CALIBER_TERMINAL
+                          and _same_material(e, fingerprint, shingles, excerpt)]
             if candidates:
                 dup = max(candidates, key=lambda e: e.get("created_at", ""))
         if dup is not None:
@@ -855,8 +963,14 @@ def save_review(verdict_id: str, human_verdict: str, note: str = "",
 
 
 def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str = None,
-                  criteria: str = None, path: str = VERDICT_LEDGER_PATH) -> dict:
-    """改验证窗口/口径并重算到期日。已裁决条目拒绝（保住原判与窗口的一致性）。"""
+                  criteria: str = None, target: str = None,
+                  path: str = VERDICT_LEDGER_PATH) -> dict:
+    """改窗口/口径并重算到期日。已裁决条目拒绝（保住原判与窗口的一致性）。
+
+    target：observation 改过程观察窗（verification），terminal 改终局结算窗（fermentation）；
+    缺省按条目口径（旧条目 → observation，终局条目 → terminal）。
+    终局窗固定自然日，horizon_type 传入时被忽略。
+    """
     with _lock:
         data = load_ledger(path)
         entry = data["entries"].get(verdict_id)
@@ -865,27 +979,50 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
         if entry.get("review"):
             raise ValueError("已裁决的研判不可修改验证窗口")
 
-        v = dict(entry.get("verification") or {})
-        if not entry.get("window_edited"):
-            entry["original_verification"] = dict(v)
+        cal = _caliber(entry)
+        tgt = target if target in ("observation", "terminal") else (
+            "terminal" if cal == CALIBER_TERMINAL else "observation")
 
-        if horizon_days is not None:
-            days = max(1, min(60, int(horizon_days)))
-            v["horizon_days"] = days
-        if horizon_type is not None:
-            if horizon_type not in {"trading", "calendar"}:
-                raise ValueError(f"非法窗口类型: {horizon_type!r}")
-            v["horizon_type"] = horizon_type
-        if criteria is not None:
-            v["criteria"] = criteria.strip()[:200]
-        v["source"] = "user"
+        if tgt == "terminal":
+            f = dict(entry.get("fermentation") or {})
+            if not entry.get("window_edited"):
+                entry["original_fermentation"] = dict(f)
+            if horizon_days is not None:
+                f["horizon_days"] = max(_TERMINAL_MIN_DAYS,
+                                        min(_TERMINAL_MAX_DAYS, int(horizon_days)))
+            if criteria is not None:
+                f["criteria"] = criteria.strip()[:200]
+            f["horizon_type"] = "calendar"   # 终局窗固定自然日
+            f["source"] = "user"
+            entry["fermentation"] = f
+            entry["ferment_due_at"], entry["ferment_due_is_estimate"] = compute_due(
+                entry["created_at"], f, calendar=_trading_calendar_safe(),
+                max_days=_TERMINAL_MAX_DAYS)
+            due_log = entry["ferment_due_at"]
+        else:
+            v = dict(entry.get("verification") or {})
+            if not entry.get("window_edited"):
+                entry["original_verification"] = dict(v)
 
-        entry["verification"] = v
+            if horizon_days is not None:
+                days = max(1, min(60, int(horizon_days)))
+                v["horizon_days"] = days
+            if horizon_type is not None:
+                if horizon_type not in {"trading", "calendar"}:
+                    raise ValueError(f"非法窗口类型: {horizon_type!r}")
+                v["horizon_type"] = horizon_type
+            if criteria is not None:
+                v["criteria"] = criteria.strip()[:200]
+            v["source"] = "user"
+
+            entry["verification"] = v
+            entry["due_at"], entry["due_is_estimate"] = compute_due(
+                entry["created_at"], v, calendar=_trading_calendar_safe())
+            due_log = entry["due_at"]
+
         entry["window_edited"] = True
-        entry["due_at"], entry["due_is_estimate"] = compute_due(
-            entry["created_at"], v, calendar=_trading_calendar_safe())
         _save_ledger(data, path)
-    logger.info(f"[Verdict] 改窗口: {verdict_id} → {entry['due_at']}")
+    logger.info(f"[Verdict] 改窗口({tgt}): {verdict_id} → {due_log}")
     return _decorate(entry)
 
 

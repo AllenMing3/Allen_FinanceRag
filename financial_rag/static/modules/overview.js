@@ -66,13 +66,13 @@ export const OverviewPanel = {
         <div class="pv-arrow">→</div>
         <div class="pv-step"><div class="pv-icon">🧭</div><div class="pv-name">判断增强</div><div class="pv-desc">事件金融常识框架（维度/传导/陷阱）<br>+ 台账历史同类佐证（零编造）</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🧠</div><div class="pv-name">LLM 研判</div><div class="pv-desc">方向 / 幅度区间 / 思考计划<br>/ 下一个重要节点</div></div>
+        <div class="pv-step"><div class="pv-icon">🧠</div><div class="pv-name">LLM 研判</div><div class="pv-desc">方向 / 终局累计幅度区间 / 思考计划<br>/ 下一个重要节点</div></div>
         <div class="pv-arrow">→</div>
         <div class="pv-step"><div class="pv-icon">⚖️</div><div class="pv-name">规则融合</div><div class="pv-desc">自研 + LLM 80% · KB 佐证 20%<br>零命中弃权，非法幅度丢弃</div></div>
         <div class="pv-arrow">→</div>
         <div class="pv-step"><div class="pv-icon">🛡️</div><div class="pv-name">护栏校验</div><div class="pv-desc">L1-L4 确定性规则<br>零 LLM · 毫秒级</div></div>
       </div>
-      <div class="pipe-caption">🚦 重大性是硬门槛：达标新闻才给指数幅度区间并建档复盘；小新闻只给方向与简析。每次判断后给<strong>下一个重要节点</strong>（相对窗口 + 事件 + 届时判据，不给绝对日期）。</div>
+      <div class="pipe-caption">🚦 重大性是硬门槛：达标新闻才给指数幅度区间并建档复盘；小新闻只给方向与简析。<strong>幅度区间与裁决锚定终局结算窗</strong>（到终局日的累计方向 + 累计幅度），短期反应窗仅作过程观察、不计对错。每次判断后给<strong>下一个重要节点</strong>（相对窗口 + 事件 + 届时判据，不给绝对日期）。</div>
     </div>
 
     <div class="ov-section">
@@ -114,18 +114,18 @@ export const OverviewPanel = {
     <div class="ov-section">
       <h3 class="ov-title">研判实证闭环 · 台账</h3>
       <div class="pipeline-vis">
-        <div class="pv-step"><div class="pv-icon">📒</div><div class="pv-name">建档</div><div class="pv-desc">重大性达标才建 · 同一份资料去重<br>预测幅度 + 验证窗口留证</div></div>
+        <div class="pv-step"><div class="pv-icon">📒</div><div class="pv-name">建档</div><div class="pv-desc">重大性达标才建 · 同一份资料去重<br>终局累计幅度 + 终局结算窗留证</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">⏳</div><div class="pv-name">到期</div><div class="pv-desc">交易日历由指数 K 线反推<br>相对窗口，到期自动提醒</div></div>
+        <div class="pv-step"><div class="pv-icon">⏳</div><div class="pv-name">到期</div><div class="pv-desc">终局窗按自然日截止<br>到期自动提醒待裁决</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">📈</div><div class="pv-name">行情验证</div><div class="pv-desc">科创50 指数主口径（个股仅辅助）<br>预期幅度 vs 实际涨跌偏差对照</div></div>
+        <div class="pv-step"><div class="pv-icon">📈</div><div class="pv-name">行情验证</div><div class="pv-desc">科创50 指数主口径（个股仅辅助）<br>终局累计预期 vs 实际涨跌对照</div></div>
         <div class="pv-arrow">→</div>
         <div class="pv-step"><div class="pv-icon">👤</div><div class="pv-name">人工裁决</div><div class="pv-desc">判对 / 判错 / 无法判定<br>涨跌 ≠ 判断对错</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🎯</div><div class="pv-name">命中率</div><div class="pv-desc">correct / (correct + wrong)<br>无法判定不进分母</div></div>
+        <div class="pv-step"><div class="pv-icon">🎯</div><div class="pv-name">命中率</div><div class="pv-desc">correct / (correct + wrong)<br>新旧口径分列，不混算</div></div>
       </div>
       <div class="loop-back">↺ 历史同类研判（当时预测 vs 指数实际走势 + 人工裁决）回流进新新闻的「判断增强」环节——样本越积越准，零编造，空样本诚实标「暂无」</div>
-      <div class="pipe-caption">行情口径：用户每日 feed 优先 → mock 兜底，全程显式标注数据来源，不伪装实时行情；拿不到行情只给原因不填 0。</div>
+      <div class="pipe-caption">行情口径：用户每日 feed 优先 → mock 兜底，全程显式标注数据来源，不伪装实时行情；拿不到行情只给原因不填 0。<strong>幅度区间与裁决锚定终局结算窗；短期反应窗仅作过程观察</strong>——旧台账条目保留原短期窗口径，新旧分列统计、不迁移不改写。</div>
     </div>
 
     <details class="ov-support">

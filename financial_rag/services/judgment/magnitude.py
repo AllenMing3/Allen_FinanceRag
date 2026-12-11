@@ -1,6 +1,7 @@
 """幅度计算：规则基线 / KB 校准 / LLM 预期校验 / 区间混合。
 
 硬口径：±MAGNITUDE_CAP 上限、grade 乘数、方向性区间非对称（近端承诺方向、远端随不确定度放宽）。
+终局口径（2026-12）：规则基线是短期量级，终局累计幅度由调用方传 window_factor 放大。
 """
 from financial_rag.services.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
 from financial_rag.services.judgment.rules import transmission_factor
@@ -20,7 +21,8 @@ _GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
 
 
 def rule_magnitude(event_type: str, verdict: str, materiality: dict,
-                   uncertainty: float = 0.0, grade: str = "") -> list:
+                   uncertainty: float = 0.0, grade: str = "",
+                   window_factor: float = 1.0) -> list:
     """自研规则幅度：经验基线 × 强度系数 × 影响面传导系数 × grade 乘数，符号取自 verdict。
 
     方向性区间非对称：方向已由 verdict 判定，不确定的是"动多少"不是"往哪动"——
@@ -28,6 +30,8 @@ def rule_magnitude(event_type: str, verdict: str, materiality: dict,
     下限是方向兑现的保守估计（不贴 0），上限宽度传达"我们有多确定"。
     grade 缺失/非法 → 乘数 1.0，回落纯重大性口径（降级路径诚实）。
     中性保持对称 ±0.3(1+u)：无方向承诺，两侧同等放宽。
+    window_factor：终局窗口系数（短期基线 → 终局累计的量级换算），默认 1.0 = 旧行为不变；
+    非法/非正 → 回落 1.0，不放大也不收窄。
     """
     lo, hi = EVENT_TYPES.get(event_type, EVENT_TYPES["other"])[2]
     mid = (lo + hi) / 2.0
@@ -35,11 +39,17 @@ def rule_magnitude(event_type: str, verdict: str, materiality: dict,
     factor = transmission_factor(event_type, materiality)
     grade_factor = _GRADE_MAG_FACTOR.get(grade, 1.0)
     u = max(0.0, min(1.0, uncertainty))
+    try:
+        wf = float(window_factor)
+    except (TypeError, ValueError):
+        wf = 1.0
+    if wf <= 0:
+        wf = 1.0
     s = _sign(verdict)
     if s == 0:
-        w = 0.3 * (1 + u)
+        w = 0.3 * (1 + u) * wf
         return [round(-w, 2), round(w, 2)]
-    center = mid * intensity * factor * grade_factor * s
+    center = mid * intensity * factor * grade_factor * wf * s
     half_near = abs(center) * 0.35
     half_far = abs(center) * 0.4 * (1 + u)
     # 负方向时近/远端翻转，排序保证 [下限, 上限] 语义

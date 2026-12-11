@@ -282,9 +282,9 @@ export const AnalyzePanel = {
           badge: s.impact ? '4 个维度' : '',
           has: !!(s.impact || d.analysis || (d.star50_impact || {}).transmission) },
         { id: 'action', icon: '⏱', title: '怎么做 · 跟踪节奏', tone: 'warn',
-          summary: [d.verdict_due_at ? '到期 ' + d.verdict_due_at : '',
+          summary: [(d.terminal_due_at || d.ferment_due_at) ? '终局到期 ' + (d.terminal_due_at || d.ferment_due_at) : '',
             (nn && nn.in_days) ? nn.in_days + ' 日后看节点' : '',
-            ap ? (ap.stance === 'bullish' ? '利好节奏' : '利空节奏') : ''].filter(Boolean).join(' · ') || '验证窗与节点',
+            ap ? (ap.stance === 'bullish' ? '利好节奏' : '利空节奏') : ''].filter(Boolean).join(' · ') || '终局窗与节点',
           badge: ap ? '关注 / 兑现 / 离场' : '',
           has: !!(ap || d.verdict_id || d.verdict_skipped || (nn && nn.in_days) || chainRelOf(d) || d.fermentation) },
         { id: 'risk', icon: '⚠️', title: '风险与观察', tone: 'danger',
@@ -371,7 +371,7 @@ export const AnalyzePanel = {
           <input class="input" v-model="newsQuery" placeholder="补充说明（可选）：想重点看什么" />
           <button class="btn btn-primary az-run-btn" :disabled="newsLoading || !newsText.trim()" @click="analyzeNews">🧠 开始分析</button>
         </div>
-        <div class="az-hint">重大新闻给 <strong>科创50 预期幅度</strong>与下一个重要节点，自动建档跟踪；小新闻只给方向与简析。只看科创50 指数，不做个股映射</div>
+        <div class="az-hint">重大新闻给 <strong>科创50 终局累计幅度</strong>（到终局结算日的方向 + 区间）与下一个重要节点，自动建档跟踪；小新闻只给方向与简析。只看科创50 指数，不做个股映射</div>
         <loading-box :show="newsLoading" :text="newsStep"></loading-box>
         <div v-if="newsError" style="margin-top:8px"><span class="tag tag-fail">Error</span> {{ newsError }}</div>
       </div>
@@ -402,7 +402,7 @@ export const AnalyzePanel = {
       
           <template v-if="magOf(newsResult)">
             <div class="az-mag" :style="{ color: magOf(newsResult).color }">{{ magOf(newsResult).text }}</div>
-            <div class="az-mag-sub">{{ newsResult.star50_impact.horizon_days || '?' }} {{ newsResult.star50_impact.horizon_type === 'calendar' ? '自然日' : '交易日' }}内 · {{ newsResult.star50_impact.index_name || '科创50' }} <code>{{ newsResult.star50_impact.index_code || '' }}</code></div>
+            <div class="az-mag-sub">终局结算窗 · {{ newsResult.star50_impact.horizon_days || '?' }} {{ newsResult.star50_impact.horizon_type === 'calendar' ? '自然日' : '交易日' }}累计 · {{ newsResult.star50_impact.index_name || '科创50' }} <code>{{ newsResult.star50_impact.index_code || '' }}</code></div>
           </template>
           <div v-else class="az-minor-note">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不进复盘台账）</div>
       
@@ -418,9 +418,10 @@ export const AnalyzePanel = {
           <div class="az-action">
             <div class="az-action-title">🎯 跟踪与裁决</div>
             <div v-if="newsResult.verdict_id" class="az-action-due">
-              到期 <strong>{{ newsResult.verdict_due_at || '—' }}</strong>
-              <span>{{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}后验证</span>
+              终局到期 <strong>{{ newsResult.terminal_due_at || newsResult.ferment_due_at || '—' }}</strong>
+              <span>{{ (newsResult.fermentation || {}).horizon_days || 90 }} 自然日累计结算</span>
             </div>
+            <div v-if="newsResult.verdict_id && newsResult.verdict_due_at" class="az-side-note" style="margin-top:4px">👁 过程观察窗 {{ newsResult.verdict_due_at }}（只看市场是否即时定价，不计对错）</div>
             <div v-if="nextNodeOf(newsResult) && nextNodeOf(newsResult).in_days" class="az-action-node">⏭ {{ nextNodeOf(newsResult).in_days }} 日后：{{ nextNodeOf(newsResult).event || '待补充' }}</div>
             <div v-if="newsResult.verdict_reused" class="az-side-note" style="margin-top:4px">♻️ 同一份资料已建档：复用并刷新结论</div>
             <div v-if="newsResult.verdict_skipped" class="az-side-note" style="margin-top:4px">{{ newsResult.verdict_skipped }}</div>
@@ -437,7 +438,7 @@ export const AnalyzePanel = {
       <div class="az-navbar">
         <verdict-badge class="az-nav-badge" :value="newsResult.assessment" :grade="sOf(newsResult).verdict_grade || ''"></verdict-badge>
         <span v-if="magOf(newsResult)" class="az-nav-mag" :style="{ color: magOf(newsResult).color }">{{ magOf(newsResult).text }}</span>
-        <span v-if="newsResult.verdict_due_at" class="az-nav-due">到期 {{ newsResult.verdict_due_at }}</span>
+        <span v-if="newsResult.terminal_due_at || newsResult.ferment_due_at" class="az-nav-due">终局到期 {{ newsResult.terminal_due_at || newsResult.ferment_due_at }}</span>
         <span class="az-nav-secs">
           <button v-for="sec in newsSections" :key="sec.id" class="az-nav-sec" :class="{ active: isOpen(sec.id) }"
                   :title="sec.title + '：' + sec.summary" @click="jumpSec(sec.id)">{{ sec.num }}</button>
@@ -535,16 +536,12 @@ export const AnalyzePanel = {
             </div>
       
             <div v-if="newsResult.verdict_id" class="az-side-card" style="border-left:3px solid var(--warn)">
-              <div class="az-side-title">🎯 验证窗 · {{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}</div>
-              <div class="az-side-sub">到期 {{ newsResult.verdict_due_at || '' }}</div>
-              <div v-if="(newsResult.verification || {}).criteria" class="az-side-sub">到期看：{{ newsResult.verification.criteria }}</div>
-              <div v-else class="az-side-note">模型未给验证口径，可在复盘页补一句「到期看什么」</div>
-              <div v-if="(newsResult.verification || {}).source === 'default'" class="az-warn">验证窗口为系统默认，可手动调整</div>
-              <template v-if="newsResult.fermentation">
-                <div class="az-side-sub" style="margin-top:6px">🌱 发酵窗 {{ newsResult.fermentation.horizon_days }} 自然日 · 到期 {{ newsResult.ferment_due_at || '' }}</div>
-                <div v-if="newsResult.fermentation.criteria" class="az-side-sub">发酵看：{{ newsResult.fermentation.criteria }}</div>
-                <div v-else class="az-side-note">发酵窗为系统默认，到期看影响是否真正兑现（未发酵/被降温与判错分开裁决）</div>
-              </template>
+              <div class="az-side-title">🏁 终局结算窗 · {{ (newsResult.fermentation || {}).horizon_days || 90 }} 自然日</div>
+              <div class="az-side-sub">到期 {{ newsResult.terminal_due_at || newsResult.ferment_due_at || '' }} · 累计幅度区间与裁决都锚在这一天</div>
+              <div v-if="(newsResult.fermentation || {}).criteria" class="az-side-sub">到期看：{{ newsResult.fermentation.criteria }}</div>
+              <div v-else class="az-side-note">系统默认终局窗（模型未给判据），到期看累计影响是否真正兑现</div>
+              <div v-if="(newsResult.fermentation || {}).basis" class="az-side-sub">为什么这么久：{{ newsResult.fermentation.basis }}</div>
+              <div class="az-side-note" style="margin-top:6px">👁 过程观察窗 {{ (newsResult.verification || {}).horizon_days || 5 }} {{ (newsResult.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 {{ newsResult.verdict_due_at || '' }}（只看市场是否即时定价，不计对错）</div>
               <div v-if="!chainRelOf(newsResult) && (newsResult.active_events || []).length" class="az-side-note">已对照 {{ newsResult.active_events.length }} 条在途前情，未建立关联（判为独立）；若你看出两条是同一件事的进展，到复盘页点「🔗 关联前情」手动串起来</div>
             </div>
             <div v-else-if="newsResult.verdict_skipped" class="az-side-card">

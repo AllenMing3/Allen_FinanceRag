@@ -1,5 +1,6 @@
-// FinRAG — verdict.js | 研判复盘台账：双阶段观察（短期反应窗+发酵窗）· 行情参考 · 人工裁决 · 事件链 (Vue)
+// FinRAG — verdict.js | 研判复盘台账：终局结算窗（主口径）+ 过程观察窗 · 行情参考 · 人工裁决 · 事件链 (Vue)
 // 行情涨跌只作证据，判对/判错由人裁决；「无法判定/未发酵/被覆盖」不进命中率分母。
+// 口径分列：新条目 caliber=terminal（裁决与统计锚终局窗），旧条目 reaction_v1（保留短期窗口径，零迁移）。
 //
 // 布局：「现在该做什么」行动条 → 裁决工作台（一次一条）→ 筛选 → 列表。
 // 列表卡片默认只显一行摘要（方向/标题/幅度/状态/到期 + 主行动），点开才看详情；
@@ -48,6 +49,15 @@ export const VerdictPanel = {
     const fetching = reactive({});
     const linkForm = reactive({});   // 手动关联前情表单（机器漏连时人补上）
 
+    // ── 口径助手：终局口径（terminal）裁决与统计锚终局窗；旧条目（reaction_v1）行为不变 ──
+    const isTerminal = (e) => !!e && e.caliber === 'terminal';
+    const mainPhase = (e) => (isTerminal(e) ? 'fermentation' : 'reaction');
+    const adjRef = (e) => (isTerminal(e) ? (e.ferment_price_ref || {}) : (e.price_ref || {}));
+    const adjDue = (e) => (isTerminal(e)
+      ? (e.terminal_due_at || e.ferment_due_at || e.due_at || '') : (e.due_at || ''));
+    const adjCriteria = (e) => (isTerminal(e)
+      ? ((e.fermentation || {}).criteria || '') : ((e.verification || {}).criteria || ''));
+
     async function load() {
       loading.value = true;
       error.value = '';
@@ -57,12 +67,14 @@ export const VerdictPanel = {
         summary.value = d.summary || {};
         store.verdictDue = summary.value.due || 0;
         for (const e of entries.value) {
-          const v = e.verification || {};
+          // 改窗口表单按口径取：终局条目改终局窗（自然日），旧条目改短期反应窗
+          const term = isTerminal(e);
+          const w = term ? (e.fermentation || {}) : (e.verification || {});
           forms[e.id] = {
             note: '',
-            days: v.horizon_days || 5,
-            type: v.horizon_type === 'calendar' ? 'calendar' : 'trading',
-            criteria: v.criteria || '',
+            days: w.horizon_days || (term ? 90 : 5),
+            type: term ? 'calendar' : (w.horizon_type === 'calendar' ? 'calendar' : 'trading'),
+            criteria: w.criteria || '',
           };
         }
       } catch (e) {
@@ -91,14 +103,19 @@ export const VerdictPanel = {
       }
     }
 
-    function fetchPriceRef(id, phase = 'reaction') {
-      const key = phase === 'fermentation' ? id + '_ferment' : id;
+    function fetchPriceRef(id, phase) {
+      const e = entries.value.find(x => x.id === id) || {};
+      const term = isTerminal(e);
+      const ph = phase || mainPhase(e);
+      const key = ph === 'fermentation' ? id + '_ferment' : id;
       fetching[key] = true;
       return run(id, async () => {
-        const d = await api(`/api/verdicts/${id}/price-ref?phase=${phase}`, {});
+        const d = await api(`/api/verdicts/${id}/price-ref?phase=${ph}`, {});
         const p = d.price_ref || {};
         const src = p.data_source === 'mock' ? '（模拟数据）' : '';
-        const label = phase === 'fermentation' ? '发酵期验证' : '指数验证';
+        const label = ph === 'fermentation'
+          ? (term ? '终局结算窗行情' : '发酵期行情')
+          : (term ? '过程观察窗行情（不计对错）' : '指数验证');
         toast(p.available ? `${label}已更新：${p.index_name || '科创50'} ${p.change_pct > 0 ? '+' : ''}${p.change_pct}%${src}` : (p.reason || '指数行情不可用'),
           p.available ? 'success' : 'info');
       }).finally(() => { fetching[key] = false; });
@@ -226,11 +243,20 @@ export const VerdictPanel = {
 
     function saveWindow(id) {
       const f = forms[id] || {};
+      const e = entries.value.find(x => x.id === id) || {};
+      const term = isTerminal(e);
+      const min = term ? 30 : 1, max = term ? 180 : 60;
       const days = parseInt(f.days, 10);
-      if (!days || days < 1 || days > 60) { toast('窗口天数须为 1-60 的整数', 'error'); return; }
+      if (!days || days < min || days > max) { toast(`窗口天数须为 ${min}-${max} 的整数`, 'error'); return; }
       return run(id, async () => {
-        const d = await api(`/api/verdicts/${id}/window`, { horizon_days: days, horizon_type: f.type || 'trading', criteria: (f.criteria || '').trim() });
-        toast(`窗口已更新，到期日 ${(d.entry || {}).due_at || ''}`, 'success');
+        const d = await api(`/api/verdicts/${id}/window`, {
+          horizon_days: days,
+          horizon_type: term ? 'calendar' : (f.type || 'trading'),
+          criteria: (f.criteria || '').trim(),
+          target: term ? 'terminal' : 'observation',
+        });
+        const entry = d.entry || {};
+        toast(`${term ? '终局窗' : '窗口'}已更新，到期日 ${entry.terminal_due_at || entry.due_at || ''}`, 'success');
       });
     }
 
@@ -242,15 +268,24 @@ export const VerdictPanel = {
 
     const reviewMeta = (v) => REVIEW_MAP[v] || ['已裁决', 'var(--text2)'];
     const chainMeta = (r) => CHAIN_MAP[r] || [r || '关联', 'var(--text2)'];
-    const hitRate = () => summary.value.hit_rate == null ? '—' : `${(summary.value.hit_rate * 100).toFixed(0)}%`;
-    const rateSub = () => summary.value.hit_rate == null ? '尚无明确裁决'
-      : `${summary.value.correct || 0}/${(summary.value.correct || 0) + (summary.value.wrong || 0)} 明确裁决`;
 
-    // ── 预测质量对账：概率校准（Brier/可靠性分箱）+ 幅度区间命中（后端 summary 已算好，零编造）──
-    const calib = computed(() => summary.value.calibration || {});
-    const mag = computed(() => summary.value.magnitude || {});
-    const hasMag = computed(() => (mag.value.n || 0) > 0);
-    const hasCalib = computed(() => (calib.value.n_hit || 0) > 0 || (calib.value.n_move || 0) > 0);
+    // ── 统计按口径分列：终局累计口径（新）与旧短期窗口径的窗口长度、幅度量级都不同，不混算 ──
+    const byCal = computed(() => summary.value.by_caliber || {});
+    const termStat = computed(() => byCal.value.terminal || {});
+    const legacyStat = computed(() => byCal.value.reaction_v1 || {});
+    const statGroups = computed(() => [
+      { key: 'terminal', label: '终局累计口径', color: 'var(--ok)', stat: termStat.value },
+      { key: 'reaction_v1', label: '旧短期窗口径', color: 'var(--text2)', stat: legacyStat.value },
+    ].filter(g => (g.stat.total || 0) > 0));
+    const hitRateOf = (s) => (s || {}).hit_rate == null ? '—' : `${(s.hit_rate * 100).toFixed(0)}%`;
+    const rateSubOf = (s) => (s || {}).hit_rate == null ? '尚无明确裁决'
+      : `${s.correct || 0}/${(s.correct || 0) + (s.wrong || 0)} 明确裁决`;
+
+    // ── 预测质量对账：概率校准（Brier/可靠性分箱）+ 幅度区间命中（后端按口径算好，零编造）──
+    const magStatOf = (s) => (s || {}).magnitude || {};
+    const calibOf = (s) => (s || {}).calibration || {};
+    const hasMagOf = (s) => (magStatOf(s).n || 0) > 0;
+    const hasCalibOf = (s) => { const c = calibOf(s); return (c.n_hit || 0) > 0 || (c.n_move || 0) > 0; };
     const fmt2 = (v) => v == null ? '—' : Number(v).toFixed(2);
     const pct = (v) => v == null ? '—' : `${(Number(v) * 100).toFixed(0)}%`;
     // Brier 参照系：0=完美，0.25=全猜 0.5（不拿单条样本下结论，n 太小时前端不解读）
@@ -282,11 +317,14 @@ export const VerdictPanel = {
     const todoCount = computed(() => entries.value.filter(e => e.status === 'due' && !e.review).length);
     const reviewedCount = computed(() => (summary.value.correct || 0) + (summary.value.wrong || 0)
       + (summary.value.inconclusive || 0) + (summary.value.unfermented || 0) + (summary.value.superseded || 0));
+    // 终局口径条目的终局窗就是裁决窗（已计入待裁决），这里只统计旧口径的独立发酵窗
     const fermentDueCount = computed(() => entries.value.filter(e =>
-      !e.review && e.ferment_days_left != null && e.ferment_days_left <= 0).length);
+      !isTerminal(e) && !e.review && e.ferment_days_left != null && e.ferment_days_left <= 0).length);
     const consoleSub = computed(() => {
-      const parts = [`窗口内 ${summary.value.pending || 0} 条`, `已裁决 ${reviewedCount.value} 条`, `命中率 ${hitRate()}`];
-      if (fermentDueCount.value) parts.push(`🌱 ${fermentDueCount.value} 条发酵窗已到期`);
+      const parts = [`窗口内 ${summary.value.pending || 0} 条`, `已裁决 ${reviewedCount.value} 条`,
+        `终局口径命中率 ${hitRateOf(termStat.value)}`];
+      if ((legacyStat.value.total || 0) > 0) parts.push(`旧口径命中率 ${hitRateOf(legacyStat.value)}`);
+      if (fermentDueCount.value) parts.push(`🌱 ${fermentDueCount.value} 条旧口径发酵窗已到期`);
       return parts.join(' · ');
     });
     function focusOn(id) {
@@ -314,6 +352,28 @@ export const VerdictPanel = {
     };
     // 工作台证据区：已拉行情 / 未拉 / 不可用，三态都给下一步动作
     const refState = (p) => (p && p.available) ? 'ok' : p ? 'na' : 'none';
+    // 证据块按口径排序：终局条目先看终局窗，短期反应窗降为过程观察（不计对错）；旧条目顺序不变
+    const evidenceBlocks = (e) => {
+      const term = isTerminal(e);
+      const obs = {
+        key: 'reaction', phase: 'reaction', ref: e.price_ref || null, busyKey: e.id, unit: '交易日',
+        title: term ? '👁 过程观察窗' : '📈 短期反应窗',
+        sub: term ? '只看市场是否即时定价，不计对错' : '',
+        empty: term ? '尚未拉取——可选：看市场是否即时定价（不作为对错口径）'
+          : '尚未拉取——裁决前先拉一次，才有客观对照',
+        btn: term ? '拉取观察窗行情' : '拉取指数涨跌',
+      };
+      const fer = {
+        key: 'fermentation', phase: 'fermentation', ref: e.ferment_price_ref || null,
+        busyKey: e.id + '_ferment', unit: '自然日',
+        title: term ? '🏁 终局结算窗' : '🌱 发酵窗',
+        sub: term ? '预测与裁决主口径' : '',
+        empty: term ? '尚未拉取——终局窗到期后拉一次，才是裁决的客观对照'
+          : '发酵窗到期后拉指数涨跌，看影响是否真正兑现',
+        btn: term ? '拉取终局窗行情' : '拉取发酵期行情',
+      };
+      return e.fermentation ? (term ? [fer, obs] : [obs, fer]) : [obs];
+    };
 
     // ── 一行摘要助手：收起时只留「方向 / 标题 / 幅度 / 到期 / 状态 / 主行动」──
     const oneLine = (t, n = 44) => {
@@ -328,37 +388,39 @@ export const VerdictPanel = {
       return { text: `${arrow} ${m.band}`, color: m.color, title: m.text };
     };
     const leftText = (n) => n > 0 ? `还剩 ${n} 天` : `已到期 ${-n} 天`;
-    const dueText = (e) => leftText(e.days_left || 0);
+    const dueText = (e) => leftText(e.days_left || 0);   // days_left 后端已按口径取裁决窗
     const fermentText = (e) => leftText(e.ferment_days_left || 0);
     const priceShort = (e) => {
-      const p = e.price_ref;
+      const p = adjRef(e);
       if (!p || !p.available) return null;
       return {
-        text: `📈 ${fmtPct(p.change_pct)}%${winComplete(p) ? '' : ' · 窗口未走完'}`,
+        text: `${isTerminal(e) ? '🏁' : '📈'} ${fmtPct(p.change_pct)}%${winComplete(p) ? '' : ' · 窗口未走完'}`,
         up: (p.change_pct || 0) > 0,
         mock: p.data_source === 'mock',
       };
     };
-    // 主行动：到期待裁决 → 进工作台；还没客观证据 → 先拉行情；其余 → 展开详情
+    // 主行动：到期待裁决 → 进工作台；还没客观证据 → 先拉该口径的行情；其余 → 展开详情
     const cardAct = (e) => {
       if (cardOpen[e.id]) return { label: '▾ 收起', kind: 'ghost' };
       if (!e.review && e.status === 'due') return { label: '⚖️ 裁决', kind: 'primary' };
-      if (!e.review && !(e.price_ref || {}).available) return { label: '📈 拉行情', kind: 'warn' };
+      if (!e.review && !adjRef(e).available) return { label: isTerminal(e) ? '🏁 拉终局行情' : '📈 拉行情', kind: 'warn' };
       return { label: '▸ 详情', kind: 'ghost' };
     };
     function runCardAct(e) {
       const a = cardAct(e);
       if (a.kind === 'primary') focusOn(e.id);
-      else if (a.kind === 'warn') fetchPriceRef(e.id);
+      else if (a.kind === 'warn') fetchPriceRef(e.id, mainPhase(e));
       else toggleCard(e.id);
     }
 
     return {
       status, entries, groups, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm,
-      load, filter, fetchPriceRef, review, saveWindow, reviewMeta, chainMeta, jumpTo, hitRate, rateSub,
+      load, filter, fetchPriceRef, review, saveWindow, reviewMeta, chainMeta, jumpTo,
+      isTerminal, mainPhase, adjRef, adjDue, adjCriteria, evidenceBlocks,
       entryLabel, entryLabelById, linkCandidates, openLink, submitLink, unlink,
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint, linkedIds,
-      calib, mag, hasMag, hasCalib, fmt2, pct, brierHint, biasText,
+      statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
+      magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
       cardOpen, groupOpen, statsOpen, toggleCard, toggleGroup, day, edgeInfo, filterCount, refState,
       groupAllOpen, toggleGroupCards, expandAll,
@@ -371,7 +433,7 @@ export const VerdictPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>研判复盘 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>重大新闻研判建档 · 短期反应窗 + 发酵窗 · 到期拉科创50涨跌作证据 · 判对判错由你裁决</p>
+      <p>重大新闻研判建档 · 预测与裁决锚定<strong>终局结算窗</strong> · 短期反应窗仅作过程观察 · 到期拉科创50涨跌作证据 · 判对判错由你裁决</p>
     </div>
 
     <!-- 现在该做什么：一个主行动，统计与对账收进折叠 -->
@@ -390,7 +452,7 @@ export const VerdictPanel = {
       </div>
     </div>
 
-    <div class="vd-oneliner">⚖️ 指数涨跌 ≠ 判断对错（利好出尽也会跌）。行情只作证据，裁决权在你；「无法判定/未发酵/被覆盖」不计入命中率。</div>
+    <div class="vd-oneliner">⚖️ 指数涨跌 ≠ 判断对错（利好出尽也会跌）。行情只作证据，裁决权在你；「无法判定/未发酵/被覆盖」不计入命中率。新条目按<strong>终局结算窗</strong>裁决与统计，旧条目保留短期窗口径，两者分列不混算。</div>
     <div v-if="showChainHint" class="vd-oneliner vd-oneliner-chain">💡 还有 <b>{{ unlinkedCount }}</b> 条没串进事件链：同一件事的进展（先政策后细则、先订单后取消），在<b>较新那条</b>上点「🔗 关联前情」。</div>
 
     <!-- 裁决工作台：一次一条，当时判断 / 客观证据 / 裁决按钮同屏，判完自动跳下一条 -->
@@ -415,13 +477,21 @@ export const VerdictPanel = {
             <confidence-badge :value="focusEntry.confidence"></confidence-badge>
           </div>
           <div class="vd-focus-topic">{{ focusEntry.topic || '新闻研判' }}</div>
-          <div class="vd-focus-meta">研判于 {{ day(focusEntry.created_at) }} · 标的 {{ focusEntry.target_name || '无明确标的' }} · 窗口 {{ (focusEntry.verification || {}).horizon_days || 5 }} {{ (focusEntry.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 {{ day(focusEntry.due_at) }}<template v-if="focusEntry.due_is_estimate">（近似）</template></div>
+          <div class="vd-focus-meta">研判于 {{ day(focusEntry.created_at) }} · 标的 {{ focusEntry.target_name || '无明确标的' }} · <template v-if="isTerminal(focusEntry)">终局窗 {{ (focusEntry.fermentation || {}).horizon_days || 90 }} 自然日 · 到期 {{ day(adjDue(focusEntry)) }}</template><template v-else>窗口 {{ (focusEntry.verification || {}).horizon_days || 5 }} {{ (focusEntry.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 {{ day(focusEntry.due_at) }}<template v-if="focusEntry.due_is_estimate">（近似）</template></template></div>
           <div class="vd-focus-criteria">
-            <div class="vd-focus-criteria-label">🎯 到期看什么</div>
-            <div>{{ (focusEntry.verification || {}).criteria || '模型未给口径——按你自己的判据裁决，也可在详情里补一句' }}</div>
-            <template v-if="focusEntry.fermentation">
-              <div class="vd-focus-criteria-label" style="margin-top:6px">🌱 发酵窗 {{ focusEntry.fermentation.horizon_days }} 自然日 · 到期 {{ day(focusEntry.ferment_due_at) }}</div>
-              <div>{{ focusEntry.fermentation.criteria || '看影响是否真正兑现；未发酵/被降温与判错分开裁决' }}</div>
+            <template v-if="isTerminal(focusEntry)">
+              <div class="vd-focus-criteria-label">🏁 终局到期看什么（累计兑现 · 主口径）</div>
+              <div>{{ adjCriteria(focusEntry) || '模型未给判据——按你自己的判据裁决，也可在详情里补一句' }}</div>
+              <div class="vd-focus-criteria-label" style="margin-top:6px">👁 过程观察窗 {{ (focusEntry.verification || {}).horizon_days || 5 }} {{ (focusEntry.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 {{ day(focusEntry.due_at) }}（不计对错）</div>
+              <div>{{ (focusEntry.verification || {}).criteria || '只看市场是否即时定价，不作为对错裁决口径' }}</div>
+            </template>
+            <template v-else>
+              <div class="vd-focus-criteria-label">🎯 到期看什么</div>
+              <div>{{ (focusEntry.verification || {}).criteria || '模型未给口径——按你自己的判据裁决，也可在详情里补一句' }}</div>
+              <template v-if="focusEntry.fermentation">
+                <div class="vd-focus-criteria-label" style="margin-top:6px">🌱 发酵窗 {{ focusEntry.fermentation.horizon_days }} 自然日 · 到期 {{ day(focusEntry.ferment_due_at) }}</div>
+                <div>{{ focusEntry.fermentation.criteria || '看影响是否真正兑现；未发酵/被降温与判错分开裁决' }}</div>
+              </template>
             </template>
           </div>
           <div v-if="focusEntry.verdict_reasoning" class="vd-focus-reason">🧭 {{ focusEntry.verdict_reasoning }}</div>
@@ -434,41 +504,24 @@ export const VerdictPanel = {
 
         <div class="vd-focus-col">
           <div class="vd-focus-sec">② 实际怎么走 <span class="vd-chip-sub">客观证据，不等于对错</span></div>
-          <div class="vd-evi">
+          <div v-for="b in evidenceBlocks(focusEntry)" :key="b.key" class="vd-evi" :class="{ 'vd-evi-ferment': b.key === 'fermentation' }">
             <div class="vd-evi-head">
-              <span>📈 短期反应窗（{{ (focusEntry.price_ref || {}).index_name || '科创50' }}）</span>
-              <span v-if="refState(focusEntry.price_ref) === 'ok'" class="vd-price-num" :class="(focusEntry.price_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(focusEntry.price_ref.change_pct) }}%</span>
-              <span v-if="(focusEntry.price_ref || {}).data_source === 'mock'" class="vd-src vd-src-mock">模拟数据</span>
-              <span v-else-if="(focusEntry.price_ref || {}).data_source === 'user_feed'" class="vd-src vd-src-feed">每日数据</span>
+              <span>{{ b.title }}（{{ (b.ref || {}).index_name || '科创50' }}）<template v-if="b.sub"> · <span class="vd-chip-sub">{{ b.sub }}</span></template></span>
+              <span v-if="refState(b.ref) === 'ok'" class="vd-price-num" :class="(b.ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(b.ref.change_pct) }}%</span>
+              <span v-if="(b.ref || {}).data_source === 'mock'" class="vd-src vd-src-mock">模拟数据</span>
+              <span v-else-if="(b.ref || {}).data_source === 'user_feed'" class="vd-src vd-src-feed">每日数据</span>
             </div>
-            <template v-if="refState(focusEntry.price_ref) === 'ok'">
-              <div class="vd-evi-line">{{ day(focusEntry.price_ref.base_date) }} 收盘 {{ focusEntry.price_ref.base_close }} → {{ day(focusEntry.price_ref.last_date) }} 收盘 {{ focusEntry.price_ref.last_close }} · 覆盖 {{ focusEntry.price_ref.trading_days_covered }}/{{ focusEntry.price_ref.horizon_days }} 交易日<span v-if="!winComplete(focusEntry.price_ref)" class="vd-evi-warn"> · 窗口未走完</span></div>
-              <div v-if="focusEntry.price_ref.magnitude_check" class="vd-evi-line">🎯 预期 [{{ focusEntry.price_ref.magnitude_check.expected[0] }}, {{ focusEntry.price_ref.magnitude_check.expected[1] }}]% · 实际 {{ fmtPct(focusEntry.price_ref.magnitude_check.actual) }}%
-                <span :style="{ color: focusEntry.price_ref.magnitude_check.in_range ? 'var(--ok)' : 'var(--warn)' }">{{ focusEntry.price_ref.magnitude_check.in_range ? '✅ 落在区间' : '⚠️ 超出区间（偏差 ' + focusEntry.price_ref.magnitude_check.deviation_pp + 'pp）' }}</span>
+            <template v-if="refState(b.ref) === 'ok'">
+              <div class="vd-evi-line">{{ day(b.ref.base_date) }} 收盘 {{ b.ref.base_close }} → {{ day(b.ref.last_date) }} 收盘 {{ b.ref.last_close }} · 覆盖 {{ b.ref.trading_days_covered }}/{{ b.ref.horizon_days }} {{ b.unit }}<span v-if="!winComplete(b.ref)" class="vd-evi-warn"> · 窗口未走完</span></div>
+              <div v-if="b.ref.magnitude_check" class="vd-evi-line">🎯 预期 [{{ b.ref.magnitude_check.expected[0] }}, {{ b.ref.magnitude_check.expected[1] }}]% · 实际 {{ fmtPct(b.ref.magnitude_check.actual) }}%
+                <span :style="{ color: b.ref.magnitude_check.in_range ? 'var(--ok)' : 'var(--warn)' }">{{ b.ref.magnitude_check.in_range ? '✅ 落在区间' : '⚠️ 超出区间（偏差 ' + b.ref.magnitude_check.deviation_pp + 'pp）' }}</span>
               </div>
-              <div class="vd-evi-line">方向{{ focusEntry.price_ref.direction_match === true ? '一致' : focusEntry.price_ref.direction_match === false ? '不一致' : '—' }}<template v-if="focusEntry.price_ref.stock_ref && focusEntry.price_ref.stock_ref.available"> · 📊 个股辅助 {{ fmtPct(focusEntry.price_ref.stock_ref.change_pct) }}%</template></div>
-              <button class="vd-mini-btn" :disabled="busy[focusEntry.id]" @click="fetchPriceRef(focusEntry.id)">刷新行情</button>
+              <div class="vd-evi-line">方向{{ b.ref.direction_match === true ? '一致' : b.ref.direction_match === false ? '不一致' : '—' }}<template v-if="b.ref.stock_ref && b.ref.stock_ref.available"> · 📊 个股辅助 {{ fmtPct(b.ref.stock_ref.change_pct) }}%</template></div>
+              <button class="vd-mini-btn" :disabled="busy[focusEntry.id]" @click="fetchPriceRef(focusEntry.id, b.phase)">刷新行情</button>
             </template>
             <template v-else>
-              <div class="vd-evi-na">{{ focusEntry.price_ref ? (focusEntry.price_ref.reason || '指数行情不可用') : '尚未拉取——裁决前先拉一次，才有客观对照' }}</div>
-              <button class="vd-mini-btn vd-mini-primary" :disabled="busy[focusEntry.id]" @click="fetchPriceRef(focusEntry.id)">{{ fetching[focusEntry.id] ? '⏳ 拉取中...' : '📈 拉取指数涨跌' }}</button>
-            </template>
-          </div>
-
-          <div v-if="focusEntry.fermentation" class="vd-evi vd-evi-ferment">
-            <div class="vd-evi-head">
-              <span>🌱 发酵窗（{{ (focusEntry.ferment_price_ref || {}).index_name || '科创50' }}）</span>
-              <span v-if="refState(focusEntry.ferment_price_ref) === 'ok'" class="vd-price-num" :class="(focusEntry.ferment_price_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(focusEntry.ferment_price_ref.change_pct) }}%</span>
-              <span v-if="(focusEntry.ferment_price_ref || {}).data_source === 'mock'" class="vd-src vd-src-mock">模拟数据</span>
-              <span v-else-if="(focusEntry.ferment_price_ref || {}).data_source === 'user_feed'" class="vd-src vd-src-feed">每日数据</span>
-            </div>
-            <template v-if="refState(focusEntry.ferment_price_ref) === 'ok'">
-              <div class="vd-evi-line">{{ day(focusEntry.ferment_price_ref.base_date) }} → {{ day(focusEntry.ferment_price_ref.last_date) }} · 覆盖 {{ focusEntry.ferment_price_ref.trading_days_covered }} 个交易日<span v-if="!winComplete(focusEntry.ferment_price_ref)" class="vd-evi-warn"> · 发酵窗未走完</span></div>
-              <button class="vd-mini-btn" :disabled="busy[focusEntry.id]" @click="fetchPriceRef(focusEntry.id, 'fermentation')">刷新发酵期行情</button>
-            </template>
-            <template v-else>
-              <div class="vd-evi-na">{{ focusEntry.ferment_price_ref ? (focusEntry.ferment_price_ref.reason || '不可用') : '发酵窗到期后拉指数涨跌，看影响是否真正兑现' }}</div>
-              <button class="vd-mini-btn" :disabled="busy[focusEntry.id]" @click="fetchPriceRef(focusEntry.id, 'fermentation')">{{ fetching[focusEntry.id + '_ferment'] ? '⏳ 拉取中...' : '🌱 拉取发酵期行情' }}</button>
+              <div class="vd-evi-na">{{ b.ref ? (b.ref.reason || '指数行情不可用') : b.empty }}</div>
+              <button class="vd-mini-btn vd-mini-primary" :disabled="busy[focusEntry.id]" @click="fetchPriceRef(focusEntry.id, b.phase)">{{ fetching[b.busyKey] ? '⏳ 拉取中...' : b.btn }}</button>
             </template>
           </div>
         </div>
@@ -476,7 +529,7 @@ export const VerdictPanel = {
 
       <div class="vd-focus-decide">
         <div class="vd-focus-sec">③ 你的裁决 <span class="vd-chip-sub">「无法判定/未发酵/被覆盖」不计入命中率</span></div>
-        <div v-if="!focusEntry.review && focusEntry.status === 'pending'" class="vd-focus-pending">⏳ 窗口还没走完：现在裁决算「提前判」，也会计入命中率。不确定的话先拉行情看走势，或等到期再判。</div>
+        <div v-if="!focusEntry.review && focusEntry.status === 'pending'" class="vd-focus-pending">⏳ {{ isTerminal(focusEntry) ? '终局结算窗' : '窗口' }}还没走完：现在裁决算「提前判」，也会计入命中率。不确定的话先拉行情看走势，或等到期再判。</div>
         <div v-if="focusEntry.review && !reReview[focusEntry.id]" class="vd-focus-done">
           已裁决：<strong :style="{ color: reviewMeta(focusEntry.review.human_verdict)[1] }">{{ reviewMeta(focusEntry.review.human_verdict)[0] }}</strong>
           <span v-if="focusEntry.review.note"> · 📝 {{ focusEntry.review.note }}</span>
@@ -509,27 +562,31 @@ export const VerdictPanel = {
         <div class="vd-chip">无法判定<strong>{{ summary.inconclusive || 0 }}</strong></div>
         <div class="vd-chip">未发酵<strong>{{ summary.unfermented || 0 }}</strong></div>
         <div class="vd-chip">被覆盖<strong>{{ summary.superseded || 0 }}</strong></div>
-        <div class="vd-chip vd-chip-rate">命中率<strong>{{ hitRate() }}</strong><span class="vd-chip-sub">{{ rateSub() }}</span></div>
+        <div v-for="g in statGroups" :key="'hr-' + g.key" class="vd-chip vd-chip-rate">{{ g.label }}命中率<strong>{{ hitRateOf(g.stat) }}</strong><span class="vd-chip-sub">{{ rateSubOf(g.stat) }}</span></div>
       </div>
 
       <div class="vd-note">
-        <div><b>📐 预测质量对账</b> <span class="vd-chip-sub">只统计已兑现样本；概率与幅度均取自建档当时的判断</span></div>
-        <div v-if="hasMag" class="vd-price-detail">
-          <b>幅度区间</b>：{{ mag.n }} 条窗口走完 · 落在预期区间 <strong>{{ pct(mag.in_range_rate) }}</strong>（{{ mag.n_in_range }}/{{ mag.n }}）
-          <template v-if="mag.n_bias"> · 实际 vs 预期中值 <strong>{{ fmt2(mag.bias_pct) }}pp</strong> {{ biasText(mag.bias_pct) }}</template>
-          <template v-if="mag.median_width_pp != null"> · 区间宽度中位 {{ mag.median_width_pp }}pp vs 实际幅度中位 {{ mag.median_actual_abs_pct }}pp</template>
-          <span v-if="mag.n_mock" style="color:var(--warn)"> · 其中 {{ mag.n_mock }} 条为模拟数据，不当真实校准</span>
-        </div>
-        <div v-else class="vd-price-detail">幅度对账：还没有「窗口走完 + 已拉行情」的样本——到期后点卡片上的「拉取指数涨跌参考」即可积累。</div>
-
-        <div v-if="hasCalib" class="vd-price-detail">
-          <template v-if="calib.n_hit"><b>方向概率</b>：{{ calib.n_hit }} 条已裁决 · Brier <strong>{{ fmt2(calib.brier_hit) }}</strong>（{{ brierHint(calib.brier_hit, calib.n_hit) }}）</template>
-          <template v-if="calib.n_move"> · 大波动概率 Brier {{ fmt2(calib.brier_move) }}（n={{ calib.n_move }}）</template>
-          <div v-if="(calib.reliability_hit || []).length" class="vd-price-detail">
-            可靠性：<span v-for="b in calib.reliability_hit" :key="b.range" style="margin-right:10px">预测 {{ b.range }} → 实际 {{ pct(b.observed_rate) }}（n={{ b.n }}）</span>
+        <div><b>📐 预测质量对账</b> <span class="vd-chip-sub">按口径分列、新旧不混算；只统计已兑现样本；概率与幅度均取自建档当时的判断</span></div>
+        <div v-for="g in statGroups" :key="g.key" style="margin-top:8px">
+          <div><b :style="{ color: g.color }">{{ g.label }}</b> <span class="vd-chip-sub">{{ g.stat.total || 0 }} 条建档 · {{ g.stat.reviewed || 0 }} 条已裁决 · 命中率 {{ hitRateOf(g.stat) }}</span></div>
+          <div v-if="hasMagOf(g.stat)" class="vd-price-detail">
+            <b>幅度区间</b>：{{ magStatOf(g.stat).n }} 条窗口走完 · 落在预期区间 <strong>{{ pct(magStatOf(g.stat).in_range_rate) }}</strong>（{{ magStatOf(g.stat).n_in_range }}/{{ magStatOf(g.stat).n }}）
+            <template v-if="magStatOf(g.stat).n_bias"> · 实际 vs 预期中值 <strong>{{ fmt2(magStatOf(g.stat).bias_pct) }}pp</strong> {{ biasText(magStatOf(g.stat).bias_pct) }}</template>
+            <template v-if="magStatOf(g.stat).median_width_pp != null"> · 区间宽度中位 {{ magStatOf(g.stat).median_width_pp }}pp vs 实际幅度中位 {{ magStatOf(g.stat).median_actual_abs_pct }}pp</template>
+            <span v-if="magStatOf(g.stat).n_mock" style="color:var(--warn)"> · 其中 {{ magStatOf(g.stat).n_mock }} 条为模拟数据，不当真实校准</span>
           </div>
+          <div v-else class="vd-price-detail">幅度对账：还没有「窗口走完 + 已拉行情」的样本——到期后拉一次该口径的行情即可积累。</div>
+
+          <div v-if="hasCalibOf(g.stat)" class="vd-price-detail">
+            <template v-if="calibOf(g.stat).n_hit"><b>方向概率</b>：{{ calibOf(g.stat).n_hit }} 条已裁决 · Brier <strong>{{ fmt2(calibOf(g.stat).brier_hit) }}</strong>（{{ brierHint(calibOf(g.stat).brier_hit, calibOf(g.stat).n_hit) }}）</template>
+            <template v-if="calibOf(g.stat).n_move"> · 大波动概率 Brier {{ fmt2(calibOf(g.stat).brier_move) }}（n={{ calibOf(g.stat).n_move }}）</template>
+            <div v-if="(calibOf(g.stat).reliability_hit || []).length" class="vd-price-detail">
+              可靠性：<span v-for="b in calibOf(g.stat).reliability_hit" :key="b.range" style="margin-right:10px">预测 {{ b.range }} → 实际 {{ pct(b.observed_rate) }}（n={{ b.n }}）</span>
+            </div>
+          </div>
+          <div v-else class="vd-price-detail">概率校准：还没有「已裁决 + 建档带概率」的样本——裁决后自动累积。</div>
         </div>
-        <div v-else class="vd-price-detail">概率校准：还没有「已裁决 + 建档带概率」的样本——裁决后自动累积。</div>
+        <div v-if="!statGroups.length" class="vd-price-detail">台账暂无样本。</div>
       </div>
     </div>
 
@@ -549,7 +606,7 @@ export const VerdictPanel = {
 
     <empty-state v-if="!loading && !entries.length && !error" icon="🎯"
       :text="status === 'all' ? '台账还没有研判记录' : '该状态下没有记录'"
-      hint="在「深度分析」解读一条重大新闻，结论会自动建档并给出验证窗口（非重大不建档）"></empty-state>
+      hint="在「深度分析」解读一条重大新闻，结论会自动建档并给出终局结算窗（非重大不建档）"></empty-state>
 
     <div v-for="g in groups" :key="g.key" class="vd-group" :class="{ 'vd-story': g.multi }">
       <div v-if="g.multi" class="vd-story-head" @click="toggleGroup(g.key)">
@@ -575,17 +632,18 @@ export const VerdictPanel = {
         <span class="vd-caret" :class="{ 'vd-caret-open': cardOpen[e.id] }">▸</span>
         <verdict-badge :value="e.verdict"></verdict-badge>
         <span class="vd-card-title">{{ e.topic || '新闻研判' }}</span>
+        <span class="vd-chip-sub" :style="{ color: isTerminal(e) ? 'var(--ok)' : 'var(--text3)' }">{{ isTerminal(e) ? '🏁 终局口径' : '🕰 旧短期口径' }}</span>
         <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
         <span v-else class="vd-status" :class="'vd-status-' + e.status">{{ STATUS_MAP[e.status] || e.status }}</span>
         <button class="vd-card-act" :class="'vd-card-act-' + cardAct(e).kind" :disabled="busy[e.id]" @click.stop="runCardAct(e)">{{ cardAct(e).label }}</button>
       </div>
       <div v-if="!cardOpen[e.id]" class="vd-card-sub">
         <span v-if="magShort(e)" class="vd-card-mag" :style="{ color: magShort(e).color }" :title="magShort(e).title">{{ magShort(e).text }}</span>
-        <span>🗓 {{ day(e.created_at) }} 研判 → {{ day(e.due_at) }} 到期<template v-if="e.due_is_estimate">（近似）</template></span>
+        <span>🗓 {{ day(e.created_at) }} 研判 → {{ day(adjDue(e)) }} {{ isTerminal(e) ? '终局到期' : '到期' }}</span>
         <span v-if="!e.review" class="vd-due-left">{{ dueText(e) }}</span>
         <span v-if="priceShort(e)" class="vd-card-price" :class="priceShort(e).up ? 'vd-price-up' : 'vd-price-down'">{{ priceShort(e).text }}<template v-if="priceShort(e).mock"> · 模拟</template></span>
-        <span v-if="e.fermentation && !e.review && e.ferment_days_left != null" class="vd-card-ferment">🌱 发酵窗{{ fermentText(e) }}</span>
-        <span class="vd-card-crit">🎯 {{ oneLine((e.verification || {}).criteria) || '口径未给，详情里可补' }}</span>
+        <span v-if="!isTerminal(e) && e.fermentation && !e.review && e.ferment_days_left != null" class="vd-card-ferment">🌱 发酵窗{{ fermentText(e) }}</span>
+        <span class="vd-card-crit">{{ isTerminal(e) ? '🏁' : '🎯' }} {{ oneLine(adjCriteria(e)) || '口径未给，详情里可补' }}</span>
       </div>
 
       <div v-if="cardOpen[e.id]" class="vd-card-body">
@@ -597,27 +655,40 @@ export const VerdictPanel = {
         <star50-chip :imp="e.star50_impact"></star50-chip>
       </div>
       <div class="vd-meta">
-        研判于 {{ e.created_at || '' }} · 验证窗口 <strong>{{ (e.verification || {}).horizon_days || 5 }} {{ (e.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}</strong>
-        · 到期 <code>{{ e.due_at || '' }}</code><template v-if="e.due_is_estimate">（交易日近似）</template>
-        <template v-if="!e.review"> · <span class="vd-due-left">{{ (e.days_left || 0) > 0 ? '还剩 ' + e.days_left + ' 天' : '已到期 ' + (-(e.days_left || 0)) + ' 天' }}</span></template>
+        研判于 {{ e.created_at || '' }} · <template v-if="isTerminal(e)">终局结算窗 <strong>{{ (e.fermentation || {}).horizon_days || 90 }} 自然日</strong> · 到期 <code>{{ adjDue(e) || '' }}</code></template><template v-else>验证窗口 <strong>{{ (e.verification || {}).horizon_days || 5 }} {{ (e.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }}</strong> · 到期 <code>{{ e.due_at || '' }}</code><template v-if="e.due_is_estimate">（交易日近似）</template></template>
+        <template v-if="!e.review"> · <span class="vd-due-left">{{ dueText(e) }}</span></template>
         · 标的 {{ e.target_name || '无明确标的' }}<template v-if="e.ts_code"> <code>{{ e.ts_code }}</code></template>
         <span style="color:var(--text3)">[{{ MARKET_MAP[e.market] || e.market }}]</span>
         <template v-if="e.degraded"> · <span style="color:var(--warn)">降级解析</span></template>
         <template v-if="e.materiality && e.materiality.score != null"> · 重大性 <strong>{{ e.materiality.score }}/{{ e.materiality.threshold }}</strong><template v-if="e.materiality.event_label">（{{ e.materiality.event_label }}）</template></template>
         <template v-if="e.next_node && e.next_node.in_days"> · 下一节点 <strong>{{ e.next_node.in_days }} {{ e.next_node.horizon_type === 'calendar' ? '自然日' : '交易日' }}后</strong><template v-if="e.next_node.event">（{{ e.next_node.event }}）</template></template>
-        <template v-if="e.fermentation"> · 🌱 发酵窗 <strong>{{ e.fermentation.horizon_days }} 自然日</strong> · 到期 <code>{{ e.ferment_due_at || '' }}</code><template v-if="!e.review && e.ferment_days_left != null">（{{ e.ferment_days_left > 0 ? '还剩 ' + e.ferment_days_left + ' 天' : '已到期 ' + (-e.ferment_days_left) + ' 天' }}）</template></template>
+        <template v-if="isTerminal(e) && e.verification"> · 👁 过程观察窗 <strong>{{ e.verification.horizon_days || 5 }} {{ e.verification.horizon_type === 'calendar' ? '自然日' : '交易日' }}</strong> · 到期 <code>{{ e.due_at || '' }}</code>（不计对错）</template>
+        <template v-else-if="e.fermentation"> · 🌱 发酵窗 <strong>{{ e.fermentation.horizon_days }} 自然日</strong> · 到期 <code>{{ e.ferment_due_at || '' }}</code><template v-if="!e.review && e.ferment_days_left != null">（{{ e.ferment_days_left > 0 ? '还剩 ' + e.ferment_days_left + ' 天' : '已到期 ' + (-e.ferment_days_left) + ' 天' }}）</template></template>
       </div>
 
       <div class="vd-criteria">
-        <div class="vd-criteria-label">🎯 短期反应窗口径</div>
-        <template v-if="(e.verification || {}).criteria">{{ e.verification.criteria }}</template>
-        <span v-else class="vd-criteria-empty">模型未给具体口径，可在下方补一句「到期看什么」</span>
-        <div v-if="(e.verification || {}).source === 'default'" class="vd-chip-sub" style="margin-top:4px">窗口为系统默认（模型未给），建议按事件落地节奏调整</div>
-        <div v-if="(e.verification || {}).source === 'user'" class="vd-chip-sub" style="margin-top:4px">窗口/口径已由你手动调整</div>
-        <template v-if="e.fermentation">
-          <div class="vd-criteria-label" style="margin-top:6px">🌱 发酵期兑现判据（中期，区别于短期情绪）</div>
-          <template v-if="e.fermentation.criteria">{{ e.fermentation.criteria }}</template>
-          <span v-else class="vd-criteria-empty">系统默认发酵窗（模型未给判据），到期看影响是否真正兑现</span>
+        <template v-if="isTerminal(e)">
+          <div class="vd-criteria-label">🏁 终局到期判据（累计兑现 · 主口径）</div>
+          <template v-if="adjCriteria(e)">{{ adjCriteria(e) }}</template>
+          <span v-else class="vd-criteria-empty">模型未给具体判据，可在下方补一句「到期看什么才算兑现」</span>
+          <div v-if="(e.fermentation || {}).basis" class="vd-chip-sub" style="margin-top:4px">为什么这么久：{{ e.fermentation.basis }}</div>
+          <div v-if="(e.fermentation || {}).source === 'default'" class="vd-chip-sub" style="margin-top:4px">终局窗为系统默认（模型未给），建议按事件落地节奏调整</div>
+          <div v-if="(e.fermentation || {}).source === 'user'" class="vd-chip-sub" style="margin-top:4px">终局窗/判据已由你手动调整</div>
+          <div class="vd-criteria-label" style="margin-top:6px">👁 过程观察窗（只看市场是否即时定价，不计对错）</div>
+          <template v-if="(e.verification || {}).criteria">{{ e.verification.criteria }}</template>
+          <span v-else class="vd-criteria-empty">模型未给观察口径</span>
+        </template>
+        <template v-else>
+          <div class="vd-criteria-label">🎯 短期反应窗口径</div>
+          <template v-if="(e.verification || {}).criteria">{{ e.verification.criteria }}</template>
+          <span v-else class="vd-criteria-empty">模型未给具体口径，可在下方补一句「到期看什么」</span>
+          <div v-if="(e.verification || {}).source === 'default'" class="vd-chip-sub" style="margin-top:4px">窗口为系统默认（模型未给），建议按事件落地节奏调整</div>
+          <div v-if="(e.verification || {}).source === 'user'" class="vd-chip-sub" style="margin-top:4px">窗口/口径已由你手动调整</div>
+          <template v-if="e.fermentation">
+            <div class="vd-criteria-label" style="margin-top:6px">🌱 发酵期兑现判据（中期，区别于短期情绪）</div>
+            <template v-if="e.fermentation.criteria">{{ e.fermentation.criteria }}</template>
+            <span v-else class="vd-criteria-empty">系统默认发酵窗（模型未给判据），到期看影响是否真正兑现</span>
+          </template>
         </template>
       </div>
 
@@ -664,61 +735,37 @@ export const VerdictPanel = {
 
       <div class="vd-body-col">
       <div class="vd-body-sec">📈 实际怎么走 <span class="vd-chip-sub">客观证据，不等于对错</span></div>
-      <!-- 行情参考：指数主口径 + 预期幅度偏差 + 个股辅助 -->
-      <div class="vd-price">
-        <div v-if="fetching[e.id]" class="vd-busy">⏳ 正在拉取研判日至今的科创50指数行情...</div>
-        <template v-else-if="e.price_ref && e.price_ref.available">
-          <div class="vd-price-head">📈 {{ isIndexRef(e.price_ref) ? '指数验证（' + (e.price_ref.index_name || '科创50') + ' · 研判日 → ' + (winComplete(e.price_ref) ? '窗口末' : '最新') + '）' : '行情参考（个股 · 旧快照）' }}
-            <span class="vd-price-num" :class="(e.price_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(e.price_ref.change_pct) }}%</span>
-            <span v-if="e.price_ref.data_source === 'mock'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--warn);color:var(--warn)">模拟数据</span>
-            <span v-else-if="e.price_ref.data_source === 'user_feed'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--ok);color:var(--ok)">每日数据</span>
-            <span v-if="e.price_ref.direction_match === true" class="vd-match">方向一致 · 仅参考</span>
-            <span v-else-if="e.price_ref.direction_match === false" class="vd-match">方向不一致 · 仅参考</span>
+      <!-- 行情参考按口径排序：终局条目先看终局窗（主口径，做幅度对照），短期反应窗降为过程观察 -->
+      <div v-for="b in evidenceBlocks(e)" :key="b.key" class="vd-price" :class="{ 'vd-price-ferment': b.key === 'fermentation' }">
+        <div v-if="fetching[b.busyKey]" class="vd-busy">⏳ 正在拉取{{ b.title }}科创50指数行情...</div>
+        <template v-else-if="b.ref && b.ref.available">
+          <div class="vd-price-head">{{ b.title }}（{{ isIndexRef(b.ref) ? (b.ref.index_name || '科创50') + ' · 研判日 → ' + (winComplete(b.ref) ? '窗口末' : '最新') : '个股 · 旧快照' }}）<template v-if="b.sub"> · <span class="vd-chip-sub">{{ b.sub }}</span></template>
+            <span class="vd-price-num" :class="(b.ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(b.ref.change_pct) }}%</span>
+            <span v-if="b.ref.data_source === 'mock'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--warn);color:var(--warn)">模拟数据</span>
+            <span v-else-if="b.ref.data_source === 'user_feed'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--ok);color:var(--ok)">每日数据</span>
+            <span v-if="b.ref.direction_match === true" class="vd-match">方向一致 · 仅参考</span>
+            <span v-else-if="b.ref.direction_match === false" class="vd-match">方向不一致 · 仅参考</span>
           </div>
-          <div v-if="e.price_ref.magnitude_check" class="vd-price-detail">🎯 预期幅度 <strong>[{{ e.price_ref.magnitude_check.expected[0] }}, {{ e.price_ref.magnitude_check.expected[1] }}]%</strong> · 实际 <strong>{{ fmtPct(e.price_ref.magnitude_check.actual) }}%</strong>
-            <span v-if="e.price_ref.magnitude_check.in_range" style="color:var(--ok)">✅ 落在预期区间</span>
-            <span v-else style="color:var(--warn)">⚠️ 超出预期区间（偏差 {{ e.price_ref.magnitude_check.deviation_pp }} 个百分点）</span>
+          <div v-if="b.ref.magnitude_check" class="vd-price-detail">🎯 预期幅度 <strong>[{{ b.ref.magnitude_check.expected[0] }}, {{ b.ref.magnitude_check.expected[1] }}]%</strong> · 实际 <strong>{{ fmtPct(b.ref.magnitude_check.actual) }}%</strong>
+            <span v-if="b.ref.magnitude_check.in_range" style="color:var(--ok)">✅ 落在预期区间</span>
+            <span v-else style="color:var(--warn)">⚠️ 超出预期区间（偏差 {{ b.ref.magnitude_check.deviation_pp }} 个百分点）</span>
           </div>
-          <div class="vd-price-detail">{{ e.price_ref.base_date || '' }} 收盘 {{ e.price_ref.base_close }} → {{ e.price_ref.last_date || '' }} 收盘 {{ e.price_ref.last_close }}
-            · 真实覆盖 {{ e.price_ref.trading_days_covered }} 个交易日（窗口 {{ e.price_ref.horizon_days }}）
-            <template v-if="!winComplete(e.price_ref)"> · <span style="color:var(--warn)">窗口尚未走完</span></template>
-            · 拉取于 {{ e.price_ref.fetched_at || '' }}
+          <div class="vd-price-detail">{{ b.ref.base_date || '' }} 收盘 {{ b.ref.base_close }} → {{ b.ref.last_date || '' }} 收盘 {{ b.ref.last_close }}
+            · 真实覆盖 {{ b.ref.trading_days_covered }} 个交易日（窗口 {{ b.ref.horizon_days }} {{ b.unit }}）
+            <template v-if="!winComplete(b.ref)"> · <span style="color:var(--warn)">窗口尚未走完</span></template>
+            · 拉取于 {{ b.ref.fetched_at || '' }}
           </div>
-          <div v-if="e.price_ref.stock_ref" class="vd-price-detail">📊 个股辅助（{{ e.price_ref.stock_ref.target_name || e.target_name || '标的' }}）：
-            <template v-if="e.price_ref.stock_ref.available"><span :class="(e.price_ref.stock_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(e.price_ref.stock_ref.change_pct) }}%</span>（{{ e.price_ref.stock_ref.base_date }} → {{ e.price_ref.stock_ref.last_date }}）</template>
-            <span v-else class="vd-price-na">{{ e.price_ref.stock_ref.reason || '不可用' }}</span>
+          <div v-if="b.ref.stock_ref" class="vd-price-detail">📊 个股辅助（{{ b.ref.stock_ref.target_name || e.target_name || '标的' }}）：
+            <template v-if="b.ref.stock_ref.available"><span :class="(b.ref.stock_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(b.ref.stock_ref.change_pct) }}%</span>（{{ b.ref.stock_ref.base_date }} → {{ b.ref.stock_ref.last_date }}）</template>
+            <span v-else class="vd-price-na">{{ b.ref.stock_ref.reason || '不可用' }}</span>
           </div>
-          <div class="vd-price-detail">⚖️ {{ e.price_ref.note || '行情仅供参考，不等于判断对错' }}</div>
-          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id)">刷新行情</button>
+          <div class="vd-price-detail">⚖️ {{ b.ref.note || '行情仅供参考，不等于判断对错' }}</div>
+          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id, b.phase)">刷新行情</button>
         </template>
         <template v-else>
-          <div class="vd-price-head">📈 指数验证 <span class="vd-price-na">{{ e.price_ref ? '不可用' : '尚未拉取' }}</span></div>
-          <div class="vd-price-na">{{ e.price_ref ? (e.price_ref.reason || '指数行情不可用') : '可拉取科创50指数涨跌作客观参考（任何标的都适用，个股作辅助）' }}</div>
-          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id)">{{ e.price_ref ? '重试拉取' : '拉取指数涨跌参考' }}</button>
-        </template>
-      </div>
-
-      <!-- 发酵期行情参考（中期兑现，自然日截止） -->
-      <div v-if="e.fermentation" class="vd-price vd-price-ferment">
-        <div v-if="fetching[e.id + '_ferment']" class="vd-busy">⏳ 正在拉取发酵期科创50指数行情...</div>
-        <template v-else-if="e.ferment_price_ref && e.ferment_price_ref.available">
-          <div class="vd-price-head">🌱 发酵期验证（{{ e.ferment_price_ref.index_name || '科创50' }} · 研判日 → {{ winComplete(e.ferment_price_ref) ? '发酵窗截止' : '最新' }}）
-            <span class="vd-price-num" :class="(e.ferment_price_ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(e.ferment_price_ref.change_pct) }}%</span>
-            <span v-if="e.ferment_price_ref.data_source === 'mock'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--warn);color:var(--warn)">模拟数据</span>
-            <span v-else-if="e.ferment_price_ref.data_source === 'user_feed'" style="font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--ok);color:var(--ok)">每日数据</span>
-          </div>
-          <div class="vd-price-detail">{{ e.ferment_price_ref.base_date || '' }} 收盘 {{ e.ferment_price_ref.base_close }} → {{ e.ferment_price_ref.last_date || '' }} 收盘 {{ e.ferment_price_ref.last_close }}
-            · 覆盖 {{ e.ferment_price_ref.trading_days_covered }} 个交易日（发酵窗 {{ e.ferment_price_ref.horizon_days }} 自然日）
-            <template v-if="!winComplete(e.ferment_price_ref)"> · <span style="color:var(--warn)">发酵窗尚未走完</span></template>
-            · 拉取于 {{ e.ferment_price_ref.fetched_at || '' }}
-          </div>
-          <div class="vd-price-detail">⚖️ {{ e.ferment_price_ref.note || '发酵期看中期兑现，短期没反应不代表判错' }}</div>
-          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id, 'fermentation')">刷新发酵期行情</button>
-        </template>
-        <template v-else>
-          <div class="vd-price-head">🌱 发酵期验证 <span class="vd-price-na">{{ e.ferment_price_ref ? '不可用' : '尚未拉取' }}</span></div>
-          <div class="vd-price-na">{{ e.ferment_price_ref ? (e.ferment_price_ref.reason || '指数行情不可用') : '发酵窗到期后拉指数涨跌，看影响是否真正兑现（未发酵/被降温与判错分开裁决）' }}</div>
-          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id, 'fermentation')">{{ e.ferment_price_ref ? '重试拉取' : '拉取发酵期行情' }}</button>
+          <div class="vd-price-head">{{ b.title }} <span class="vd-price-na">{{ b.ref ? '不可用' : '尚未拉取' }}</span></div>
+          <div class="vd-price-na">{{ b.ref ? (b.ref.reason || '指数行情不可用') : b.empty }}</div>
+          <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id, b.phase)">{{ b.ref ? '重试拉取' : b.btn }}</button>
         </template>
       </div>
 
@@ -735,7 +782,7 @@ export const VerdictPanel = {
         <template v-else>
           <button class="vd-mini-btn vd-mini-primary vd-review-cta" @click="focusOn(e.id)">⚖️ 去工作台裁决（当时判断与证据同屏）</button>
           <div v-if="e.review" class="vd-chip-sub" style="margin-bottom:6px">改判会覆盖原裁决，命中率随之重算</div>
-          <div v-else-if="e.status === 'pending'" class="vd-chip-sub" style="margin-bottom:6px">窗口未走完，提前裁决也会计入命中率</div>
+          <div v-else-if="e.status === 'pending'" class="vd-chip-sub" style="margin-bottom:6px">{{ isTerminal(e) ? '终局窗' : '窗口' }}未走完，提前裁决也会计入命中率</div>
           <div class="vd-actions">
             <input class="input vd-note-input" v-model="forms[e.id].note" placeholder="裁决备注（可选）：兑现了什么 / 为什么判错" />
             <button class="btn btn-secondary btn-xs" :disabled="busy[e.id]" @click="review(e.id, 'correct')">✅ 判对</button>
@@ -748,18 +795,22 @@ export const VerdictPanel = {
         </template>
       </div>
 
-      <!-- 改窗口 -->
+      <!-- 改窗口：终局条目改终局结算窗（30-180 自然日），旧条目改短期反应窗（1-60） -->
       <template v-if="!e.review">
         <div class="vd-form">
-          <span class="vd-form-label">改窗口</span>
-          <input class="input vd-days" type="number" min="1" max="60" v-model="forms[e.id].days" />
-          <select class="input vd-type" v-model="forms[e.id].type">
+          <span class="vd-form-label">{{ isTerminal(e) ? '改终局窗' : '改窗口' }}</span>
+          <input class="input vd-days" type="number" :min="isTerminal(e) ? 30 : 1" :max="isTerminal(e) ? 180 : 60" v-model="forms[e.id].days" />
+          <select v-if="!isTerminal(e)" class="input vd-type" v-model="forms[e.id].type">
             <option value="trading">交易日</option><option value="calendar">自然日</option>
           </select>
-          <input class="input vd-criteria-input" v-model="forms[e.id].criteria" placeholder="到期看什么才算兑现" />
+          <span v-else class="vd-chip-sub">自然日</span>
+          <input class="input vd-criteria-input" v-model="forms[e.id].criteria" :placeholder="isTerminal(e) ? '终局到期看什么才算累计兑现' : '到期看什么才算兑现'" />
           <button class="btn btn-secondary btn-xs" :disabled="busy[e.id]" @click="saveWindow(e.id)">保存并重算到期日</button>
         </div>
-        <div v-if="e.window_edited && e.original_verification" class="vd-original">
+        <div v-if="e.window_edited && isTerminal(e) && e.original_fermentation" class="vd-original">
+          原终局窗：{{ e.original_fermentation.horizon_days }} 自然日<template v-if="e.original_fermentation.criteria"> · 判据「{{ e.original_fermentation.criteria }}」</template><template v-else> · 无判据</template>（留证，不覆盖）
+        </div>
+        <div v-else-if="e.window_edited && e.original_verification" class="vd-original">
           原窗口：{{ e.original_verification.horizon_days }} {{ e.original_verification.horizon_type === 'calendar' ? '自然日' : '交易日' }}<template v-if="e.original_verification.criteria"> · 口径「{{ e.original_verification.criteria }}」</template><template v-else> · 无口径</template>（留证，不覆盖）
         </div>
       </template>

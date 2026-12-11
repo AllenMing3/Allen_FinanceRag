@@ -1,7 +1,9 @@
 """融合总装：重大性 → 幅度 → 置信度，输出 star50_impact 与 judgment_trace。
 
 权重硬口径（2026-12 RAG 降级）：KB 佐证 20%（零命中弃权）+ 自研/LLM 侧 80%（侧内规则与 LLM 各半）。
+终局口径（2026-12）：幅度锚定终局结算窗（fermentation），规则基线经窗口系数换算为终局累计。
 """
+import math
 import logging
 
 from financial_rag.services.judgment.assets import (
@@ -17,6 +19,12 @@ from financial_rag.services.judgment.rules import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 终局窗口系数：规则基线是短期量级（5 交易日 ≈ 7 自然日），终局累计按 sqrt(终局天数/7) 换算；
+# 开方而非线性，避免长窗口外推失控撞 MAGNITUDE_CAP；封顶 3.0。经验初值，非实测。
+_SHORT_WINDOW_BASE_DAYS = 7.0
+_WINDOW_FACTOR_CAP = 3.0
+_TERMINAL_DEFAULT_DAYS = 90
 
 # ---------------------------------------------------------------------------
 # 总装：重大性 → 温度 → 置信度融合
@@ -112,7 +120,17 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
 
     grade = structured.get("verdict_grade") or ""
     grade_factor = _GRADE_MAG_FACTOR.get(grade, 1.0)
-    r_range = rule_magnitude(event_type, verdict, materiality, uncertainty, grade=grade)
+    # 终局结算窗：幅度锚定到 fermentation 截止日（预测与裁决的主口径）
+    terminal = structured.get("fermentation") if isinstance(structured.get("fermentation"), dict) else {}
+    try:
+        terminal_days = int(terminal.get("horizon_days") or _TERMINAL_DEFAULT_DAYS)
+    except (TypeError, ValueError):
+        terminal_days = _TERMINAL_DEFAULT_DAYS
+    terminal_days = max(1, terminal_days)
+    window_factor = round(
+        min(_WINDOW_FACTOR_CAP, math.sqrt(terminal_days / _SHORT_WINDOW_BASE_DAYS)), 3)
+    r_range = rule_magnitude(event_type, verdict, materiality, uncertainty, grade=grade,
+                             window_factor=window_factor)
     k_range = kb_magnitude(r_range, kb_support)
 
     degraded = l_range is None
@@ -123,7 +141,6 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         fused = [fused[1], fused[0]]
 
     star = load_star50()
-    verification = structured.get("verification") or {}
     llm_impact = structured.get("star50_impact") if isinstance(
         structured.get("star50_impact"), dict) else {}
 
@@ -140,8 +157,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "index_name": star["meta"].get("index_name", "科创50"),
         "direction": verdict,
         "magnitude_pct": fused,
-        "horizon_days": verification.get("horizon_days"),
-        "horizon_type": verification.get("horizon_type", "trading"),
+        "horizon_days": terminal_days,
+        "horizon_type": "calendar",
         "transmission": transmission,
         "basis": basis,
         "confidence": confidence_label(conf_score),
@@ -151,6 +168,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
             f"与 LLM 预期（{l_range if l_range else '缺失，仅用规则侧'}）按 {w_kb:.0%}/{w_self:.0%} 融合"
             + ("（KB 零命中弃权：不校准、不占权重）" if kb_abstain else "") + "；"
             f"方向性区间非对称：下限承诺方向、上限随不确定度放宽（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失）；"
+            f"终局累计口径：短期规则基线 × 窗口系数 {window_factor}"
+            f"（sqrt(终局 {terminal_days} 自然日/{_SHORT_WINDOW_BASE_DAYS:g})，封顶 {_WINDOW_FACTOR_CAP:g}；经验设定、非实测）；"
             "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),
         "warnings": mag_warns,
@@ -160,6 +179,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "llm_range": l_range, "self_range": self_range, "fused_range": fused,
         "intensity_factor": round(0.6 + 0.7 * (materiality["score"] / 100.0), 4),
         "grade_factor": grade_factor,
+        "window_factor": window_factor,
+        "terminal_days": terminal_days,
         "transmission_factor": transmission_factor(event_type, materiality),
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
         "uncertainty": uncertainty,
