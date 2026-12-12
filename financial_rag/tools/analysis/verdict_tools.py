@@ -32,6 +32,7 @@ def record_news_verdict(
     session_id: str = "",
     news_text: str = "",
     topic: str = "",
+    source_region: str = "domestic",
 ) -> Dict[str, Any]:
     """把新闻研判结论存入台账，供到期复盘裁决。
 
@@ -40,6 +41,7 @@ def record_news_verdict(
         session_id: 关联的追问会话 ID（供复盘页跳回原会话）
         news_text: 新闻原文（留前 300 字摘要作证据）
         topic: 会话话题（公司名/关键词）
+        source_region: 新闻来源地域 domestic/international（供分地域战绩对比）
     """
     result = result or {}
     structured = result.get("structured") or {}
@@ -68,6 +70,7 @@ def record_news_verdict(
             entities=result.get("entities") or {},
             materiality=materiality or None,
             judgment_trace=result.get("judgment_trace"),
+            source_region=source_region,
         )
     except Exception as e:
         logger.error(f"[record_news_verdict] 建档失败: {e}")

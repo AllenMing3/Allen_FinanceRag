@@ -335,6 +335,10 @@ export const VerdictPanel = {
       const d = MEANS_DIMS.find(x => x.key === dim);
       return (d && d.buckets[key]) || key;
     };
+    // 地域对比：国内/国际来源的利好占比与战绩（后端按口径聚合，前端只渲染）
+    const REGION_LABELS = { domestic: '国内源', international: '国际源', unlabeled: '未标注（旧版）' };
+    const regionRows = (s) => ((s || {}).by_region || {}).rows || [];
+    const regionLabel = (key) => REGION_LABELS[key || 'unlabeled'] || key;
     const milestoneRows = (s) => {
       const m = (s || {}).milestones || {};
       const rows = [];
@@ -483,6 +487,7 @@ export const VerdictPanel = {
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
       MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange,
+      regionRows, regionLabel,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
       cardOpen, groupOpen, statsOpen, toggleCard, toggleGroup, day, edgeInfo, filterCount, refState,
       groupAllOpen, toggleGroupCards, expandAll,
@@ -678,6 +683,16 @@ export const VerdictPanel = {
               </span>
             </div>
           </div>
+          <!-- 地域对比：国内 vs 国际来源的利好占比与战绩，量化国内利好偏向 -->
+          <div class="vd-price-detail vd-means-stats">
+            <b>🌏 地域对比</b> <span class="vd-chip-sub">国内 vs 国际来源：利好占比 + 命中率；旧条目未标注单列；无样本灰显</span>
+            <div class="vd-means-row">
+              <span class="vd-means-dim">新闻地域</span>
+              <span v-for="r in regionRows(g.stat)" :key="r.key" class="vd-means-bucket">
+                {{ regionLabel(r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.n"> · 利好 <strong>{{ pct(r.bullish_ratio) }}</strong></template><template v-if="r.reviewed"> · 裁决 <strong>{{ pct(r.hit_rate) }}</strong></template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><span v-if="!r.n" class="vd-chip-sub"> 样本不足</span>
+              </span>
+            </div>
+          </div>
         </div>
         <div v-if="!statGroups.length" class="vd-price-detail">台账暂无样本。</div>
       </div>
@@ -733,6 +748,7 @@ export const VerdictPanel = {
         <verdict-badge :value="e.verdict"></verdict-badge>
         <span class="vd-card-title">{{ e.topic || '新闻研判' }}</span>
         <span class="vd-chip-sub" :style="{ color: isTerminal(e) ? 'var(--ok)' : 'var(--text3)' }">{{ isTerminal(e) ? '🏁 终局口径' : '🕰 旧短期口径' }}</span>
+        <span class="vd-chip-sub" title="新闻来源地域">🌏 {{ regionLabel(e.source_region) }}</span>
         <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
         <span v-else class="vd-status" :class="'vd-status-' + e.status">{{ STATUS_MAP[e.status] || e.status }}</span>
         <button class="vd-card-act" :class="'vd-card-act-' + cardAct(e).kind" :disabled="busy[e.id]" @click.stop="runCardAct(e)">{{ cardAct(e).label }}</button>

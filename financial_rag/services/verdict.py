@@ -309,6 +309,8 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
         "milestones": milestones,
         # 手段 × 战绩：按预测手段维度分桶，给优化方向提供读数
         "by_means": means_stats(entries),
+        # 地域 × 战绩：国内/国际来源对比（利好占比 + 命中率），量化国内利好偏向
+        "by_region": region_stats(entries),
     }
 
 
@@ -528,6 +530,55 @@ def means_stats(entries: list) -> dict:
         rows.sort(key=lambda r: (-r["n"], r["key"]))
         out[dim] = rows
     return out
+
+
+def region_stats(entries: list) -> dict:
+    """地域 × 战绩：按新闻来源地域（国内/国际/未标注）分桶，量化国内利好偏向。
+
+    每桶给样本数/方向分布（利好占比）/裁决命中率/区间命中率。
+    命中率分母只含 correct+wrong（与 summarize 同纪律）；区间命中率只统计
+    窗口走完且有 magnitude_check 的样本（快照按口径取，与 means_stats 一致）。
+    固定行序 domestic→international→unlabeled 便于对比；旧条目无 source_region
+    归 unlabeled 单列，不回填国内；无样本比率全 None，零编造。
+    """
+    order = ("domestic", "international", "unlabeled")
+    buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
+                   "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0} for k in order}
+    for e in entries:
+        key = e.get("source_region") or "unlabeled"
+        if key not in buckets:
+            key = "unlabeled"
+        s = buckets[key]
+        s["n"] += 1
+        direction = e.get("verdict", "")
+        if direction in ("bullish", "bearish", "neutral"):
+            s[direction] += 1
+        hv = (e.get("review") or {}).get("human_verdict")
+        if hv in ("correct", "wrong"):
+            s[hv] += 1
+        ref = _price_ref(e)
+        mc = ref.get("magnitude_check")
+        if ref.get("available") and ref.get("window_complete") and isinstance(mc, dict):
+            s["mag_n"] += 1
+            if mc.get("in_range"):
+                s["mag_in"] += 1
+    rows = []
+    for key in order:
+        s = buckets[key]
+        denom = s["correct"] + s["wrong"]
+        rows.append({
+            "key": key,
+            "n": s["n"],
+            "bullish": s["bullish"],
+            "bearish": s["bearish"],
+            "neutral": s["neutral"],
+            "bullish_ratio": round(s["bullish"] / s["n"], 4) if s["n"] else None,
+            "reviewed": denom,
+            "hit_rate": round(s["correct"] / denom, 4) if denom else None,
+            "mag_n": s["mag_n"],
+            "in_range_rate": round(s["mag_in"] / s["mag_n"], 4) if s["mag_n"] else None,
+        })
+    return {"rows": rows}
 
 
 def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
@@ -940,7 +991,7 @@ def unlink_chain(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
 def record(session_id: str, topic: str, news_text: str, structured: dict,
            assessment: str = "", confidence: str = "", analysis_path: str = "",
            entities: dict = None, materiality: dict = None,
-           judgment_trace: dict = None,
+           judgment_trace: dict = None, source_region: str = "domestic",
            path: str = VERDICT_LEDGER_PATH) -> dict:
     """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
 
@@ -952,6 +1003,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     from financial_rag.services.analysis_contract import _default_verification, _default_fermentation
 
     structured = structured or {}
+    # 新闻来源地域归一：只认 domestic/international，其余（含旧条目空值）归 unlabeled
+    region = source_region if source_region in ("domestic", "international") else "unlabeled"
     verification = structured.get("verification")
     if not isinstance(verification, dict) or not verification:
         verification = _default_verification()
@@ -1017,6 +1070,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "materiality": materiality or None,
         # 手段明细落盘（2026-12）：权重/各手段得分/幅度流水线，供事后按手段切分战绩
         "judgment_trace": judgment_trace or None,
+        # 新闻来源地域（2026-12）：国内/国际，供分地域战绩对比量化国内利好偏向
+        "source_region": region,
         # 图谱页签用的结构化底料（additive）：原文信号 + 四维影响。
         # 缺失/降级时落空容器，前端据此诚实降级为「事件 → 指数」两层，不补造节点。
         "key_signals": structured.get("key_signals") or [],
@@ -1056,6 +1111,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "star50_impact": entry["star50_impact"],
                 "materiality": entry["materiality"],
                 "judgment_trace": entry["judgment_trace"],
+                "source_region": entry["source_region"],
                 "key_signals": entry["key_signals"],
                 "impact": entry["impact"],
                 "next_node": entry["next_node"],

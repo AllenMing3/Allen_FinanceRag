@@ -315,6 +315,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
             rec = tool.callback(
                 result=result, session_id=result.get("session_id", ""),
                 news_text=text, topic=session_topic,
+                source_region=req.source_region,
             )
             if rec and rec.get("skipped"):
                 # 非重大新闻不建档：小新闻不追求准确率，不往台账里灌水

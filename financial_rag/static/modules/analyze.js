@@ -75,6 +75,7 @@ export const AnalyzePanel = {
     // ── 新闻解读 ──
     const newsText = ref('');
     const newsQuery = ref('');
+    const newsRegion = ref('domestic');   // 新闻来源地域：domestic | international
     const newsLoading = ref(false);
     const newsStep = ref(NEWS_STEPS[0]);
     const newsResult = ref(null);
@@ -119,7 +120,7 @@ export const AnalyzePanel = {
       newsError.value = '';
       startSteps(NEWS_STEPS, newsStep, 4000);
       try {
-        const d = await api('/api/analyze/news', { text, query: newsQuery.value.trim() });
+        const d = await api('/api/analyze/news', { text, query: newsQuery.value.trim(), source_region: newsRegion.value });
         newsResult.value = d;
         openSec.value = 'why'; allOpen.value = false; techOpen.value = false;
         if (d.verdict_id) store.verdictReload++;   // 新建档立刻进台账，侧栏到期计数同步
@@ -335,7 +336,7 @@ export const AnalyzePanel = {
 
     return {
       mode,
-      newsText, newsQuery, newsLoading, newsStep, newsResult, newsError, analyzeNews,
+      newsText, newsQuery, newsRegion, newsLoading, newsStep, newsResult, newsError, analyzeNews,
       topicInput, topicCount, topicLoading, topicStep, topicResult, topicError, analyzeTopic,
       history, historyError, loadHistory,
       IMPACT_DIMS, TREND_LABELS,
@@ -369,6 +370,10 @@ export const AnalyzePanel = {
         <textarea class="input" v-model="newsText" rows="6" placeholder="粘贴新闻全文..."></textarea>
         <div class="az-run-row">
           <input class="input" v-model="newsQuery" placeholder="补充说明（可选）：想重点看什么" />
+          <select class="input" v-model="newsRegion" style="flex:none;width:120px" title="标记新闻来源，复盘时按国内/国际对比研判战绩">
+            <option value="domestic">国内媒体</option>
+            <option value="international">国际媒体</option>
+          </select>
           <button class="btn btn-primary az-run-btn" :disabled="newsLoading || !newsText.trim()" @click="analyzeNews">🧠 开始分析</button>
         </div>
         <div class="az-hint">重大新闻给 <strong>科创50 终局累计幅度</strong>（到终局结算日的方向 + 区间）与下一个重要节点，自动建档跟踪；小新闻只给方向与简析。只看科创50 指数，不做个股映射</div>

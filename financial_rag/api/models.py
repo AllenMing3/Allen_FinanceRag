@@ -60,6 +60,7 @@ class BuildRequest(BaseModel):
 class AnalyzeNewsRequest(BaseModel):
     text: str
     query: str = ""
+    source_region: str = "domestic"   # domestic | international（新闻来源地域，供分地域战绩对比）
 
 
 class AnalyzeTopicRequest(BaseModel):
