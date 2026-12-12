@@ -322,6 +322,42 @@ export const VerdictPanel = {
       : b < -0.15 ? '实际不如预期偏向判断方向（系统性高估影响）'
       : '基本无偏';
 
+    // ── 里程碑对账 + 手段 breakdown：后端按口径聚合好，前端只渲染（零编造）──
+    const MEANS_DIMS = [
+      { key: 'kb', label: 'KB 佐证', buckets: { hit: 'KB 命中', abstain: '零命中弃权', no_trace: '无 trace（旧版）' } },
+      { key: 'confidence', label: '置信度档', buckets: { high: '高', medium: '中', low: '低', unknown: '未给' } },
+      { key: 'event', label: '事件类型', buckets: { no_trace: '无 trace（旧版）' } },
+      { key: 'grade', label: '强度档', buckets: { major: '重大', moderate: '中等', minor: '轻微', unknown: '未给' } },
+      { key: 'degraded', label: 'LLM 幅度', buckets: { full: '齐全', degraded: '降级（仅规则）' } },
+    ];
+    const meansRows = (s, dim) => ((s || {}).by_means || {})[dim] || [];
+    const bucketLabel = (dim, key) => {
+      const d = MEANS_DIMS.find(x => x.key === dim);
+      return (d && d.buckets[key]) || key;
+    };
+    const milestoneRows = (s) => {
+      const m = (s || {}).milestones || {};
+      const rows = [];
+      if (m.reaction) rows.push({ key: 'reaction', label: '👁 过程观察窗', stat: m.reaction, note: '数据化区间命中率，无人工裁决' });
+      if (m.terminal) rows.push({ key: 'terminal', label: '🏁 终局结算窗', stat: m.terminal, note: '预测与裁决主口径' });
+      return rows;
+    };
+
+    // ── 手段构成卡：建档时落盘的 judgment_trace（旧条目无 trace 诚实降级）──
+    const traceOf = (e) => e.judgment_trace || null;
+    const traceWeights = (e) => {
+      const t = traceOf(e);
+      if (!t) return null;
+      const w = t.weights || {};
+      return {
+        kb: Math.round((w.kb || 0) * 100),
+        rule: Math.round(((t.rule || {}).weight || 0) * 100),
+        llm: Math.round(((t.llm || {}).weight || 0) * 100),
+        abstain: !!w.kb_abstain,
+      };
+    };
+    const fmtRange = (r) => Array.isArray(r) && r.length === 2 ? r[0] + '% ~ ' + r[1] + '%' : '缺失';
+
     // ── 列表瘦身：卡片默认只显一行摘要，点开才看详情 ──
     const cardOpen = reactive({});
     const groupOpen = reactive({});
@@ -446,6 +482,7 @@ export const VerdictPanel = {
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint, linkedIds,
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
+      MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
       cardOpen, groupOpen, statsOpen, toggleCard, toggleGroup, day, edgeInfo, filterCount, refState,
       groupAllOpen, toggleGroupCards, expandAll,
@@ -521,6 +558,12 @@ export const VerdictPanel = {
             </template>
           </div>
           <div v-if="focusEntry.verdict_reasoning" class="vd-focus-reason">🧭 {{ focusEntry.verdict_reasoning }}</div>
+          <div v-if="traceWeights(focusEntry)" class="vd-focus-means">
+            🧰 手段：KB {{ traceWeights(focusEntry).kb }}% / 规则 {{ traceWeights(focusEntry).rule }}% / LLM {{ traceWeights(focusEntry).llm }}%
+            <span v-if="traceWeights(focusEntry).abstain" class="vd-chip-sub">（KB 零命中弃权）</span>
+            · 事件 {{ ((traceOf(focusEntry) || {}).event || {}).label || '—' }}
+            <span v-if="focusEntry.degraded" style="color:var(--warn)"> · LLM 缺幅度，仅规则</span>
+          </div>
           <div v-if="focusEntry.chain" class="vd-focus-chain">
             🔗 <span class="vd-chain-tag" :style="{ color: chainMeta(focusEntry.chain.relation)[1], borderColor: chainMeta(focusEntry.chain.relation)[1] }">{{ chainMeta(focusEntry.chain.relation)[0] }}前情</span>
             <button class="vd-link" @click="jumpTo(focusEntry.chain.related_verdict_id)">{{ entryLabelById(focusEntry.chain.related_verdict_id) }}</button>
@@ -611,6 +654,30 @@ export const VerdictPanel = {
             </div>
           </div>
           <div v-else class="vd-price-detail">概率校准：还没有「已裁决 + 建档带概率」的样本——裁决后自动累积。</div>
+
+          <!-- 里程碑对账：每个观察窗的数据化区间命中率（自动累积，不等人工裁决） -->
+          <div class="vd-price-detail vd-milestones">
+            <b>🚩 里程碑对账</b> <span class="vd-chip-sub">到了某个窗，历史区间命中率如何</span>
+            <div v-for="mr in milestoneRows(g.stat)" :key="mr.key" class="vd-milestone-row">
+              {{ mr.label }}：已到窗 <strong>{{ mr.stat.reached }}</strong> 条 · 采样 <strong>{{ mr.stat.n }}</strong> 条
+              <template v-if="mr.stat.n"> · 区间命中率 <strong>{{ pct(mr.stat.in_range_rate) }}</strong>（{{ mr.stat.n_in_range }}/{{ mr.stat.n }}）
+                <template v-if="mr.stat.n_bias"> · 偏差 {{ fmt2(mr.stat.bias_pct) }}pp {{ biasText(mr.stat.bias_pct) }}</template>
+                <span v-if="mr.stat.n_mock" style="color:var(--warn)"> · 含 {{ mr.stat.n_mock }} 条模拟</span>
+              </template>
+              <span v-else class="vd-chip-sub"> · 尚无样本——到窗后拉一次该窗行情即可积累</span>
+              <span class="vd-chip-sub"> · {{ mr.note }}</span>
+            </div>
+          </div>
+          <!-- 手段 breakdown：建档时用了哪些手段 × 事后战绩，优化方向的直接读数 -->
+          <div class="vd-price-detail vd-means-stats">
+            <b>🧰 手段 breakdown</b> <span class="vd-chip-sub">裁决命中率 = 判对/(判对+判错)；区间命中率只统计窗口走完样本；无样本灰显</span>
+            <div v-for="dim in MEANS_DIMS" :key="dim.key" class="vd-means-row">
+              <span class="vd-means-dim">{{ dim.label }}</span>
+              <span v-for="r in meansRows(g.stat, dim.key)" :key="r.key" class="vd-means-bucket">
+                {{ bucketLabel(dim.key, r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.reviewed"> · 裁决 <strong>{{ pct(r.hit_rate) }}</strong></template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><span v-if="!r.reviewed && !r.mag_n" class="vd-chip-sub"> 样本不足</span>
+              </span>
+            </div>
+          </div>
         </div>
         <div v-if="!statGroups.length" class="vd-price-detail">台账暂无样本。</div>
       </div>
@@ -727,6 +794,33 @@ export const VerdictPanel = {
       </div>
 
       <div v-if="e.verdict_reasoning" class="vd-reason">🧭 {{ e.verdict_reasoning }}</div>
+
+      <!-- 手段构成：建档时落盘的权重/得分/幅度流水线，事后能回答「当时哪个手段在起作用」 -->
+      <div class="vd-body-sec">🧰 手段构成 <span class="vd-chip-sub">这个结论是哪些手段融合出来的</span></div>
+      <template v-if="traceOf(e)">
+        <div class="vd-means">
+          <div class="vd-means-bar">
+            <span v-if="traceWeights(e).kb" class="vd-means-seg vd-seg-kb" :style="{ width: traceWeights(e).kb + '%' }">KB {{ traceWeights(e).kb }}%</span>
+            <span class="vd-means-seg vd-seg-rule" :style="{ width: traceWeights(e).rule + '%' }">规则 {{ traceWeights(e).rule }}%</span>
+            <span class="vd-means-seg vd-seg-llm" :style="{ width: traceWeights(e).llm + '%' }">LLM {{ traceWeights(e).llm }}%</span>
+          </div>
+          <div class="vd-chip-sub" style="margin-top:4px">
+            <template v-if="traceWeights(e).abstain">KB 零命中弃权：没有证据 ≠ 证据弱，KB 不占权重不校准</template>
+            <template v-else>KB 佐证 {{ (traceOf(e).kb || {}).count || 0 }} 条 · 得分 {{ (traceOf(e).kb || {}).score ?? '—' }}</template>
+            · 规则质量 {{ (traceOf(e).rule || {}).score ?? '—' }} · LLM 置信 {{ (traceOf(e).llm || {}).score ?? '—' }}
+            · 融合置信 {{ traceOf(e).confidence_score ?? '—' }} → {{ traceOf(e).confidence_fused || '—' }}
+          </div>
+          <div v-if="traceOf(e).magnitude && !traceOf(e).magnitude.skipped" class="vd-price-detail">
+            幅度流水线：规则基线 {{ fmtRange(traceOf(e).magnitude.rule_range) }} → KB 校准 {{ fmtRange(traceOf(e).magnitude.kb_range) }}；LLM 预期 {{ fmtRange(traceOf(e).magnitude.llm_range) }} → 自研侧 {{ fmtRange(traceOf(e).magnitude.self_range) }} → <strong>融合 {{ fmtRange(traceOf(e).magnitude.fused_range) }}</strong>
+          </div>
+          <div class="vd-chip-sub" style="margin-top:2px">
+            事件分类：{{ (traceOf(e).event || {}).label || '—' }}（{{ (traceOf(e).event || {}).source === 'llm' ? 'LLM 判定' : '规则兜底' }}）
+            <template v-if="traceOf(e).gate_mismatch"> · <span style="color:var(--warn)">门槛不一致已留痕</span></template>
+            <template v-if="traceOf(e).contradiction"> · <span style="color:var(--warn)">KB 矛盾（置信 −20）</span></template>
+          </div>
+        </div>
+      </template>
+      <div v-else class="vd-chip-sub">建档时未记录手段明细（旧版）——新建档会自动带上权重与各手段得分。</div>
 
       <div class="vd-body-sec">🔗 事件链 <span class="vd-chip-sub">同一件事的进展串成一条故事线</span></div>
       <!-- 事件链：前情关联与后续事件（增强/削弱/覆盖/独立）+ 手动关联兜底 -->

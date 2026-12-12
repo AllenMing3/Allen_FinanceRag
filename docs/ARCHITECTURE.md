@@ -249,6 +249,8 @@ DELETE /api/verdicts/{id}/chain         → unlink_verdict_chain（解除关联�
 - **命中率** = `correct / (correct + wrong)`；`inconclusive` / `unfermented` / `superseded` 单列不进分母（不美化数字），无裁决时为 `null`。
 - **概率校准**：Brier + 可靠性分箱，只用已兑现样本；`p_big_move` 的大波动阈值按口径取（终局 3% / 旧 1%）；样本为空时 `brier=None`，不给虚假精度。
 - **幅度对账**（`magnitude_stats`）：只统计裁决窗走完且有 `magnitude_check` 的样本；`bias_pct` = 「实际 − 预期区间中值」按判断方向归一后的中位数（>0 低估影响、<0 高估影响）；mock 样本计入但由 `data_source` 标记。
+- **里程碑对账**（`milestone_stats`，挂 `by_caliber.<cal>.milestones`）：按观察窗显式取快照（reaction→`price_ref` / terminal→`ferment_price_ref`，仅终局口径出 terminal 窗）；`reached` = 该窗到期已过的条目数，`n`/`in_range_rate`/`bias_pct`/`n_mock` 只统计窗口走完样本；过程窗无人工裁决，区间命中率即数据化胜率，无样本全 `null`。
+- **手段 breakdown**（`means_stats`，挂 `by_caliber.<cal>.by_means`）：五维分桶（KB 命中/零命中弃权/无 trace、置信度档、事件类型、强度档、是否降级），每桶 `n`/`reviewed`/`hit_rate`/`mag_n`/`in_range_rate`；依赖建档落盘的 `judgment_trace`（`record()` 参数，同资料复用刷新），旧条目无 trace 归 `no_trace` 桶单列；置信度/强度/降级三维旧条目可回溯。
 - **注入 prompt 的同类基率**（`base_rate` / `find_similar_verdicts`）：按口径分列渲染，优先终局口径，终局无样本时回落旧口径并显式标注"幅度勿与终局累计直接对比"。
 
 ---

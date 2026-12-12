@@ -253,6 +253,14 @@
 .gp-vbadge.flat { color: var(--text2); background: var(--surface2); }
 .gp-grade { font-size: var(--fs-1); color: var(--warn); border: 1px solid rgba(227,179,65,.35); padding: 1px 7px; border-radius: var(--radius-sm); }
 .gp-cal { font-size: 10px; color: var(--text3); background: var(--surface2); padding: 2px 7px; border-radius: 999px; }
+/* 手段 chips：建档时落盘的权重构成（旧条目无 trace 时隐藏） */
+.gp-means { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: var(--sp-2); }
+.gp-mean-chip { font-size: 10px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); color: var(--text2); }
+.gp-mean-chip.hit { color: var(--ok); border-color: rgba(95,191,127,.35); background: rgba(95,191,127,.08); }
+.gp-mean-chip.abstain { color: var(--text3); border-style: dashed; }
+.gp-mean-chip.rule { color: var(--gp-amber); border-color: rgba(245,165,36,.35); background: rgba(245,165,36,.08); }
+.gp-mean-chip.llm { color: var(--gp-cyan); border-color: rgba(56,189,248,.35); background: rgba(56,189,248,.08); }
+.gp-mean-chip.warn { color: var(--warn); border-color: rgba(227,179,65,.4); }
 .gp-topic { font-size: var(--fs-3); font-weight: 600; color: var(--text); line-height: 1.6; margin-bottom: var(--sp-2); word-break: break-word; }
 .gp-kv { display: flex; align-items: baseline; gap: var(--sp-2); padding: 3px 0; }
 .gp-kv + .gp-kv { border-top: 1px solid rgba(37,42,54,.7); }

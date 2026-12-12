@@ -67,6 +67,7 @@ def record_news_verdict(
             analysis_path=result.get("analysis_path", ""),
             entities=result.get("entities") or {},
             materiality=materiality or None,
+            judgment_trace=result.get("judgment_trace"),
         )
     except Exception as e:
         logger.error(f"[record_news_verdict] 建档失败: {e}")

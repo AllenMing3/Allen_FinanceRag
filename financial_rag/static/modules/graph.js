@@ -116,6 +116,7 @@ export const GraphPanel = {
     const error = ref('');
     const market = ref(null);
     const marketError = ref('');
+    const summary = ref(null);       // /api/verdicts 的汇总（里程碑历史命中率用）
     const svgEl = ref(null);
     const canvasEl = ref(null);
     const pinned = ref(null);          // {kind:'flag'|'point', id}
@@ -189,6 +190,15 @@ export const GraphPanel = {
     });
 
     // ── 里程碑：只来自台账真实字段 ──
+    // 里程碑历史胜率：读后端已聚合的里程碑对账（同口径，仅有样本时显示，零编造）
+    const phaseHit = (phase) => {
+      const e = entry.value;
+      const cal = summary.value && summary.value.by_caliber;
+      const m = e && cal && cal[e.caliber] && cal[e.caliber].milestones;
+      const s = m && m[phase];
+      if (!s || !s.n || s.in_range_rate == null) return '';
+      return `历史命中 ${(s.in_range_rate * 100).toFixed(0)}%·n=${s.n}`;
+    };
     const milestones = computed(() => {
       const e = entry.value;
       if (!e) return [];
@@ -201,8 +211,10 @@ export const GraphPanel = {
           重大性: e.materiality ? `${e.materiality.score} / ${e.materiality.threshold} 分` : '—',
           原文: clip(e.news_excerpt, 150) } });
       const obs = toUTC(e.due_at);
-      if (obs !== null) push({ id: 'obs', kind: 'due', t: obs, label: '观察窗到期', sub: '过程观察 · 不计对错', color: C.flat,
-        detail: { 判据: clip((e.verification && e.verification.criteria) || '（未给判据）', 150), 窗口: e.verification ? `${e.verification.horizon_days} ${e.verification.horizon_type === 'trading' ? '交易日' : '自然日'}` : '—', 说明: '短期反应只看市场是否即时定价，不作为判对判错依据' } });
+      const obsHit = phaseHit('reaction');
+      if (obs !== null) push({ id: 'obs', kind: 'due', t: obs, label: '观察窗到期', sub: obsHit || '过程观察 · 不计对错', color: C.flat,
+        detail: { 判据: clip((e.verification && e.verification.criteria) || '（未给判据）', 150), 窗口: e.verification ? `${e.verification.horizon_days} ${e.verification.horizon_type === 'trading' ? '交易日' : '自然日'}` : '—', 说明: '短期反应只看市场是否即时定价，不作为判对判错依据',
+          历史区间命中: obsHit ? `${obsHit}（数据化，同口径）` : '尚无样本——到窗后拉行情即可积累' } });
       const nn = e.next_node;
       if (nn && num(nn.in_days) !== null && nn.event) {
         const h = addHorizon(created, nn.in_days, nn.horizon_type, cal.value);
@@ -232,10 +244,14 @@ export const GraphPanel = {
           detail: { 裁决: REVIEW[e.review.human_verdict] || e.review.human_verdict, 备注: e.review.note || '—', 时间: e.review.reviewed_at } });
       }
       const term = toUTC(e.terminal_due_at || e.ferment_due_at);
-      if (term !== null) push({ id: 'terminal', kind: 'terminal', t: term, label: '终局结算', sub: `剩 ${e.terminal_days_left !== undefined && e.terminal_days_left !== null ? e.terminal_days_left : e.ferment_days_left} 天`,
+      const termHit = phaseHit('terminal');
+      const termLeft = e.terminal_days_left !== undefined && e.terminal_days_left !== null ? e.terminal_days_left : e.ferment_days_left;
+      if (term !== null) push({ id: 'terminal', kind: 'terminal', t: term, label: '终局结算', sub: termHit || `剩 ${termLeft} 天`,
         color: C.due, detail: { 兑现判据: clip((e.fermentation && e.fermentation.criteria) || '（未给判据）', 150),
           窗口: e.fermentation ? `${e.fermentation.horizon_days} 自然日` : '—',
+          剩余: `${termLeft} 天`,
           口径: e.caliber === 'terminal' ? '终局结算（主口径）' : '旧短期口径 reaction_v1',
+          历史区间命中: termHit ? `${termHit}（数据化，同口径）` : '尚无样本——终局窗到期后拉行情即可积累',
           说明: '裁决与幅度对账只在终局日做；涨跌不等于判断对错，裁决权在人' } });
       return out.sort((a, b) => a.t - b.t);
     });
@@ -471,6 +487,7 @@ export const GraphPanel = {
           apiGet('/api/market/index?days=365').catch((e) => { marketError.value = e.message; return null; }),
         ]);
         entries.value = v.entries || [];
+        summary.value = v.summary || null;
         market.value = m;
         if (!entries.value.some((e) => e.id === selectedId.value)) {
           selectedId.value = pickDefault();
@@ -663,13 +680,29 @@ export const GraphPanel = {
     const optionLabel = (e) => `${(e.created_at || '').slice(0, 10)} · ${clip(e.topic || e.news_excerpt || e.id, 22)} · ${VERDICT[e.verdict] || '—'}`;
     const verdictTone = (v) => (v === 'bullish' ? 'up' : v === 'bearish' ? 'down' : 'flat');
 
+    // 手段 chips：建档时落盘的 judgment_trace（旧条目缺失时隐藏，不补造）
+    const meansChips = computed(() => {
+      const e = entry.value;
+      const t = e && e.judgment_trace;
+      if (!t) return [];
+      const w = t.weights || {};
+      const pct = (x) => Math.round((x || 0) * 100) + '%';
+      const out = [
+        { label: w.kb_abstain ? 'KB 零命中弃权' : `KB 佐证 ${pct(w.kb)}`, tone: w.kb_abstain ? 'abstain' : 'hit' },
+        { label: `规则基线 ${pct((t.rule || {}).weight)}`, tone: 'rule' },
+        { label: `LLM 研判 ${pct((t.llm || {}).weight)}`, tone: 'llm' },
+      ];
+      if (e.degraded) out.push({ label: 'LLM 缺幅度 · 仅规则', tone: 'warn' });
+      return out;
+    });
+
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
       series, anchor, target, milestones, flags, pts, pathPre, pathPost, pathArea, band, regions,
       domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
       crossX, crossY, source, isMock, todayT, lastPost,
       loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
-      pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, verdictTone,
+      pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, verdictTone, meansChips,
       fromUTC, md, price, signed, clip, VERDICT, GRADE, RELATION, REVIEW, DIMS,
       bandOn: computed(() => view.band), milesOn: computed(() => view.miles),
     };
@@ -892,6 +925,9 @@ export const GraphPanel = {
             <span class="gp-vbadge" :class="verdictTone(entry.verdict)">{{ VERDICT[entry.verdict] || entry.verdict || '—' }}</span>
             <span class="gp-grade" v-if="entry.verdict_grade">{{ GRADE[entry.verdict_grade] || entry.verdict_grade }}</span>
             <span class="gp-cal">{{ entry.caliber === 'terminal' ? '终局口径' : '旧短期口径' }}</span>
+          </div>
+          <div class="gp-means" v-if="meansChips.length">
+            <span v-for="c in meansChips" :key="c.label" class="gp-mean-chip" :class="c.tone">{{ c.label }}</span>
           </div>
           <div class="gp-topic">{{ entry.topic || clip(entry.news_excerpt, 40) }}</div>
           <div class="gp-kv"><span>预期幅度</span><b>{{ target && target.mag ? target.mag.text : '未给幅度区间' }}</b></div>

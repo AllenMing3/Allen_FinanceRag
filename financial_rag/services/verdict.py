@@ -279,7 +279,7 @@ def list_entries(status: str = "all", limit: int = 50,
     return decorated[:limit] if limit else decorated
 
 
-def _summarize_group(entries: list) -> dict:
+def _summarize_group(entries: list, caliber: str = None) -> dict:
     """单一口径的汇总（命中率/校准/幅度对账都在同口径内算）。"""
     counts = {"pending": 0, "due": 0, "reviewed": 0}
     reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
@@ -291,6 +291,11 @@ def _summarize_group(entries: list) -> dict:
         if hv in reviews:
             reviews[hv] += 1
     denom = reviews["correct"] + reviews["wrong"]
+    caliber = caliber or (_caliber(entries[0]) if entries else CALIBER_REACTION_V1)
+    # 里程碑对账：过程观察窗始终有；终局结算窗仅终局口径（旧口径的过程窗即结算窗）
+    milestones = {"reaction": milestone_stats(entries, "reaction")}
+    if caliber == CALIBER_TERMINAL:
+        milestones["terminal"] = milestone_stats(entries, "terminal")
     return {
         "total": len(entries),
         **counts,
@@ -300,6 +305,10 @@ def _summarize_group(entries: list) -> dict:
         "calibration": calibration(entries),
         # 幅度对账：预期区间 vs 指数实际涨跌（区间命中率 + 偏差方向）
         "magnitude": magnitude_stats(entries),
+        # 里程碑 × 胜率：按观察窗分列的数据化区间对账（自动累积，不等人工裁决）
+        "milestones": milestones,
+        # 手段 × 战绩：按预测手段维度分桶，给优化方向提供读数
+        "by_means": means_stats(entries),
     }
 
 
@@ -310,7 +319,7 @@ def summarize(entries: list) -> dict:
     终局口径（terminal）与旧短期口径（reaction_v1）窗口长度与幅度量级都不同，
     混算命中率、Brier 与幅度中位会失真 → 顶层只给计数，统计一律读 by_caliber。
     """
-    by_caliber = {cal: _summarize_group([e for e in entries if _caliber(e) == cal])
+    by_caliber = {cal: _summarize_group([e for e in entries if _caliber(e) == cal], cal)
                   for cal in _CALIBERS}
     counts = {"pending": 0, "due": 0, "reviewed": 0}
     reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
@@ -392,6 +401,133 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
         "n_mock": n_mock,
         "note": "只统计窗口走完的样本；bias 已按判断方向归一（>0=低估影响，<0=高估影响）；无样本为 None",
     }
+
+
+def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
+    """里程碑对账：指定观察窗的行情快照统计（reaction=过程观察窗 / terminal=终局结算窗）。
+
+    与 magnitude_stats（按口径自动选快照）不同，这里按 phase 显式取：
+    reaction→price_ref，terminal→ferment_price_ref，让终局口径的过程窗也能对账。
+    reached = 该窗到期日已过的条目数（不管有没有拉行情）；
+    n 只统计窗口走完且有 magnitude_check 的样本；无样本全 None，零编造。
+    人工裁决只锚定终局口径，过程窗没有独立裁决 → 这里只给数据化区间命中率。
+    """
+    today = today or date.today().strftime("%Y-%m-%d")
+    due_key = "ferment_due_at" if phase == "terminal" else "due_at"
+    ref_key = "ferment_price_ref" if phase == "terminal" else "price_ref"
+    reached = 0
+    devs, biases = [], []
+    n = n_in = n_mock = n_bias = 0
+    for e in entries:
+        due = e.get(due_key) or ""
+        if due and today >= due:
+            reached += 1
+        ref = e.get(ref_key) or {}
+        mc = ref.get("magnitude_check")
+        if not (ref.get("available") and ref.get("window_complete") and isinstance(mc, dict)):
+            continue
+        try:
+            lo, hi = float(mc["expected"][0]), float(mc["expected"][1])
+            actual = float(mc["actual"])
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        n += 1
+        if mc.get("in_range"):
+            n_in += 1
+        else:
+            try:
+                devs.append(float(mc.get("deviation_pp") or 0.0))
+            except (TypeError, ValueError):
+                pass
+        if ref.get("data_source") == "mock":
+            n_mock += 1
+        # 方向归一（与 magnitude_stats 同口径）：>0 低估影响，<0 高估影响
+        sign = {"bullish": 1.0, "bearish": -1.0}.get(e.get("verdict", ""))
+        if sign is not None:
+            biases.append((actual - (lo + hi) / 2.0) * sign)
+            n_bias += 1
+
+    def _med(xs):
+        return round(statistics.median(xs), 2) if xs else None
+
+    return {
+        "phase": phase,
+        "reached": reached,
+        "n": n,
+        "n_in_range": n_in,
+        "in_range_rate": round(n_in / n, 4) if n else None,
+        "median_deviation_pp": _med(devs),
+        "n_bias": n_bias,
+        "bias_pct": _med(biases),
+        "n_mock": n_mock,
+        "note": "只统计该窗走完且已拉行情的样本；过程窗无人工裁决，区间命中率即数据化胜率",
+    }
+
+
+# 手段分桶维度（前端表头顺序）：KB 佐证 / 置信度档 / 事件类型 / 强度档 / 是否降级
+_MEANS_DIMS = ("kb", "confidence", "event", "grade", "degraded")
+
+
+def _means_buckets(entry: dict) -> dict:
+    """单条目的手段桶归属。confidence/grade/degraded 旧条目也有 → 可回溯；
+    kb/event 依赖 judgment_trace，无 trace 的旧条目归 no_trace 桶单列，不静默丢弃。"""
+    trace = entry.get("judgment_trace") or {}
+    weights = trace.get("weights") or {}
+    if not trace:
+        kb = "no_trace"
+    elif weights.get("kb_abstain"):
+        kb = "abstain"
+    else:
+        kb = "hit"
+    event = (trace.get("event") or {}).get("label") or ("no_trace" if not trace else "未知")
+    return {
+        "kb": kb,
+        "confidence": (entry.get("confidence") or "").lower() or "unknown",
+        "event": event,
+        "grade": entry.get("verdict_grade") or "unknown",
+        "degraded": "degraded" if entry.get("degraded") else "full",
+    }
+
+
+def means_stats(entries: list) -> dict:
+    """手段 × 战绩：按预测手段维度分桶，每桶给样本数/裁决命中率/区间命中率。
+
+    命中率分母只含 correct+wrong（与 summarize 同纪律）；区间命中率只统计
+    窗口走完且有 magnitude_check 的样本（快照按口径取，与 magnitude_stats 一致）。
+    无样本的比率一律 None，前端灰显「样本不足」，零编造。
+    """
+    dims = {d: {} for d in _MEANS_DIMS}
+    for e in entries:
+        buckets = _means_buckets(e)
+        hv = (e.get("review") or {}).get("human_verdict")
+        ref = _price_ref(e)
+        mc = ref.get("magnitude_check")
+        has_mag = bool(ref.get("available") and ref.get("window_complete") and isinstance(mc, dict))
+        for dim, key in buckets.items():
+            s = dims[dim].setdefault(key, {"n": 0, "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0})
+            s["n"] += 1
+            if hv in ("correct", "wrong"):
+                s[hv] += 1
+            if has_mag:
+                s["mag_n"] += 1
+                if mc.get("in_range"):
+                    s["mag_in"] += 1
+    out = {}
+    for dim in _MEANS_DIMS:
+        rows = []
+        for key, s in dims[dim].items():
+            denom = s["correct"] + s["wrong"]
+            rows.append({
+                "key": key,
+                "n": s["n"],
+                "reviewed": denom,
+                "hit_rate": round(s["correct"] / denom, 4) if denom else None,
+                "mag_n": s["mag_n"],
+                "in_range_rate": round(s["mag_in"] / s["mag_n"], 4) if s["mag_n"] else None,
+            })
+        rows.sort(key=lambda r: (-r["n"], r["key"]))
+        out[dim] = rows
+    return out
 
 
 def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
@@ -804,6 +940,7 @@ def unlink_chain(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
 def record(session_id: str, topic: str, news_text: str, structured: dict,
            assessment: str = "", confidence: str = "", analysis_path: str = "",
            entities: dict = None, materiality: dict = None,
+           judgment_trace: dict = None,
            path: str = VERDICT_LEDGER_PATH) -> dict:
     """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
 
@@ -878,6 +1015,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         # 自研评判：指数温度（非实测，影响面分档）+ 重大性得分 + 下一个节点
         "star50_impact": structured.get("star50_impact"),
         "materiality": materiality or None,
+        # 手段明细落盘（2026-12）：权重/各手段得分/幅度流水线，供事后按手段切分战绩
+        "judgment_trace": judgment_trace or None,
         # 图谱页签用的结构化底料（additive）：原文信号 + 四维影响。
         # 缺失/降级时落空容器，前端据此诚实降级为「事件 → 指数」两层，不补造节点。
         "key_signals": structured.get("key_signals") or [],
@@ -916,6 +1055,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "degraded": entry["degraded"],
                 "star50_impact": entry["star50_impact"],
                 "materiality": entry["materiality"],
+                "judgment_trace": entry["judgment_trace"],
                 "key_signals": entry["key_signals"],
                 "impact": entry["impact"],
                 "next_node": entry["next_node"],
