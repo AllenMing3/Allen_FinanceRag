@@ -29,7 +29,7 @@ def _build_star50_context(materiality: dict) -> str:
     lines = [
         f"指数：{meta.get('index_name', '科创50')}（{meta.get('index_code', '000688.SH')}）",
         "口径：只看指数这一个指标，不做个股映射（不列成分股、不给个股权重与幅度）",
-        f"传导分档：{factor}（板块级事件 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5）",
+        f"传导分档：{factor}（板块级事件 1.0 / 量化分≥10 或行业级措辞 0.8 / 其余 0.5）",
         f"重大性判定：{materiality['score']} 分（门槛 {MATERIALITY_THRESHOLD}），"
         f"事件类型「{materiality['event_label']}」→ "
         + ("已达重大门槛，请给出 star50_impact 幅度区间"

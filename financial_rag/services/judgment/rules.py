@@ -247,8 +247,11 @@ def score_rule_quality(text: str, metrics: dict = None, structured: dict = None)
         reasons.append(f"关键信号 {len(sigs)} 条越界 → +0")
 
     cited = [s for s in sigs if isinstance(s, dict) and (s.get("evidence") or "").strip()]
+    # 去空白比对，与输出校验同口径：LLM 摘录多打空格/换行不算未命中
+    text_nows = re.sub(r"\s+", "", text)
     verbatim = [s for s in cited
-                if s["evidence"].startswith(("知识库:", "知识库：")) or s["evidence"] in text]
+                if s["evidence"].startswith(("知识库:", "知识库："))
+                or re.sub(r"\s+", "", s["evidence"]) in text_nows]
     if cited:
         rate = len(verbatim) / len(cited)
         bonus = round(25 * rate)

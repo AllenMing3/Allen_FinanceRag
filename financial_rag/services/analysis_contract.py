@@ -437,6 +437,8 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         errors.append(f"confidence 非法: {data.get('confidence')!r}")
     _check_verdict_grade(data, warns, kind)
 
+    src_nows = _norm_ws(source_text)   # 去空白比对，与 next_node 同口径：摘录多打空格不算幻觉
+
     def _check_evidence(items, label):
         for i, it in enumerate(items):
             if not isinstance(it, dict):
@@ -444,7 +446,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
             ev = (it.get("evidence") or "").strip()
             if not ev or ev.startswith("知识库:") or ev.startswith("知识库："):
                 continue
-            if ev not in source_text:
+            if _norm_ws(ev) not in src_nows:
                 warns.append(f"{label}[{i}] evidence 未在原文找到逐字依据: {ev[:30]!r}")
 
     if kind == "news":
