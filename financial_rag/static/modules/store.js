@@ -7,7 +7,7 @@ import { apiGet } from './api.js';
 const { reactive } = Vue;
 
 export const store = reactive({
-  panel: 'overview',          // 当前激活面板
+  panel: 'analyze',           // 当前激活面板：默认进主研判通路（深度分析）
   config: null,               // /api/config 响应
   configError: null,          // config 加载失败信息（健康横幅用）
   kb: {                       // /api/kb/status 镜像（顶栏 + 数据管理 + 概览共用）

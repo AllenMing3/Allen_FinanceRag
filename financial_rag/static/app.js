@@ -51,20 +51,20 @@ const PANELS = {
   eval: EvalPanel,
 };
 
-// ── 侧栏导航（分组 / 分隔线 / 计数与旧版一致）──
+// ── 侧栏导航：主研判通路在上，RAG / 支撑工具在下（分组 / 分隔线 / 计数与旧版一致）──
 const NAV = [
-  { group: 'System' },
-  { panel: 'overview', icon: '🤖', label: '系统概览', sub: 'Architecture & Tech' },
-  { divider: true },
-  { group: 'Pipeline' },
-  { panel: 'data', icon: '📚', label: '数据管理', sub: 'Import · Build · Manage', count: () => store.kb.doc_count },
-  { panel: 'query', icon: '🔍', label: '智能查询', sub: '知识库问答 · 深度调研 · K线', count: () => store.queryCount },
+  { group: '核心研判' },
   { panel: 'analyze', icon: '🧠', label: '深度分析', sub: '科创50 温度 · 话题 · 追问' },
   { panel: 'verdict', icon: '🎯', label: '研判复盘', sub: 'Verify · Review · Hit Rate', count: () => store.verdictDue },
+  { divider: true },
+  { group: '查询与数据' },
+  { panel: 'query', icon: '🔍', label: '智能查询', sub: '知识库问答 · 深度调研 · K线', count: () => store.queryCount },
   { panel: 'datalayer', icon: '🗄️', label: '数据层', sub: 'Storage · Flow · Health' },
   { divider: true },
-  { group: 'Quality' },
+  { group: '支撑工具' },
+  { panel: 'data', icon: '📚', label: '数据管理', sub: 'Import · Build · Manage', count: () => store.kb.doc_count },
   { panel: 'eval', icon: '🩺', label: '质量评估', sub: '离线体检 · AI 预分析' },
+  { panel: 'overview', icon: '🤖', label: '系统概览', sub: 'Architecture & Tech' },
 ];
 
 const Root = {
@@ -159,11 +159,9 @@ const Root = {
         </div>
       </template>
       <div class="sidebar-footer">
-        <div style="font-size:10px;color:var(--text3);line-height:1.6">
-          Multi-Agent Orchestration<br>
-          Function Calling Tools<br>
-          Hybrid Retrieval Support
-        </div>
+        Multi-Agent Orchestration<br>
+        Function Calling Tools<br>
+        Hybrid Retrieval Support
       </div>
     </div>
 

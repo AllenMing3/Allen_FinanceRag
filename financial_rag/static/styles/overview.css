@@ -1,75 +1,92 @@
-/* FinRAG — overview.css | System overview panel */
+/* FinRAG — overview.css | 系统概览页 */
 
-/* ── Stats chips row ── */
+/* ── 顶部指标条 ── */
 .overview-stats {
   display: flex;
-  gap: 10px;
-  margin-bottom: 24px;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-5);
   flex-wrap: wrap;
 }
 .stat-chip {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 12px 20px;
+  gap: 2px;
+  padding: 10px var(--sp-4);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  min-width: 90px;
-  transition: border-color var(--transition);
+  min-width: 88px;
 }
-.stat-chip:hover { border-color: var(--accent); }
-.stat-chip .stat-num { font-size: 20px; font-weight: 700; color: var(--accent); }
+.stat-chip .stat-num {
+  font-size: var(--fs-5);
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
 .stat-chip .stat-label {
-  font-size: 10px;
+  font-size: var(--fs-1);
   color: var(--text3);
-  margin-top: 3px;
-  text-transform: uppercase;
-  letter-spacing: .8px;
-  font-weight: 500;
+  letter-spacing: .3px;
 }
 
-/* ── Sections ── */
-.ov-section { margin-bottom: 28px; }
+/* ── 分节 ── */
+.ov-section { margin-bottom: var(--sp-6); }
 .ov-title {
-  font-size: 13px;
+  font-size: var(--fs-3);
   font-weight: 600;
-  color: var(--text2);
-  margin-bottom: 14px;
+  color: var(--text);
+  margin-bottom: var(--sp-3);
   display: flex;
   align-items: center;
-  gap: 8px;
-  text-transform: uppercase;
-  letter-spacing: .5px;
+  gap: var(--sp-2);
+}
+.ov-title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
 }
 
-/* ── Pipeline visualization ── */
+/* ── 流程链路 ── */
 .pipeline-vis {
   display: flex;
   align-items: stretch;
-  gap: 8px;
+  gap: var(--sp-2);
   flex-wrap: wrap;
 }
 .pv-step {
   flex: 1;
-  min-width: 130px;
+  min-width: 132px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
-  text-align: center;
-  transition: all var(--transition);
+  padding: var(--sp-3);
+  text-align: left;
+  transition: border-color var(--transition);
 }
-.pv-step:hover { border-color: var(--accent2); transform: translateY(-2px); box-shadow: var(--shadow); }
-.pv-icon { font-size: 26px; margin-bottom: 8px; }
-.pv-name { font-size: 13px; font-weight: 700; color: var(--accent2); margin-bottom: 4px; }
-.pv-desc { font-size: 11px; color: var(--text2); line-height: 1.5; }
-.pv-arrow { display: flex; align-items: center; color: var(--text3); font-size: 18px; flex-shrink: 0; }
+.pv-step:hover { border-color: var(--border-hover); }
+.pv-icon { font-size: 18px; margin-bottom: var(--sp-2); }
+.pv-name {
+  font-size: var(--fs-3);
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.pv-desc { font-size: var(--fs-1); color: var(--text2); line-height: 1.6; }
+.pv-arrow {
+  display: flex;
+  align-items: center;
+  color: var(--text3);
+  font-size: var(--fs-3);
+  flex-shrink: 0;
+  opacity: .6;
+}
 
-/* ── Agent cards ── */
+/* ── Agent 卡片 ── */
 .agent-row {
   display: flex;
-  gap: 12px;
+  gap: var(--sp-2);
   align-items: stretch;
   flex-wrap: wrap;
 }
@@ -79,16 +96,24 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 18px;
-  position: relative;
-  transition: all var(--transition);
+  padding: var(--sp-4);
+  transition: border-color var(--transition);
 }
-.agent-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: var(--shadow); }
-.agent-card .agent-icon { font-size: 26px; margin-bottom: 8px; }
-.agent-card .agent-name { font-size: 13px; font-weight: 700; color: var(--accent); margin-bottom: 4px; }
-.agent-card .agent-role { font-size: 11px; color: var(--text2); margin-bottom: 10px; line-height: 1.5; }
+.agent-card:hover { border-color: var(--border-hover); }
+.agent-card .agent-icon { font-size: 18px; margin-bottom: var(--sp-2); }
+.agent-card .agent-name {
+  font-size: var(--fs-3);
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+.agent-card .agent-role {
+  font-size: var(--fs-2);
+  color: var(--text2);
+  margin-bottom: var(--sp-2);
+  line-height: 1.6;
+}
 .agent-card .agent-tools {
-  margin-top: 8px;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
@@ -97,182 +122,63 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
+  font-size: var(--fs-3);
   color: var(--text3);
   flex-shrink: 0;
-  width: 24px;
+  width: 16px;
+  opacity: .6;
 }
 .tool-tag {
-  font-size: 10px;
-  padding: 2px 7px;
-  background: rgba(108,140,255,.08);
-  color: var(--accent);
-  border-radius: 12px;
-  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-size: var(--fs-1);
+  padding: 1px 7px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  color: var(--text2);
+  border-radius: var(--radius-sm);
+  font-family: 'SF Mono', 'Fira Code', Consolas, monospace;
 }
 .intent-chain {
-  font-size: 10px;
+  font-size: var(--fs-1);
   color: var(--text2);
-  line-height: 1.8;
+  line-height: 1.9;
   width: 100%;
-  font-family: 'SF Mono', 'Fira Code', monospace;
+  font-family: 'SF Mono', 'Fira Code', Consolas, monospace;
 }
-.ic-label { color: var(--accent2); font-weight: 600; }
+.ic-label { color: var(--accent); font-weight: 600; }
 
-/* ── Retrieval chain ── */
-.retrieval-chain {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.rc-node {
-  flex: 1;
-  min-width: 100px;
+/* ── 说明框 ── */
+.routing-examples {
+  margin-top: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 12px;
-  text-align: center;
-  transition: all var(--transition);
-}
-.rc-node:hover { border-color: var(--warn); transform: translateY(-2px); }
-.rc-icon { font-size: 20px; margin-bottom: 4px; }
-.rc-name { font-size: 11px; font-weight: 700; color: var(--warn); margin-bottom: 4px; }
-.rc-detail { font-size: 10px; color: var(--text3); line-height: 1.5; }
-.rc-plus { color: var(--text3); font-size: 16px; font-weight: 700; flex-shrink: 0; }
-.rc-arrow { color: var(--text3); opacity: .4; font-size: 18px; flex-shrink: 0; }
-
-/* ── Hallucination guard layers ── */
-.guard-layers { display: flex; flex-direction: column; gap: 8px; }
-.gl-row { display: flex; align-items: center; gap: 12px; }
-.gl-bar-wrap {
-  width: 80px;
-  height: 5px;
-  background: var(--surface2);
-  border-radius: 3px;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-.gl-bar { height: 100%; border-radius: 3px; }
-.gl-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 11px;
-  flex-wrap: wrap;
-}
-.gl-name { font-weight: 600; color: var(--text); min-width: 80px; }
-.gl-weight { color: var(--accent); font-weight: 700; min-width: 32px; }
-.gl-desc { color: var(--text2); flex: 1; min-width: 180px; }
-
-/* ── KB live panel ── */
-.kb-live-grid {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.kbl-item {
-  display: flex;
-  flex-direction: column;
-  padding: 10px 16px;
-  background: var(--surface2);
-  border-radius: var(--radius-sm);
-  min-width: 100px;
-}
-.kbl-label { font-size: 10px; color: var(--text3); margin-bottom: 3px; text-transform: uppercase; letter-spacing: .5px; }
-.kbl-item strong { font-size: 14px; color: var(--accent2); }
-
-/* ── Routing examples box ── */
-.routing-examples {
-  margin-top: 20px;
-  padding: 14px 18px;
-  background: var(--surface2);
-  border-radius: var(--radius);
-  font-size: 12px;
+  font-size: var(--fs-2);
   color: var(--text2);
-  line-height: 1.8;
+  line-height: 1.9;
 }
-.routing-examples strong { color: var(--text); }
+.routing-examples strong { color: var(--text); font-weight: 600; }
 
-/* ── Judgment pipeline caption ── */
 .pipe-caption {
-  margin-top: 10px;
-  padding: 10px 14px;
-  background: var(--surface2);
+  margin-top: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-left: 2px solid var(--accent);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: var(--fs-2);
   color: var(--text2);
-  line-height: 1.7;
+  line-height: 1.8;
 }
-.pipe-caption strong { color: var(--text); }
+.pipe-caption strong { color: var(--text); font-weight: 600; }
 
-/* ── Verdict loop backflow banner ── */
 .loop-back {
-  margin-top: 10px;
-  padding: 10px 14px;
-  border: 1px dashed rgba(78, 205, 196, .35);
-  border-radius: var(--radius);
-  background: rgba(78, 205, 196, .05);
-  font-size: 11px;
-  color: var(--accent2);
-  line-height: 1.7;
-}
-
-/* ── Support capabilities (collapsed by default) ── */
-.ov-support {
-  margin-bottom: 28px;
+  margin-top: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: var(--surface);
-  overflow: hidden;
-}
-.ov-support summary {
-  cursor: pointer;
-  padding: 14px 18px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--fs-2);
   color: var(--text2);
-  letter-spacing: .5px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  list-style: none;
-  transition: color var(--transition), background var(--transition);
-}
-.ov-support summary::-webkit-details-marker { display: none; }
-.ov-support summary::before {
-  content: '▸';
-  color: var(--accent);
-  display: inline-block;
-  transition: transform var(--transition);
-}
-.ov-support[open] summary::before { transform: rotate(90deg); }
-.ov-support summary:hover { color: var(--text); background: var(--surface2); }
-.ov-support-hint {
-  margin-left: auto;
-  font-size: 10px;
-  font-weight: 400;
-  color: var(--text3);
-}
-.ov-support-body {
-  padding: 4px 18px 18px;
-  border-top: 1px solid var(--border);
-}
-.ov-subtitle {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text2);
-  text-transform: uppercase;
-  letter-spacing: .5px;
-  margin: 18px 0 10px;
-  display: flex;
-  align-items: center;
-}
-.ov-note {
-  font-size: 10px;
-  color: var(--text3);
-  margin-top: 8px;
-  line-height: 1.7;
+  line-height: 1.8;
 }

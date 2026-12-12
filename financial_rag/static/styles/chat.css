@@ -16,14 +16,14 @@
   margin-bottom: 8px;
 }
 .chat-current-title {
-  font-size: 12px;
+  font-size: var(--fs-2);
   font-weight: 600;
   color: var(--text2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-current-head .chat-close { flex-shrink: 0; font-size: 10px; color: var(--text3); cursor: pointer; background: none; border: none; padding: 0; }
+.chat-current-head .chat-close { flex-shrink: 0; font-size: var(--fs-1); color: var(--text3); cursor: pointer; background: none; border: none; padding: 0; }
 .chat-current-head .chat-close:hover { color: var(--accent); }
 
 /* ── Chat main area ── */
@@ -55,8 +55,8 @@
 .chat-msg {
   max-width: 88%;
   padding: 10px 14px;
-  border-radius: 14px;
-  font-size: 13px;
+  border-radius: var(--radius-lg);
+  font-size: var(--fs-3);
   line-height: 1.7;
   animation: msgIn .2s ease;
 }
@@ -74,10 +74,10 @@
   border-bottom-left-radius: 4px;
 }
 .chat-msg.assistant h2,
-.chat-msg.assistant h3 { font-size: 14px; margin: 10px 0 6px; color: var(--accent2); }
+.chat-msg.assistant h3 { font-size: var(--fs-4); margin: 10px 0 6px; color: var(--accent2); }
 .chat-msg.assistant strong { color: var(--accent); }
-.chat-msg.assistant code { background: rgba(0,0,0,.3); padding: 1px 4px; border-radius: 3px; font-size: 12px; }
-.chat-msg .msg-time { font-size: 10px; opacity: .4; margin-top: 4px; }
+.chat-msg.assistant code { background: rgba(0,0,0,.3); padding: 1px 4px; border-radius: var(--radius-sm); font-size: var(--fs-2); }
+.chat-msg .msg-time { font-size: var(--fs-1); opacity: .4; margin-top: 4px; }
 
 /* ── 历史消息元信息行（Guard 徽章 / 来源数 / 耗时）── */
 .msg-meta-row {
@@ -87,7 +87,7 @@
   gap: 6px;
   margin-top: 8px;
 }
-.msg-meta-time { font-size: 10px; color: var(--text3); }
+.msg-meta-time { font-size: var(--fs-1); color: var(--text3); }
 
 /* ── 追问质量条（开卷追问质量闭环）── */
 .fu-quality {
@@ -113,20 +113,20 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: var(--fs-1);
   font-weight: 600;
   padding: 2px 8px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   border: 1px solid;
   white-space: nowrap;
 }
 .fuq-badge-neutral { color: var(--text2); border-color: var(--border); background: var(--surface3); }
-.fuq-badge-sm { font-size: 10px; padding: 1px 6px; }
-.fuq-expand { font-size: 11px; color: var(--text3); white-space: nowrap; display: flex; align-items: center; gap: 4px; }
+.fuq-badge-sm { font-size: var(--fs-1); padding: 1px 6px; }
+.fuq-expand { font-size: var(--fs-1); color: var(--text3); white-space: nowrap; display: flex; align-items: center; gap: 4px; }
 .fu-quality-header.open .fuq-expand { color: var(--accent); }
-.fu-quality-body { padding: 12px; font-size: 12px; color: var(--text2); }
+.fu-quality-body { padding: 12px; font-size: var(--fs-2); color: var(--text2); }
 .fuq-section-title {
-  font-size: 12px;
+  font-size: var(--fs-2);
   font-weight: 600;
   color: var(--text);
   margin: 4px 0 8px;
@@ -143,11 +143,11 @@
   border-radius: var(--radius-sm);
   border-left: 3px solid var(--accent);
 }
-.fuq-src-idx { font-size: 11px; font-weight: 700; color: var(--accent); flex-shrink: 0; font-family: 'SF Mono', 'Fira Code', monospace; }
+.fuq-src-idx { font-size: var(--fs-1); font-weight: 700; color: var(--accent); flex-shrink: 0; font-family: 'SF Mono', 'Fira Code', monospace; }
 .fuq-src-body { flex: 1; min-width: 0; }
-.fuq-src-text { font-size: 12px; color: var(--text); line-height: 1.6; }
-.fuq-src-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--text3); margin-top: 4px; }
-.fuq-empty { font-size: 11px; color: var(--text3); padding: 8px 10px; background: var(--surface2); border-radius: var(--radius-sm); }
+.fuq-src-text { font-size: var(--fs-2); color: var(--text); line-height: 1.6; }
+.fuq-src-meta { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-1); color: var(--text3); margin-top: 4px; }
+.fuq-empty { font-size: var(--fs-1); color: var(--text3); padding: 8px 10px; background: var(--surface2); border-radius: var(--radius-sm); }
 
 /* 质量条内复用评分卡层得分条（qs-* 定义于 query.css），收紧间距 */
 .fu-quality-body .qs-layers { margin-top: 4px; }
@@ -173,7 +173,7 @@
   padding: 12px 14px;
   background: var(--surface2);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: var(--fs-2);
   margin-bottom: 6px;
   transition: background var(--transition);
 }
@@ -184,6 +184,6 @@
   justify-content: space-between;
   margin-bottom: 4px;
 }
-.history-item .history-topic { font-weight: 600; font-size: 13px; }
-.history-item .history-verdict { font-size: 11px; font-weight: 600; }
-.history-item .history-time { font-size: 10px; color: var(--text3); margin-top: 4px; }
+.history-item .history-topic { font-weight: 600; font-size: var(--fs-3); }
+.history-item .history-verdict { font-size: var(--fs-1); font-weight: 600; }
+.history-item .history-time { font-size: var(--fs-1); color: var(--text3); margin-top: 4px; }

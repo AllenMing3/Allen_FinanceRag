@@ -18,14 +18,14 @@
   gap: 8px;
 }
 .dir-header .dir-label {
-  font-size: 14px;
+  font-size: var(--fs-4);
   font-weight: 600;
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.dir-header .dir-label .dir-icon { font-size: 18px; }
-.dir-header .dir-path { font-size: 11px; color: var(--text3); margin-left: 4px; }
+.dir-header .dir-label .dir-icon { font-size: var(--fs-5); }
+.dir-header .dir-path { font-size: var(--fs-1); color: var(--text3); margin-left: 4px; }
 .dir-files {
   margin-top: 10px;
   padding-top: 10px;
@@ -35,9 +35,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-2);
   padding: 5px 4px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   transition: background var(--transition);
 }
 .dir-file:hover { background: var(--surface2); }
@@ -48,7 +48,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.dir-file .file-size { color: var(--text3); flex-shrink: 0; font-size: 11px; }
+.dir-file .file-size { color: var(--text3); flex-shrink: 0; font-size: var(--fs-1); }
 .dir-file .file-preview-btn {
   flex-shrink: 0;
   color: var(--accent);
@@ -57,22 +57,22 @@
   transition: opacity var(--transition);
   background: none;
   border: none;
-  font-size: 12px;
+  font-size: var(--fs-2);
   padding: 2px 6px;
 }
 .dir-file .file-preview-btn:hover { opacity: 1; }
 
 /* ── 文件导入状态徽章（已导入 / 待分析 / 未导入）── */
 .file-status {
-  font-size: 10px;
+  font-size: var(--fs-1);
   padding: 1px 7px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   font-weight: 600;
   flex-shrink: 0;
   white-space: nowrap;
 }
-.file-status.fs-ok { color: var(--ok); background: rgba(107,203,119,.1); border: 1px solid rgba(107,203,119,.25); }
-.file-status.fs-warn { color: var(--warn); background: rgba(255,217,61,.08); border: 1px solid rgba(255,217,61,.25); }
+.file-status.fs-ok { color: var(--ok); background: rgba(95,191,127,.1); border: 1px solid rgba(95,191,127,.25); }
+.file-status.fs-warn { color: var(--warn); background: rgba(227,179,65,.08); border: 1px solid rgba(227,179,65,.25); }
 .file-status.fs-new { color: var(--text3); background: var(--surface2); border: 1px solid var(--border); }
 .dir-file.is-imported .file-name { color: var(--text2); }
 
@@ -85,12 +85,12 @@
   margin-bottom: 6px;
   flex-wrap: wrap;
 }
-.dir-sel-all { font-size: 11px; cursor: pointer; display: flex; align-items: center; gap: 4px; color: var(--text2); }
-.dir-sel-count { font-size: 11px; color: var(--text3); }
+.dir-sel-all { font-size: var(--fs-1); cursor: pointer; display: flex; align-items: center; gap: 4px; color: var(--text2); }
+.dir-sel-count { font-size: var(--fs-1); color: var(--text3); }
 
 /* ── 分析模式说明 ── */
 .mode-hint {
-  font-size: 11px;
+  font-size: var(--fs-1);
   color: var(--text3);
   margin: -8px 0 12px;
   padding: 0 4px;
@@ -104,7 +104,7 @@
   border-radius: var(--radius-sm);
   background: var(--surface2);
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 .ingest-result .ir-summary { font-weight: 600; color: var(--text); margin-bottom: 6px; }
 .ingest-result .ir-file {
@@ -112,7 +112,7 @@
   align-items: center;
   gap: 8px;
   padding: 3px 0;
-  font-size: 11px;
+  font-size: var(--fs-1);
 }
 .ingest-result .ir-name {
   flex: 1;
@@ -122,7 +122,7 @@
   white-space: nowrap;
 }
 .ingest-result .ir-nums { color: var(--text3); flex-shrink: 0; }
-.ingest-result .ir-note { font-size: 11px; color: var(--text3); margin-top: 6px; line-height: 1.5; }
+.ingest-result .ir-note { font-size: var(--fs-1); color: var(--text3); margin-top: 6px; line-height: 1.5; }
 
 /* ── Import mode toggle ── */
 .mode-toggle {
@@ -135,7 +135,7 @@
   margin-bottom: 14px;
 }
 .mode-toggle label {
-  font-size: 12px;
+  font-size: var(--fs-2);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -154,7 +154,7 @@
 .ingest-progress .progress-text {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--fs-2);
   color: var(--text2);
   margin-bottom: 6px;
 }
@@ -168,7 +168,7 @@
   margin-top: 4px;
   background: var(--bg);
   border-radius: var(--radius-sm);
-  font-size: 11px;
+  font-size: var(--fs-1);
   font-family: 'SF Mono', 'Fira Code', monospace;
   white-space: pre-wrap;
   max-height: 180px;
@@ -188,17 +188,17 @@
   display: flex;
   gap: 10px;
   align-items: flex-start;
-  font-size: 12px;
+  font-size: var(--fs-2);
   transition: background var(--transition);
 }
 .doc-item:hover { background: var(--surface3); }
-.doc-item .doc-meta { color: var(--text3); font-size: 10px; white-space: nowrap; }
+.doc-item .doc-meta { color: var(--text3); font-size: var(--fs-1); white-space: nowrap; }
 .doc-item .doc-text { flex: 1; line-height: 1.5; }
 .doc-source-tag {
   display: inline-block;
   padding: 1px 7px;
-  border-radius: 4px;
-  font-size: 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-1);
   background: rgba(108,140,255,.1);
   color: var(--accent);
   margin-right: 6px;
@@ -212,7 +212,7 @@
   padding: 8px 12px;
   background: var(--surface2);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: var(--fs-2);
   margin-bottom: 4px;
   transition: background var(--transition);
 }
@@ -239,8 +239,8 @@
   border-color: var(--accent);
   background: rgba(108,140,255,.06);
 }
-.upload-hint { font-size: 13px; color: var(--text2); }
-.upload-formats { font-size: 11px; color: var(--text3); margin-top: 6px; }
+.upload-hint { font-size: var(--fs-3); color: var(--text2); }
+.upload-formats { font-size: var(--fs-1); color: var(--text3); margin-top: 6px; }
 .upload-link {
   color: var(--accent);
   cursor: pointer;
@@ -254,14 +254,14 @@
   background: var(--surface2);
   border-radius: var(--radius-sm);
   margin-bottom: 4px;
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 .upload-file .uf-name { flex: 1; color: var(--text); }
-.upload-file .uf-size { color: var(--text3); font-size: 11px; }
+.upload-file .uf-size { color: var(--text3); font-size: var(--fs-1); }
 .upload-file .uf-remove {
   cursor: pointer;
   color: var(--text3);
-  font-size: 14px;
+  font-size: var(--fs-4);
   transition: color var(--transition);
 }
 .upload-file .uf-remove:hover { color: var(--danger); }

@@ -16,7 +16,7 @@
 .az-tab {
   padding: 12px 24px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-3);
   font-weight: 600;
   color: var(--text2);
   border-bottom: 2px solid transparent;
@@ -27,11 +27,11 @@
 .az-tab.active {
   color: var(--accent);
   border-bottom-color: var(--accent);
-  background: linear-gradient(180deg, rgba(108,140,255,.1), transparent);
+  background: var(--accent-soft);
 }
 .az-tab .az-tab-sub {
   display: block;
-  font-size: 10px;
+  font-size: var(--fs-1);
   font-weight: 400;
   color: var(--text3);
   margin-top: 2px;
@@ -41,7 +41,7 @@
 .az-input-body textarea.input {
   width: 100%;
   min-height: 128px;
-  font-size: 13px;
+  font-size: var(--fs-3);
   line-height: 1.7;
 }
 .az-run-row {
@@ -51,9 +51,9 @@
   margin-top: 12px;
   flex-wrap: wrap;
 }
-.az-run-btn { padding: 10px 28px; font-size: 14px; }
+.az-run-btn { padding: 10px 28px; font-size: var(--fs-4); }
 .az-hint {
-  font-size: 11px;
+  font-size: var(--fs-1);
   color: var(--text3);
   line-height: 1.7;
   margin-top: 10px;
@@ -88,38 +88,38 @@
   flex-wrap: wrap;
   margin-bottom: 12px;
 }
-.az-hero .verdict-badge { font-size: 18px; padding: 7px 26px; }
+.az-hero .verdict-badge { font-size: var(--fs-5); padding: 7px 26px; }
 .az-mag {
   font-size: 34px;
   font-weight: 800;
   letter-spacing: -.6px;
   line-height: 1.2;
 }
-.az-mag-sub { font-size: 12px; color: var(--text2); margin-top: 6px; }
+.az-mag-sub { font-size: var(--fs-2); color: var(--text2); margin-top: 6px; }
 .az-mag-sub code { color: var(--text3); }
-.az-basis { font-size: 12px; line-height: 1.7; margin-top: 10px; color: var(--text); }
-.az-trans { font-size: 11px; color: var(--text2); margin-top: 4px; line-height: 1.6; }
-.az-minor-note { font-size: 13px; color: var(--text2); line-height: 1.8; }
-.az-reasons { font-size: 11px; color: var(--text3); line-height: 1.7; margin-top: 8px; }
+.az-basis { font-size: var(--fs-2); line-height: 1.7; margin-top: 10px; color: var(--text); }
+.az-trans { font-size: var(--fs-1); color: var(--text2); margin-top: 4px; line-height: 1.6; }
+.az-minor-note { font-size: var(--fs-3); color: var(--text2); line-height: 1.8; }
+.az-reasons { font-size: var(--fs-1); color: var(--text3); line-height: 1.7; margin-top: 8px; }
 .az-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .az-chip {
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   padding: 2px 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: rgba(15,17,23,.45);
+  background: var(--surface2);
   color: var(--text2);
   white-space: nowrap;
 }
 .az-hero-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .az-side-card {
   padding: 12px 14px;
-  background: rgba(15,17,23,.45);
+  background: var(--surface2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 .az-side-title {
-  font-size: 11px;
+  font-size: var(--fs-1);
   font-weight: 600;
   color: var(--text2);
   margin-bottom: 6px;
@@ -128,16 +128,16 @@
   gap: 6px;
   flex-wrap: wrap;
 }
-.az-side-event { font-size: 13px; font-weight: 600; line-height: 1.6; }
-.az-side-sub { font-size: 11px; color: var(--text2); margin-top: 4px; line-height: 1.6; }
-.az-side-note { font-size: 10px; color: var(--text3); margin-top: 6px; line-height: 1.5; }
+.az-side-event { font-size: var(--fs-3); font-weight: 600; line-height: 1.6; }
+.az-side-sub { font-size: var(--fs-1); color: var(--text2); margin-top: 4px; line-height: 1.6; }
+.az-side-note { font-size: var(--fs-1); color: var(--text3); margin-top: 6px; line-height: 1.5; }
 
 /* ── 元信息条（耗时/重试/入库，弱化但可见）── */
 .az-meta-strip {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
-  font-size: 11px;
+  font-size: var(--fs-1);
   color: var(--text3);
   margin: 0 2px 16px;
 }
@@ -145,7 +145,7 @@
 /* ── 分节标题：标题 + 渐隐分隔线 ── */
 .az-block { margin-bottom: 18px; }
 .az-block-title {
-  font-size: 13px;
+  font-size: var(--fs-3);
   font-weight: 700;
   color: var(--text);
   margin-bottom: 10px;
@@ -157,7 +157,7 @@
   content: '';
   flex: 1;
   height: 1px;
-  background: linear-gradient(90deg, var(--border), transparent);
+  background: var(--border);
 }
 
 /* ── 判定依据（引言式）── */
@@ -167,7 +167,7 @@
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: var(--fs-3);
   line-height: 1.8;
 }
 
@@ -185,16 +185,16 @@
   border-radius: var(--radius);
   transition: border-color var(--transition), transform var(--transition);
 }
-.az-impact-card:hover { transform: translateY(-2px); }
+.az-impact-card:hover { border-color: var(--border-hover); }
 .az-impact-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--fs-2);
   font-weight: 600;
   margin-bottom: 6px;
 }
-.az-impact-desc { font-size: 11.5px; color: var(--text2); line-height: 1.65; }
+.az-impact-desc { font-size: var(--fs-2); color: var(--text2); line-height: 1.65; }
 
 /* ── 关键信号：独立卡片行 + 原文依据 ── */
 .az-signal {
@@ -207,9 +207,9 @@
   border-radius: var(--radius-sm);
   margin-bottom: 6px;
 }
-.az-signal-text { flex: 1; font-size: 12.5px; line-height: 1.65; }
-.az-signal-evidence { font-size: 11px; color: var(--text3); margin-top: 4px; line-height: 1.6; }
-.az-signal-arrow { font-size: 11px; font-weight: 700; flex-shrink: 0; padding-top: 2px; }
+.az-signal-text { flex: 1; font-size: var(--fs-3); line-height: 1.65; }
+.az-signal-evidence { font-size: var(--fs-1); color: var(--text3); margin-top: 4px; line-height: 1.6; }
+.az-signal-arrow { font-size: var(--fs-1); font-weight: 700; flex-shrink: 0; padding-top: 2px; }
 
 /* ── 双栏正文：左分析主线 / 右信号与风险 ── */
 .az-columns {
@@ -233,7 +233,7 @@
   top: 4px;
 }
 .az-watch-title {
-  font-size: 13px;
+  font-size: var(--fs-3);
   font-weight: 700;
   color: var(--text);
   padding-bottom: 8px;
@@ -242,43 +242,43 @@
 }
 .az-watch-sec { margin-bottom: 14px; }
 .az-watch-sec:last-child { margin-bottom: 0; }
-.az-watch-sub { font-size: 11px; font-weight: 600; color: var(--text2); margin-bottom: 6px; }
-.az-watch-item { font-size: 12px; color: var(--text2); line-height: 1.7; padding: 2px 0; }
+.az-watch-sub { font-size: var(--fs-1); font-weight: 600; color: var(--text2); margin-bottom: 6px; }
+.az-watch-item { font-size: var(--fs-2); color: var(--text2); line-height: 1.7; padding: 2px 0; }
 .az-watch-card .az-signal { background: var(--surface2); }
 .az-watch-card .az-signal:last-child { margin-bottom: 0; }
 
 /* ── 技术明细（折叠，弱化）── */
 .az-tech {
-  border: 1px dashed var(--border);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 10px 14px;
-  background: rgba(35,38,54,.35);
+  background: var(--surface2);
   margin-bottom: 14px;
 }
 .az-tech summary {
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--fs-1);
   font-weight: 600;
   color: var(--text3);
   user-select: none;
 }
 .az-tech summary:hover { color: var(--text2); }
-.az-tech-body { font-size: 11px; color: var(--text2); line-height: 1.8; margin-top: 8px; }
+.az-tech-body { font-size: var(--fs-1); color: var(--text2); line-height: 1.8; margin-top: 8px; }
 
 /* ── 警告条 ── */
 .az-warn {
-  font-size: 11px;
+  font-size: var(--fs-1);
   color: var(--warn);
   line-height: 1.6;
   margin-top: 6px;
 }
 .az-warn-box {
-  font-size: 11px;
+  font-size: var(--fs-1);
   color: var(--warn);
   line-height: 1.7;
   padding: 8px 12px;
-  background: rgba(255,217,61,.06);
-  border: 1px solid rgba(255,217,61,.18);
+  background: rgba(227,179,65,.06);
+  border: 1px solid rgba(227,179,65,.18);
   border-radius: var(--radius-sm);
   margin-bottom: 14px;
 }
@@ -296,9 +296,9 @@
   border-left: 3px solid var(--border);
   border-radius: var(--radius);
 }
-.az-subtopic-name { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.az-subtopic-desc { font-size: 11px; color: var(--text2); line-height: 1.65; }
-.az-subtopic-evidence { font-size: 10px; color: var(--text3); margin-top: 5px; line-height: 1.5; }
+.az-subtopic-name { font-size: var(--fs-3); font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.az-subtopic-desc { font-size: var(--fs-1); color: var(--text2); line-height: 1.65; }
+.az-subtopic-evidence { font-size: var(--fs-1); color: var(--text3); margin-top: 5px; line-height: 1.5; }
 .az-player {
   display: flex;
   align-items: center;
@@ -308,19 +308,19 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   margin-bottom: 6px;
-  font-size: 12px;
+  font-size: var(--fs-2);
 }
 .az-player-name { font-weight: 600; min-width: 90px; }
-.az-player-role { flex: 1; color: var(--text2); font-size: 11px; }
+.az-player-role { flex: 1; color: var(--text2); font-size: var(--fs-1); }
 .az-callout {
   padding: 12px 16px;
   border-radius: var(--radius);
   border: 1px solid;
   margin-bottom: 12px;
-  font-size: 12px;
+  font-size: var(--fs-2);
   line-height: 1.7;
 }
-.az-callout-title { font-size: 12px; font-weight: 600; margin-bottom: 5px; }
+.az-callout-title { font-size: var(--fs-2); font-weight: 600; margin-bottom: 5px; }
 
 /* ── 操作节奏参考卡（关注窗口 / 兑现条件 / 离场条件） ── */
 .az-plan {
@@ -332,21 +332,21 @@
   border-radius: var(--radius);
 }
 .az-plan-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.az-plan-title { font-size: 13px; font-weight: 600; }
-.az-plan-stance { font-size: 11px; font-weight: 600; }
+.az-plan-title { font-size: var(--fs-3); font-weight: 600; }
+.az-plan-stance { font-size: var(--fs-1); font-weight: 600; }
 .az-plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .az-plan-col { min-width: 0; }
-.az-plan-col-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
-.az-plan-item { font-size: 12px; line-height: 1.65; color: var(--text2); margin-bottom: 6px; }
-.az-plan-basis { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
-.az-plan-bound { font-size: 11px; line-height: 1.6; color: var(--text3); margin-top: 6px; }
+.az-plan-col-title { font-size: var(--fs-2); font-weight: 600; margin-bottom: 6px; }
+.az-plan-item { font-size: var(--fs-2); line-height: 1.65; color: var(--text2); margin-bottom: 6px; }
+.az-plan-basis { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.az-plan-bound { font-size: var(--fs-1); line-height: 1.6; color: var(--text3); margin-top: 6px; }
 
 /* ── 结论卡：一句话结论 + 异常一行 + 行动块 ── */
 .az-hero-line {
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px dashed var(--border);
-  font-size: 13.5px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-3);
   line-height: 1.75;
   color: var(--text);
 }
@@ -356,42 +356,42 @@
   gap: 8px;
   flex-wrap: wrap;
   margin-top: 10px;
-  font-size: 11px;
+  font-size: var(--fs-1);
   color: var(--warn);
 }
 .az-flags-btn {
-  font-size: 10.5px;
+  font-size: var(--fs-1);
   padding: 1px 9px;
   border-radius: 999px;
-  border: 1px solid rgba(255,217,61,.35);
+  border: 1px solid rgba(227,179,65,.35);
   background: transparent;
   color: var(--warn);
   cursor: pointer;
   transition: all var(--transition);
 }
-.az-flags-btn:hover { background: rgba(255,217,61,.12); }
+.az-flags-btn:hover { background: rgba(227,179,65,.12); }
 .az-action {
   display: flex;
   flex-direction: column;
   gap: 6px;
   height: 100%;
   padding: 14px 16px;
-  background: rgba(15,17,23,.5);
+  background: var(--surface2);
   border: 1px solid var(--border);
   border-left: 3px solid var(--warn);
   border-radius: var(--radius);
 }
-.az-action-title { font-size: 11px; font-weight: 700; color: var(--text2); letter-spacing: .3px; }
-.az-action-due { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text2); }
-.az-action-due strong { font-size: 17px; font-weight: 700; color: var(--text); letter-spacing: -.2px; }
-.az-action-due span { font-size: 10.5px; color: var(--text3); }
-.az-action-node { font-size: 12px; line-height: 1.6; color: var(--text); }
+.az-action-title { font-size: var(--fs-1); font-weight: 700; color: var(--text2); letter-spacing: .3px; }
+.az-action-due { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-2); color: var(--text2); }
+.az-action-due strong { font-size: var(--fs-5); font-weight: 700; color: var(--text); letter-spacing: -.2px; }
+.az-action-due span { font-size: var(--fs-1); color: var(--text3); }
+.az-action-node { font-size: var(--fs-2); line-height: 1.6; color: var(--text); }
 .az-action-btn { align-self: flex-start; margin-top: 4px; }
 .az-action-mkt {
   margin-top: auto;
   padding-top: 8px;
-  border-top: 1px dashed var(--border);
-  font-size: 11px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-1);
   color: var(--accent2);
 }
 
@@ -406,32 +406,32 @@
   flex-wrap: wrap;
   padding: 8px 14px;
   margin: 0 0 10px;
-  background: linear-gradient(180deg, #1d2130, var(--surface));
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
 }
-.az-navbar .verdict-badge { font-size: 11px; padding: 2px 11px; }
-.az-nav-mag { font-size: 12.5px; font-weight: 700; }
-.az-nav-due { font-size: 11px; color: var(--text2); }
+.az-navbar .verdict-badge { font-size: var(--fs-1); padding: 2px 11px; }
+.az-nav-mag { font-size: var(--fs-3); font-weight: 700; }
+.az-nav-due { font-size: var(--fs-1); color: var(--text2); }
 .az-nav-secs { display: flex; gap: 4px; margin-left: auto; }
 .az-nav-sec {
   width: 26px;
   height: 26px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface2);
   color: var(--text2);
-  font-size: 13px;
+  font-size: var(--fs-3);
   cursor: pointer;
   transition: all var(--transition);
 }
-.az-nav-sec:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
-.az-nav-sec.active { background: rgba(108,140,255,.18); border-color: var(--accent); color: var(--accent); }
+.az-nav-sec:hover { border-color: var(--accent); color: var(--accent); }
+.az-nav-sec.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
 .az-nav-all, .az-nav-top {
-  font-size: 11px;
+  font-size: var(--fs-1);
   padding: 4px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text2);
@@ -439,7 +439,7 @@
   transition: all var(--transition);
 }
 .az-nav-all:hover, .az-nav-top:hover { color: var(--text); border-color: var(--border-hover); }
-.az-readpath { font-size: 11px; color: var(--text3); line-height: 1.7; margin: 0 2px 12px; }
+.az-readpath { font-size: var(--fs-1); color: var(--text3); line-height: 1.7; margin: 0 2px 12px; }
 .az-readpath strong { color: var(--text2); font-weight: 600; }
 
 /* ── 编号分段（单开手风琴）：段头自带摘要，收起也能扫到要点 ── */
@@ -465,21 +465,21 @@
   flex-shrink: 0;
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: var(--fs-3);
   background: var(--surface2);
   color: var(--text2);
   border: 1px solid var(--border);
 }
-.az-sec-open .az-sec-num { background: rgba(108,140,255,.16); color: var(--accent); border-color: var(--accent); }
-.az-sec-title { flex-shrink: 0; font-size: 13px; font-weight: 700; color: var(--text); }
+.az-sec-open .az-sec-num { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.az-sec-title { flex-shrink: 0; font-size: var(--fs-3); font-weight: 700; color: var(--text); }
 .az-sec-summary {
   flex: 1;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: var(--fs-2);
   color: var(--text3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -488,14 +488,14 @@
 .az-sec-open .az-sec-summary { color: var(--text2); }
 .az-sec-badge {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--fs-1);
   padding: 2px 9px;
   border-radius: 999px;
   background: var(--surface2);
   border: 1px solid var(--border);
   color: var(--text2);
 }
-.az-sec-caret { flex-shrink: 0; font-size: 11px; color: var(--text3); transition: transform var(--transition); }
+.az-sec-caret { flex-shrink: 0; font-size: var(--fs-1); color: var(--text3); transition: transform var(--transition); }
 .az-sec-open .az-sec-caret { transform: rotate(180deg); color: var(--accent); }
 .az-sec-body {
   padding: 14px 16px 16px;
@@ -524,7 +524,7 @@
 .az-clamp-open .az-clamp-text { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .az-clamp-more {
   margin-top: 8px;
-  font-size: 11px;
+  font-size: var(--fs-1);
   padding: 3px 12px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -533,14 +533,14 @@
   cursor: pointer;
   transition: all var(--transition);
 }
-.az-clamp-more:hover { border-color: var(--accent); background: rgba(108,140,255,.12); }
-.az-prose { font-size: 13px; line-height: 1.85; color: var(--text2); border-left-color: var(--border-hover); }
+.az-clamp-more:hover { border-color: var(--accent); background: var(--accent-soft); }
+.az-prose { font-size: var(--fs-3); line-height: 1.85; color: var(--text2); border-left-color: var(--border-hover); }
 
 /* ── 技术明细内部小节 ── */
-.az-tech-all summary { font-size: 11.5px; }
-.az-tech-sec { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.az-tech-all summary { font-size: var(--fs-2); }
+.az-tech-sec { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 .az-tech-sec:first-child { margin-top: 0; padding-top: 0; border-top: none; }
-.az-tech-sec-title { font-size: 11px; font-weight: 600; color: var(--text2); margin-bottom: 5px; }
+.az-tech-sec-title { font-size: var(--fs-1); font-weight: 600; color: var(--text2); margin-bottom: 5px; }
 
 /* ── 响应式 ── */
 @media (max-width: 1200px) {
