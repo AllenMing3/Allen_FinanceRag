@@ -878,6 +878,10 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         # 自研评判：指数温度（非实测，影响面分档）+ 重大性得分 + 下一个节点
         "star50_impact": structured.get("star50_impact"),
         "materiality": materiality or None,
+        # 图谱页签用的结构化底料（additive）：原文信号 + 四维影响。
+        # 缺失/降级时落空容器，前端据此诚实降级为「事件 → 指数」两层，不补造节点。
+        "key_signals": structured.get("key_signals") or [],
+        "impact": structured.get("impact") or {},
         "next_node": structured.get("next_node"),
         # 概率输出层（2026-12 P0）：p_hit / p_big_move，落盘供 Brier 与可靠性分箱
         "probabilities": structured.get("probabilities"),
@@ -912,6 +916,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "degraded": entry["degraded"],
                 "star50_impact": entry["star50_impact"],
                 "materiality": entry["materiality"],
+                "key_signals": entry["key_signals"],
+                "impact": entry["impact"],
                 "next_node": entry["next_node"],
                 "probabilities": entry["probabilities"],
                 "news_fingerprint": fingerprint or dup.get("news_fingerprint", ""),
