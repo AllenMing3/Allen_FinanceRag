@@ -3,18 +3,24 @@ Data layer endpoints — 数据层可观测（横切关注点，独立于 KB CRU
 
 Endpoints:
 - GET  /api/data-layer   → 存储归属清单 + 数据流图 + 实时状态 + 一致性体检（严格只读）
+- GET  /api/market/index → 指数日线点位序列 + 交易日历（严格只读，供研判时间线图）
 - POST /api/market-feed  → 登记用户每日指数 OHLCV / 两市成交额（按日期 upsert，唯一写入口）
 
 GET 不依赖 app_state._state，不触发初始化/重建，启动前也可用。
 """
+from datetime import date
+
 from fastapi import APIRouter, Body, HTTPException
 
 from financial_rag.services.data_layer import get_data_layer_map
 from financial_rag.services.market import (
     DEFAULT_INDEX,
+    INDEX_NAMES,
     MARKET_FEED_PATH,
     append_index_rows,
     append_turnover_rows,
+    get_index_kline,
+    trading_calendar,
 )
 
 router = APIRouter()
@@ -24,6 +30,41 @@ router = APIRouter()
 def data_layer_map():
     """数据层全景：哪个库归谁管、每个操作落进哪几个库、各库当下状态。"""
     return get_data_layer_map()
+
+
+@router.get("/api/market/index")
+def api_market_index(days: int = 365, index_code: str = DEFAULT_INDEX):
+    """指数日线点位序列 + 交易日历（只读）。
+
+    数据源与研判验证同口径：用户每日 feed → mock 兜底，显式标 source。
+    日历供前端把「N 个交易日后」的节点换算成日期；超出 feed 的部分按工作日投影。
+    """
+    days = max(1, min(int(days), 1000))
+    df, source = get_index_kline(index_code, days=days)
+    rows = [
+        {
+            "date": r["date"].strftime("%Y-%m-%d"),
+            "open": round(float(r["open"]), 2),
+            "high": round(float(r["high"]), 2),
+            "low": round(float(r["low"]), 2),
+            "close": round(float(r["close"]), 2),
+            "volume": float(r["volume"]),
+            "amount": float(r["amount"]),
+        }
+        for _, r in df.iterrows()
+    ]
+    cal = trading_calendar(past=days, future=240)
+    return {
+        "index_code": index_code,
+        "index_name": INDEX_NAMES.get(index_code, index_code),
+        "source": source,
+        "count": len(rows),
+        "rows": rows,
+        "latest_date": rows[-1]["date"] if rows else None,
+        "latest_close": rows[-1]["close"] if rows else None,
+        "calendar": cal,
+        "today": date.today().strftime("%Y-%m-%d"),
+    }
 
 
 @router.post("/api/market-feed")

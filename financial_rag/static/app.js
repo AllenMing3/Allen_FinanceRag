@@ -58,7 +58,7 @@ const NAV = [
   { group: '核心研判' },
   { panel: 'analyze', icon: '🧠', label: '深度分析', sub: '科创50 温度 · 话题 · 追问' },
   { panel: 'verdict', icon: '🎯', label: '研判复盘', sub: 'Verify · Review · Hit Rate', count: () => store.verdictDue },
-  { panel: 'graph', icon: '🕸️', label: '图谱', sub: '事件 → 信号 → 影响 → 指数' },
+  { panel: 'graph', icon: '📈', label: '时间线', sub: '点位走势 · 目标带 · 里程碑' },
   { divider: true },
   { group: '查询与数据' },
   { panel: 'query', icon: '🔍', label: '智能查询', sub: '知识库问答 · 深度调研 · K线', count: () => store.queryCount },

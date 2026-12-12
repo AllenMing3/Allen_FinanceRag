@@ -1,212 +1,111 @@
-// FinRAG — graph.js | 预判传导图谱：新闻事件 → 关键信号 → 四维影响 → 科创50 结论 (Vue)
+// FinRAG — graph.js | 研判时间线：指数点位走势 × 目标点位带 × 里程碑 (Vue)
 //
-// 只画台账里真实存在的结构化字段：信号与四维之间没有关联数据，
-// 所以两层并列汇聚到指数，不按关键词硬造边；旧条目缺 key_signals / impact 时
-// 诚实降级为「事件 → 指数」两层。传导路径（star50_impact.transmission）是散文，
-// 本期只进详情侧栏，不拆成边。
-//
-// 布局：y 轴按层固定四档，x 轴力导向（重心牵引 + 同层斥力），初始位置与迭代顺序
-// 完全确定（零随机数），同一条研判每次打开图都一样。
+// 回答的是「这条研判之后指数实际走到哪、目标在哪、路上有哪些节点」：
+//   真实走向 = 用户每日 feed 的指数收盘点位（mock 兜底时显式标注，不冒充真实）
+//   最后目标 = 建档锚点收盘 × 预期幅度区间 → 目标点位带，延伸到结算日
+//   里程碑   = 建档 / 观察窗到期 / 下一节点 / 事件链关联 / 人工裁决 / 终局结算
+// 不画当日涨跌幅（对研判无意义），只给点位与相对锚点的累计变化。
+// 缺数据一律诚实缺席：无锚点不画带、建档后无行情画「待登记」区，绝不补造点位。
 import { apiGet } from './api.js';
-import { store, toast } from './store.js';
+import { store, toast, gotoPanel } from './store.js';
 import { star50Magnitude } from './render.js';
 
-const { ref, reactive, computed, watch, onActivated } = Vue;
+const { ref, reactive, computed, watch, onActivated, onMounted, onBeforeUnmount } = Vue;
 
-const W = 1000;                 // 画布逻辑宽（viewBox 基准）
-const H = 560;                  // 画布逻辑高
-const GAP = 150;                // 同层初始间距
-const ITER = 160;               // 力导向迭代次数（固定 → 结果可复现）
-const X_MIN = 70, X_MAX = W - 70;
-const LAYERS = [
-  { id: 'event', label: '新闻事件', y: 76 },
-  { id: 'signal', label: '关键信号', y: 218 },
-  { id: 'impact', label: '影响维度', y: 360 },
-  { id: 'index', label: '科创50', y: 500 },
-];
-const LAYER_Y = Object.fromEntries(LAYERS.map((l) => [l.id, l.y]));
-const IMPACT_DIMS = [
-  { key: 'industry', label: '行业' }, { key: 'company', label: '公司' },
-  { key: 'tech', label: '技术' }, { key: 'market', label: '市场' },
-];
-const POS = new Set(['positive', 'bullish']);
-const NEG = new Set(['negative', 'bearish']);
+// ── 画布几何（viewBox 逻辑坐标，随容器等比缩放）──
+const VBW = 1240, VBH = 600;
+const P = { x0: 76, x1: 1206, y0: 116, y1: 544 };   // 绘图区
+const LANES = [30, 58, 86];                          // 里程碑旗标三行
+const DAY = 86400000;
+const NS = 'http://www.w3.org/2000/svg';
+const FONT = "'Segoe UI','PingFang SC','Microsoft YaHei',system-ui,sans-serif";
 
-const signOf = (v) => (POS.has(v) ? 1 : NEG.has(v) ? -1 : 0);
-const toneOf = (sign) => (sign > 0 ? 'pos' : sign < 0 ? 'neg' : 'neu');
-const signText = (s) => (s > 0 ? '正向' : s < 0 ? '负向' : '中性');
+// 图专用色板：青蓝=实际走势，琥珀=目标，紫=锚点，品红=关联事件，酸绿=下一节点
+const C = {
+  bg: '#0a0d13', plot: '#0d1119', grid: 'rgba(148,163,184,.10)', gridStrong: 'rgba(148,163,184,.20)',
+  axis: '#5b6678', text: '#e8ebf2', text2: '#98a2b6', text3: '#6a7488',
+  line: '#38bdf8', lineEnd: '#6366f1', post: '#22d3ee', area: 'rgba(56,189,248,.20)',
+  band: '#f5a524', bandFill: 'rgba(245,165,36,.14)', bandEdge: 'rgba(245,165,36,.55)',
+  anchor: '#a78bfa', observe: 'rgba(100,116,139,.10)', pending: 'rgba(148,163,184,.07)',
+  today: '#cbd5e1', node: '#a3e635', chain: '#f472b6', review: '#34d399', due: '#f5a524',
+  up: '#34d399', down: '#fb7185', flat: '#94a3b8',
+};
+
+// ── 小工具 ──
+const pad2 = (n) => String(n).padStart(2, '0');
+const toUTC = (s) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''));
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null;
+};
+const fromUTC = (t) => {
+  const d = new Date(t);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+};
+const md = (t) => fromUTC(t).slice(5);
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
 const clip = (s, n) => {
   const t = String(s === null || s === undefined ? '' : s).replace(/\s+/g, ' ').trim();
   return t.length > n ? t.slice(0, n) + '…' : t;
 };
-const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
-// 标签在 SVG 里没有自动换行/裁剪，宽度按字粗估（中日韩 12，其余 6.5）用于同层防重叠
-const labelWidth = (s) => {
+const price = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(2));
+const signed = (v, d = 2) => (v > 0 ? '+' : '') + Number(v).toFixed(d);
+const textW = (s, fs = 11) => {
   let w = 0;
-  for (const ch of String(s || '')) w += ch.charCodeAt(0) > 255 ? 12 : 6.5;
+  for (const ch of String(s || '')) w += ch.charCodeAt(0) > 255 ? fs : fs * 0.56;
   return w;
 };
+const VERDICT = { bullish: '利好', bearish: '利空', neutral: '中性' };
+const GRADE = { major: '重大', moderate: '温和', minor: '轻微' };
+const RELATION = { reinforce: '增强', weaken: '削弱', override: '覆盖', independent: '独立' };
+const REVIEW = {
+  correct: '判对', wrong: '判错', inconclusive: '无法判定',
+  unfermented: '未发酵/被降温', superseded: '被后续事件覆盖',
+};
+const DIMS = [
+  { key: 'industry', label: '行业' }, { key: 'company', label: '公司' },
+  { key: 'tech', label: '技术' }, { key: 'market', label: '市场' },
+];
 
-// ── 台账条目 → 图（节点 / 边 / 降级说明）──
-function buildGraph(entry) {
-  const nodes = [];
-  const edges = [];
-  const notes = [];
-  const mat = entry.materiality || {};
-  const imp = entry.star50_impact && typeof entry.star50_impact === 'object' ? entry.star50_impact : {};
-  const probs = entry.probabilities || {};
-  const indexSign = signOf(imp.direction || entry.verdict);
-
-  // L0 事件
-  nodes.push({
-    id: 'event', layer: 'event', kind: '新闻事件', sign: 0, r: 26,
-    label: clip(entry.topic || entry.news_excerpt || '新闻事件', 12),
-    title: entry.topic || clip(entry.news_excerpt, 60) || '新闻事件',
-    rows: [
-      { k: '事件类型', v: mat.event_label || mat.event_type || '—' },
-      { k: '重大性', v: mat.score === undefined || mat.score === null ? '—' : `${mat.score} / ${mat.threshold || '—'} 分` },
-      { k: '建档时间', v: (entry.created_at || '').slice(0, 16) || '—' },
-      { k: '判定', v: [entry.verdict === 'bullish' ? '利好' : entry.verdict === 'bearish' ? '利空' : entry.verdict === 'neutral' ? '中性' : (entry.verdict || '—'), entry.verdict_grade ? `（${entry.verdict_grade}）` : ''].join('') },
-    ],
-    text: entry.news_excerpt ? `原文摘要：${entry.news_excerpt}` : '',
-  });
-
-  // L1 信号（降级解析可能给字符串数组，两种形状都接）
-  const rawSignals = Array.isArray(entry.key_signals) ? entry.key_signals : [];
-  const signals = rawSignals.map((s, i) => {
-    const o = (s && typeof s === 'object') ? s : { signal: String(s || '') };
-    const sev = num(o.severity);
-    const sevN = sev === null ? 0 : Math.max(1, Math.min(5, Math.round(sev)));
-    const sign = signOf(o.type);
-    return {
-      id: `sig-${i}`, layer: 'signal', kind: '关键信号', sign,
-      r: sevN ? 10 + sevN * 3 : 16,
-      w: sevN ? 1 + sevN * 0.5 : 2,
-      label: clip(o.signal || `信号 ${i + 1}`, 12),
-      title: o.signal || `信号 ${i + 1}`,
-      rows: [
-        { k: '方向', v: signText(sign) },
-        { k: '严重度', v: sevN ? `${sevN} / 5` : '未给' },
-      ],
-      text: o.evidence ? `原文依据：“${o.evidence}”` : '（该条信号未附原文依据）',
-    };
-  });
-  for (const s of signals) {
-    nodes.push(s);
-    edges.push({ id: `e-${s.id}`, from: 'event', to: s.id, sign: s.sign, w: s.w });
-  }
-
-  // L2 四维影响
-  const rawImpact = entry.impact && typeof entry.impact === 'object' ? entry.impact : {};
-  const dims = IMPACT_DIMS.filter((d) => rawImpact[d.key]).map((d) => {
-    const o = rawImpact[d.key] || {};
-    const sign = signOf(o.direction);
-    return {
-      id: `dim-${d.key}`, layer: 'impact', kind: '影响维度', sign, r: 18, w: 2,
-      label: d.label,
-      title: `${d.label}影响`,
-      rows: [
-        { k: '方向', v: signText(sign) },
-        { k: '摘要', v: o.summary || '—' },
-      ],
-      text: '',
-    };
-  });
-  for (const d of dims) {
-    nodes.push(d);
-    edges.push({ id: `e-${d.id}`, from: 'event', to: d.id, sign: d.sign, w: d.w });
-  }
-
-  // L3 指数结论
-  const mag = star50Magnitude(imp);
-  const horizon = imp.horizon_days ? `${imp.horizon_days} ${imp.horizon_type === 'calendar' ? '自然日' : '交易日'}累计` : '';
-  nodes.push({
-    id: 'index', layer: 'index', kind: '指数结论', sign: indexSign, r: 26,
-    label: clip(imp.index_name || '科创50', 12),
-    title: imp.index_name || '科创50',
-    rows: [
-      { k: '方向', v: signText(indexSign) },
-      { k: '预期幅度', v: mag ? mag.text : '未给幅度区间' },
-      { k: '结算窗', v: horizon || (entry.terminal_due_at ? `到期 ${entry.terminal_due_at}` : '—') },
-      { k: '终局到期', v: entry.terminal_due_at || entry.ferment_due_at || '—' },
-      { k: '命中概率', v: probs.p_hit === undefined || probs.p_hit === null ? '—' : `${Math.round(num(probs.p_hit) * 100)}%` },
-      { k: '大波动概率', v: probs.p_big_move === undefined || probs.p_big_move === null ? '—' : `${Math.round(num(probs.p_big_move) * 100)}%` },
-    ],
-    text: imp.transmission ? `传导路径（散文，未拆成边）：${imp.transmission}` : '',
-  });
-  for (const s of signals) edges.push({ id: `e-${s.id}-index`, from: s.id, to: 'index', sign: s.sign, w: s.w });
-  for (const d of dims) edges.push({ id: `e-${d.id}-index`, from: d.id, to: 'index', sign: d.sign, w: d.w });
-
-  // 矛盾边：结论有方向、且上游节点方向与结论相反 —— 标出来，不隐藏不修饰
-  for (const e of edges) {
-    e.conflict = e.to === 'index' && indexSign !== 0 && e.sign !== 0 && e.sign === -indexSign;
-  }
-
-  if (!signals.length && !dims.length) {
-    notes.push('该条研判未存结构化信号与影响维度（旧条目或降级解析），图上只画「事件 → 指数」两层，不补造节点。');
-  } else if (!signals.length) {
-    notes.push('该条研判未存关键信号，只画「事件 → 影响维度 → 指数」。');
-  } else if (!dims.length) {
-    notes.push('该条研判未存四维影响，只画「事件 → 关键信号 → 指数」。');
-  }
-  if (!edges.some((e) => e.to === 'index')) {
-    edges.push({ id: 'e-event-index', from: 'event', to: 'index', sign: indexSign, w: 2, conflict: false });
-  }
-  return { nodes, edges, notes, indexSign };
+function niceStep(range, target) {
+  if (!(range > 0)) return 1;
+  const raw = range / target;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
 }
 
-// ── 布局：y 固定分层，x 力导向（零随机 → 可复现）──
-function layout(nodes, edges) {
-  const layers = {};
-  for (const n of nodes) (layers[n.layer] = layers[n.layer] || []).push(n);
-  for (const l of LAYERS) {
-    const list = layers[l.id] || [];
-    list.forEach((nd, i) => {
-      nd.x = W / 2 + (i - (list.length - 1) / 2) * GAP;   // 初始等距铺开，顺序即数据顺序
-      nd.y = l.y;
-    });
+// Catmull-Rom → 三次贝塞尔（平滑开关；关闭时纯折线，点位不失真）
+function linePath(pts, smooth) {
+  if (!pts.length) return '';
+  const f = (p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+  if (!smooth || pts.length < 3) return 'M' + pts.map(f).join(' L');
+  let d = `M${f(pts[0])}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    d += ` C${(p1.x + (p2.x - p0.x) / 6).toFixed(1)},${(p1.y + (p2.y - p0.y) / 6).toFixed(1)}`
+      + ` ${(p2.x - (p3.x - p1.x) / 6).toFixed(1)},${(p2.y - (p3.y - p1.y) / 6).toFixed(1)} ${f(p2)}`;
   }
-  const byId = {};
-  for (const n of nodes) { byId[n.id] = n; n.wl = labelWidth(n.label); }
-  const adj = {};
-  for (const e of edges) {
-    (adj[e.from] = adj[e.from] || []).push(e.to);
-    (adj[e.to] = adj[e.to] || []).push(e.from);
+  return d;
+}
+
+// 「N 个交易日后」→ 日期：用后端日历（指数 K 线行即交易日）；超出日历按工作日投影并标近似
+function addHorizon(startT, days, type, cal) {
+  const n = Math.max(0, Math.round(num(days) || 0));
+  if (!n) return { t: startT, estimate: false };
+  if (type !== 'trading') return { t: startT + n * DAY, estimate: false };
+  const dates = (cal && cal.dates) || [];
+  const start = fromUTC(startT);
+  let i = dates.findIndex((d) => d >= start);
+  if (i < 0) i = dates.length;
+  const hit = dates[i + n];
+  if (hit) return { t: toUTC(hit), estimate: false };
+  let t = startT, left = n;
+  while (left > 0) {
+    t += DAY;
+    const dow = new Date(t).getUTCDay();
+    if (dow !== 0 && dow !== 6) left--;
   }
-  for (let it = 0; it < ITER; it++) {
-    // 重心牵引：往邻居平均 x 靠
-    for (const n of nodes) {
-      const nbrs = adj[n.id] || [];
-      if (!nbrs.length) continue;
-      let sum = 0;
-      for (const id of nbrs) sum += byId[id].x;
-      n.x += (sum / nbrs.length - n.x) * 0.2;
-    }
-    for (const n of nodes) n.x = Math.max(X_MIN, Math.min(X_MAX, n.x));
-    // 同层斥力：圆心距不足最小间距就对称推开（同时保证标签不互压）。
-    // 一趟只解一对约束会互相破坏，多走几趟直到不再有节点被推（上限 12，仍是确定性的）。
-    for (let pass = 0; pass < 12; pass++) {
-      let moved = false;
-      for (const l of LAYERS) {
-        const list = layers[l.id] || [];
-        for (let i = 0; i < list.length; i++) {
-          for (let j = i + 1; j < list.length; j++) {
-            const a = list[i], b = list[j];
-            const min = Math.max(a.r + b.r + 40, (a.wl + b.wl) / 2 + 18);
-            const dx = b.x - a.x;
-            if (Math.abs(dx) < min - 0.01) {
-              const push = (min - Math.abs(dx)) / 2;
-              const dir = dx === 0 ? 1 : Math.sign(dx);
-              a.x -= dir * push;
-              b.x += dir * push;
-              moved = true;
-            }
-          }
-        }
-      }
-      if (!moved) break;
-    }
-  }
+  return { t, estimate: true };
 }
 
 export const GraphPanel = {
@@ -215,244 +114,852 @@ export const GraphPanel = {
     const selectedId = ref('');
     const loading = ref(false);
     const error = ref('');
-    const nodes = ref([]);
-    const edges = ref([]);
-    const notes = ref([]);
-    const indexSign = ref(0);
-    const hoverId = ref('');
-    const pinnedId = ref('');
+    const market = ref(null);
+    const marketError = ref('');
     const svgEl = ref(null);
-    const vb = reactive({ x: 0, y: 0, w: W, h: H });
+    const canvasEl = ref(null);
+    const pinned = ref(null);          // {kind:'flag'|'point', id}
+    const hover = ref(null);           // 同上，鼠标悬停
+    const tip = reactive({ show: false, left: 0, top: 0, date: '', close: null, pts: null, pct: null, band: '', extra: '' });
 
-    const current = computed(() => entries.value.find((e) => e.id === selectedId.value) || null);
-    const viewBox = computed(() => `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
-    const activeNode = computed(() => {
-      const id = hoverId.value || pinnedId.value;
-      return id ? (nodes.value.find((n) => n.id === id) || null) : null;
+    const view = reactive({
+      span: 60, center: 0, yMode: 'auto', lineWidth: 2.4,
+      smooth: true, grid: true, band: true, miles: true, labels: false,
     });
-    const layerGuides = computed(() => LAYERS.map((l) => ({
-      id: l.id, label: l.label, y: l.y,
-      empty: !nodes.value.some((n) => n.layer === l.id),
-    })));
-    const drawnEdges = computed(() => {
-      const byId = {};
-      for (const n of nodes.value) byId[n.id] = n;
-      return edges.value.map((e) => {
-        const s = byId[e.from], t = byId[e.to];
-        if (!s || !t) return null;
-        const dx = t.x - s.x, dy = t.y - s.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const ux = dx / len, uy = dy / len;
+
+    const entry = computed(() => entries.value.find((e) => e.id === selectedId.value) || null);
+    const cal = computed(() => (market.value && market.value.calendar) || null);
+    const todayT = computed(() => toUTC((market.value && market.value.today) || fromUTC(Date.now())) || Date.now());
+    const source = computed(() => (market.value && market.value.source) || '');
+    const isMock = computed(() => source.value === 'mock');
+
+    // 全部点位（升序），带 UTC 时间戳
+    const series = computed(() => ((market.value && market.value.rows) || [])
+      .map((r) => ({ date: r.date, t: toUTC(r.date), close: num(r.close), high: num(r.high), low: num(r.low) }))
+      .filter((r) => r.t !== null && r.close !== null)
+      .sort((a, b) => a.t - b.t));
+
+    // ── 锚点：优先用台账已落盘的行情快照（复盘同口径），否则取建档日前最近收盘 ──
+    const anchor = computed(() => {
+      const e = entry.value;
+      if (!e) return null;
+      const created = toUTC(e.created_at);
+      if (created === null) return null;
+      const ref0 = e.ferment_price_ref || e.price_ref;
+      if (ref0 && ref0.available && num(ref0.base_close) !== null && toUTC(ref0.base_date) !== null) {
+        return { t: toUTC(ref0.base_date), close: num(ref0.base_close), date: ref0.base_date, from: '台账快照' };
+      }
+      const before = series.value.filter((r) => r.t <= created);
+      if (before.length) {
+        const r = before[before.length - 1];
+        const lag = Math.round((created - r.t) / DAY);
         return {
-          id: e.id, conflict: !!e.conflict, tone: toneOf(e.sign), w: e.w,
-          x1: s.x + ux * s.r, y1: s.y + uy * s.r,
-          x2: t.x - ux * (t.r + 3), y2: t.y - uy * (t.r + 3),
-          mx: (s.x + t.x) / 2, my: (s.y + t.y) / 2,
+          t: created, close: r.close, date: fromUTC(created), from: lag ? `取建档前 ${lag} 天收盘` : '建档日收盘',
+          closeDate: r.date,
         };
-      }).filter(Boolean);
+      }
+      const after = series.value.filter((r) => r.t > created);
+      if (after.length) {
+        return { t: created, close: after[0].close, date: fromUTC(created), from: '建档后首个收盘（建档前无行情）', closeDate: after[0].date };
+      }
+      return { t: created, close: null, date: fromUTC(created), from: '无行情数据' };
     });
 
-    // ── 数学锚点：只做可核对的计数，不做精度模型 ──
-    const math = computed(() => {
-      const sigs = nodes.value.filter((n) => n.layer === 'signal');
-      const dims = nodes.value.filter((n) => n.layer === 'impact');
-      const idx = indexSign.value;
-      const pos = sigs.filter((n) => n.sign > 0).length;
-      const neg = sigs.filter((n) => n.sign < 0).length;
-      const neu = sigs.filter((n) => n.sign === 0).length;
-      const same = idx === 0 ? 0 : dims.filter((n) => n.sign === idx).length;
-      const opp = idx === 0 ? 0 : dims.filter((n) => n.sign === -idx).length;
-      const conflicts = edges.value.filter((e) => e.conflict).length;
-      return { pos, neg, neu, sigTotal: sigs.length, dimTotal: dims.length, same, opp, conflicts, idx };
-    });
-    const indexNote = computed(() => {
-      const m = math.value;
-      const parts = [];
-      if (m.sigTotal) parts.push(`信号 +${m.pos} −${m.neg}${m.neu ? ` · 中${m.neu}` : ''}`);
-      if (m.dimTotal) parts.push(m.idx === 0 ? `四维 ${m.dimTotal} 个` : `四维同号 ${m.same}/${m.dimTotal}`);
-      if (m.conflicts) parts.push(`矛盾 ${m.conflicts}`);
-      return parts.join(' · ');
+    // ── 目标：幅度区间 → 点位带；结算日优先终局窗，旧口径回落观察窗并标明 ──
+    const target = computed(() => {
+      const e = entry.value, a = anchor.value;
+      if (!e || !a) return null;
+      const imp = e.star50_impact || {};
+      const mag = star50Magnitude(imp);
+      const raw = Array.isArray(imp.magnitude_pct) ? imp.magnitude_pct.map(num) : [];
+      let lo = raw[0], hi = raw[1];
+      if (lo === null || hi === null) return { mag, lo: null, hi: null, dueT: null, kind: '', reason: '未给合法幅度区间（未达重大门槛或降级）' };
+      if (imp.direction === 'bearish' && lo > 0 && hi > 0) { lo = -lo; hi = -hi; }
+      if (lo > hi) { const t = lo; lo = hi; hi = t; }
+      const terminal = toUTC(e.terminal_due_at || e.ferment_due_at);
+      const obs = toUTC(e.due_at);
+      const dueT = terminal !== null ? terminal : obs;
+      const kind = terminal !== null ? 'terminal' : (obs !== null ? 'observation' : '');
+      const reason = terminal !== null ? '' : (obs !== null ? '旧短期口径条目：无终局结算窗，带只延伸到观察窗截止' : '无结算窗日期');
+      if (a.close === null) return { mag, lo, hi, dueT, kind, reason: '无锚点收盘点位，无法换算目标点位', loP: null, hiP: null };
+      return {
+        mag, lo, hi, dueT, kind, reason,
+        loP: a.close * (1 + lo / 100), hiP: a.close * (1 + hi / 100),
+      };
     });
 
-    function rebuild() {
-      hoverId.value = '';
-      pinnedId.value = '';
-      const e = current.value;
-      if (!e) { nodes.value = []; edges.value = []; notes.value = []; indexSign.value = 0; return; }
-      const g = buildGraph(e);
-      layout(g.nodes, g.edges);
-      nodes.value = g.nodes;
-      edges.value = g.edges;
-      notes.value = g.notes;
-      indexSign.value = g.indexSign;
-      resetView();
+    // ── 里程碑：只来自台账真实字段 ──
+    const milestones = computed(() => {
+      const e = entry.value;
+      if (!e) return [];
+      const out = [];
+      const created = toUTC(e.created_at);
+      const push = (o) => { if (o.t !== null && o.t !== undefined) out.push(o); };
+      push({ id: 'anchor', kind: 'anchor', t: created, label: '建档', sub: e.topic || clip(e.news_excerpt, 14), color: C.anchor,
+        detail: { 标题: e.topic || clip(e.news_excerpt, 60), 判定: `${VERDICT[e.verdict] || e.verdict || '—'}${e.verdict_grade ? ' · ' + (GRADE[e.verdict_grade] || e.verdict_grade) : ''}`,
+          事件类型: (e.materiality && (e.materiality.event_label || e.materiality.event_type)) || '—',
+          重大性: e.materiality ? `${e.materiality.score} / ${e.materiality.threshold} 分` : '—',
+          原文: clip(e.news_excerpt, 150) } });
+      const obs = toUTC(e.due_at);
+      if (obs !== null) push({ id: 'obs', kind: 'due', t: obs, label: '观察窗到期', sub: '过程观察 · 不计对错', color: C.flat,
+        detail: { 判据: clip((e.verification && e.verification.criteria) || '（未给判据）', 150), 窗口: e.verification ? `${e.verification.horizon_days} ${e.verification.horizon_type === 'trading' ? '交易日' : '自然日'}` : '—', 说明: '短期反应只看市场是否即时定价，不作为判对判错依据' } });
+      const nn = e.next_node;
+      if (nn && num(nn.in_days) !== null && nn.event) {
+        const h = addHorizon(created, nn.in_days, nn.horizon_type, cal.value);
+        push({ id: 'node', kind: 'node', t: h.t, label: '下一节点', sub: clip(nn.event, 16), color: C.node, estimate: h.estimate,
+          detail: { 事件: nn.event, 届时判据: clip(nn.criteria || '（未给）', 150), 依据: clip(nn.basis || '—', 120),
+            维度: nn.dimension || (nn.source === 'fallback' ? '系统兜底' : '—'),
+            窗口: `${nn.in_days} ${nn.horizon_type === 'trading' ? '交易日' : '自然日'}${h.estimate ? '（日历外，工作日近似）' : ''}`,
+            原文依据: clip(nn.evidence || '', 120) } });
+      }
+      const byId = {};
+      for (const x of entries.value) byId[x.id] = x;
+      if (e.chain && e.chain.related_verdict_id) {
+        const r = byId[e.chain.related_verdict_id];
+        push({ id: 'chain', kind: 'chain', t: toUTC(r ? r.created_at : null), label: '前情事件', sub: r ? clip(r.topic || r.news_excerpt, 14) : e.chain.related_verdict_id,
+          color: C.chain, relation: e.chain.relation, goto: e.chain.related_verdict_id,
+          detail: { 关系: RELATION[e.chain.relation] || e.chain.relation, 理由: e.chain.reason || '—', 合并视角: e.chain.combined_view || '', 标题: r ? (r.topic || clip(r.news_excerpt, 60)) : '' } });
+      }
+      for (const l of (e.chain_links || [])) {
+        const r = byId[l.id];
+        push({ id: `link-${l.id}`, kind: 'chain', t: toUTC(l.created_at || (r && r.created_at)), label: '关联事件', sub: r ? clip(r.topic || r.news_excerpt, 14) : l.id,
+          color: C.chain, relation: l.relation, goto: l.id,
+          detail: { 关系: RELATION[l.relation] || l.relation, 标题: r ? (r.topic || clip(r.news_excerpt, 60)) : '', 说明: '观察期内新事件串联前情；已裁决条目也可关联，不影响命中率' } });
+      }
+      if (e.review && e.review.reviewed_at) {
+        push({ id: 'review', kind: 'review', t: toUTC(e.review.reviewed_at), label: '人工裁决', sub: REVIEW[e.review.human_verdict] || e.review.human_verdict,
+          color: e.review.human_verdict === 'correct' ? C.up : e.review.human_verdict === 'wrong' ? C.down : C.review,
+          detail: { 裁决: REVIEW[e.review.human_verdict] || e.review.human_verdict, 备注: e.review.note || '—', 时间: e.review.reviewed_at } });
+      }
+      const term = toUTC(e.terminal_due_at || e.ferment_due_at);
+      if (term !== null) push({ id: 'terminal', kind: 'terminal', t: term, label: '终局结算', sub: `剩 ${e.terminal_days_left !== undefined && e.terminal_days_left !== null ? e.terminal_days_left : e.ferment_days_left} 天`,
+        color: C.due, detail: { 兑现判据: clip((e.fermentation && e.fermentation.criteria) || '（未给判据）', 150),
+          窗口: e.fermentation ? `${e.fermentation.horizon_days} 自然日` : '—',
+          口径: e.caliber === 'terminal' ? '终局结算（主口径）' : '旧短期口径 reaction_v1',
+          说明: '裁决与幅度对账只在终局日做；涨跌不等于判断对错，裁决权在人' } });
+      return out.sort((a, b) => a.t - b.t);
+    });
+
+    // ── 视野：默认覆盖锚点→结算日与全部点位；滑杆/滚轮/拖拽实时改 ──
+    const autoDomain = computed(() => {
+      const a = anchor.value, tg = target.value;
+      const ts = [];
+      if (a) ts.push(a.t);
+      if (tg && tg.dueT !== null) ts.push(tg.dueT);
+      for (const m of milestones.value) ts.push(m.t);
+      for (const r of series.value) ts.push(r.t);
+      ts.push(todayT.value);
+      const lo = Math.min(...ts), hi = Math.max(...ts);
+      const span = Math.max(14, Math.ceil((hi - lo) / DAY) + 7);
+      return { t0: lo - 3 * DAY, t1: lo - 3 * DAY + span * DAY, span, center: lo - 3 * DAY + span * DAY / 2 };
+    });
+    const domain = computed(() => {
+      const half = Math.max(7, view.span) * DAY / 2;
+      return { t0: view.center - half, t1: view.center + half };
+    });
+    const X = (t) => P.x0 + (t - domain.value.t0) / (domain.value.t1 - domain.value.t0) * (P.x1 - P.x0);
+    const inX = (t) => t >= domain.value.t0 && t <= domain.value.t1;
+
+    const visible = computed(() => series.value.filter((r) => inX(r.t)));
+    const yDomain = computed(() => {
+      const vals = [];
+      const a = anchor.value, tg = target.value;
+      const useBand = view.band && tg && tg.loP !== null && tg.loP !== undefined;
+      if (view.yMode !== 'actual') {
+        if (a && a.close !== null) vals.push(a.close);
+        if (useBand) vals.push(tg.loP, tg.hiP);
+      }
+      const pool = view.yMode === 'tight'
+        ? series.value.filter((r) => a && r.t >= a.t)
+        : visible.value;
+      for (const r of (pool.length ? pool : visible.value)) vals.push(r.close);
+      if (!vals.length && a && a.close !== null) vals.push(a.close);
+      if (!vals.length) return { v0: 0, v1: 1, empty: true };
+      let lo = Math.min(...vals), hi = Math.max(...vals);
+      if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
+      const padY = (hi - lo) * 0.12;
+      return { v0: lo - padY, v1: hi + padY, empty: false };
+    });
+    const Y = (v) => P.y1 - (v - yDomain.value.v0) / (yDomain.value.v1 - yDomain.value.v0) * (P.y1 - P.y0);
+
+    const yTicks = computed(() => {
+      const d = yDomain.value;
+      if (d.empty) return [];
+      const step = niceStep(d.v1 - d.v0, 5);
+      const out = [];
+      for (let v = Math.ceil(d.v0 / step) * step; v <= d.v1 + 1e-9; v += step) out.push({ v, y: Y(v) });
+      return out;
+    });
+    const xTicks = computed(() => {
+      const { t0, t1 } = domain.value;
+      const span = (t1 - t0) / DAY;
+      const step = span <= 16 ? 1 : span <= 40 ? 3 : span <= 90 ? 7 : span <= 200 ? 14 : 30;
+      const out = [];
+      let t = Math.ceil(t0 / DAY) * DAY;
+      const anchorT = anchor.value ? anchor.value.t : t;
+      t = anchorT + Math.ceil((t - anchorT) / (step * DAY)) * step * DAY;
+      for (; t <= t1; t += step * DAY) out.push({ t, x: X(t), label: span > 200 ? fromUTC(t).slice(0, 7) : md(t) });
+      return out;
+    });
+
+    // 折线：建档前=背景（暗），建档后=真实走向（亮）
+    const pts = computed(() => visible.value.map((r) => ({ ...r, x: X(r.t), y: Y(r.close), post: anchor.value ? r.t >= anchor.value.t : false })));
+    const pathPre = computed(() => linePath(pts.value.filter((p) => !p.post), view.smooth));
+    const pathPost = computed(() => {
+      const a = anchor.value;
+      const post = pts.value.filter((p) => p.post);
+      if (!post.length) return '';
+      // 从锚点起笔（锚点日常无行情，用锚点收盘接上，保证线与锚点相连而非凭空开始）
+      const head = a && a.close !== null && post[0].t > a.t ? [{ x: X(a.t), y: Y(a.close) }] : [];
+      return linePath(head.concat(post), view.smooth);
+    });
+    const pathArea = computed(() => {
+      const d = pathPost.value;
+      if (!d) return '';
+      const post = pts.value.filter((p) => p.post);
+      const a = anchor.value;
+      const x0 = a && a.close !== null && post.length && post[0].t > a.t ? X(a.t) : (post[0] ? post[0].x : P.x0);
+      const xn = post.length ? post[post.length - 1].x : x0;
+      return `${d} L${xn.toFixed(1)},${P.y1} L${x0.toFixed(1)},${P.y1} Z`;
+    });
+
+    // 最新一个建档后交易日：直接标在图上，不用悬停就能读到「真实走向」的终点
+    const lastPost = computed(() => {
+      const a = anchor.value;
+      if (!a) return null;
+      const post = pts.value.filter((p) => p.post);
+      if (!post.length) return null;
+      const p = post[post.length - 1];
+      return { ...p, right: p.x > P.x1 - 160, label: `最新 ${md(p.t)} · ${price(p.close)}` };
+    });
+
+    // 目标带几何
+    const band = computed(() => {
+      const tg = target.value, a = anchor.value;
+      if (!view.band || !tg || !a || a.close === null || tg.loP === null || tg.loP === undefined || tg.dueT === null) return null;
+      if (tg.dueT <= a.t) return null;
+      const xa = Math.max(P.x0, Math.min(P.x1, X(a.t)));
+      const xb = Math.max(P.x0, Math.min(P.x1, X(tg.dueT)));
+      if (xb - xa < 2) return null;
+      const yh = Y(tg.hiP), yl = Y(tg.loP);
+      return { xa, xb, yh, yl, poly: `${xa},${yh} ${xb},${yh} ${xb},${yl} ${xa},${yl}`, hiP: tg.hiP, loP: tg.loP, dueT: tg.dueT, kind: tg.kind };
+    });
+
+    // 观察窗 / 待登记区 / 今日线
+    const regions = computed(() => {
+      const e = entry.value, a = anchor.value;
+      const out = { obs: null, pending: null, todayX: null, termX: null, future: null };
+      if (!e || !a) return out;
+      const clampX = (t) => Math.max(P.x0, Math.min(P.x1, X(t)));
+      const obs = toUTC(e.due_at), term = toUTC(e.terminal_due_at || e.ferment_due_at);
+      if (obs !== null && term !== null && obs > a.t && obs < term) {
+        const x1 = clampX(a.t), x2 = clampX(obs);
+        if (x2 - x1 > 2) out.obs = { x: x1, w: x2 - x1, label: '过程观察窗 · 不计对错' };
+      }
+      const last = series.value.length ? series.value[series.value.length - 1].t : null;
+      if (last !== null && todayT.value > last) {
+        const x1 = clampX(last), x2 = clampX(todayT.value);
+        if (x2 - x1 > 2) out.pending = { x: x1, w: x2 - x1, label: `行情待登记 · ${md(last)} → ${md(todayT.value)}` };
+      }
+      if (inX(todayT.value)) out.todayX = X(todayT.value);
+      if (term !== null && inX(term)) out.termX = X(term);
+      if (todayT.value < domain.value.t1) {
+        const x1 = clampX(todayT.value);
+        if (P.x1 - x1 > 2) out.future = { x: x1, w: P.x1 - x1 };
+      }
+      return out;
+    });
+
+    // 里程碑旗标：三行贪心避让，标签宽度参与碰撞
+    const flags = computed(() => {
+      if (!view.miles) return [];
+      const used = LANES.map(() => -1e9);
+      const out = [];
+      for (const m of milestones.value) {
+        if (!inX(m.t)) continue;
+        const x = X(m.t);
+        const subTxt = `${md(m.t)} · ${clip(m.sub, 14)}`;
+        const w = Math.max(78, Math.max(textW(m.label, 11), textW(subTxt, 9.5)) + 22);
+        let lane = -1;
+        for (let i = 0; i < LANES.length; i++) { if (x - w / 2 > used[i] + 6) { lane = i; break; } }
+        if (lane < 0) lane = LANES.length - 1;
+        used[lane] = x + w / 2;
+        const bx = Math.max(P.x0 - 30, Math.min(P.x1 - w + 30, x - w / 2));
+        out.push({ ...m, x, y: LANES[lane], w, bx, lane });
+      }
+      return out;
+    });
+
+    // ── 走向摘要（只给点位与相对锚点累计，不给当日涨跌幅）──
+    const stats = computed(() => {
+      const a = anchor.value, tg = target.value;
+      const post = a ? series.value.filter((r) => r.t >= a.t) : [];
+      const last = post.length ? post[post.length - 1] : null;
+      const out = {
+        anchorClose: a ? a.close : null, anchorDate: a ? a.date : '—', anchorFrom: a ? a.from : '',
+        lastClose: last ? last.close : null, lastDate: last ? last.date : '—',
+        covered: post.length, deltaPts: null, deltaPct: null, position: '', positionTone: 'flat',
+      };
+      if (a && a.close !== null && last) {
+        out.deltaPts = last.close - a.close;
+        out.deltaPct = out.deltaPts / a.close * 100;
+        if (tg && tg.loP !== null && tg.loP !== undefined) {
+          if (last.close > tg.hiP) { out.position = `已超目标上沿 ${signed(last.close - tg.hiP)} 点`; out.positionTone = 'up'; }
+          else if (last.close < tg.loP) { out.position = `已跌破目标下沿 ${signed(last.close - tg.loP)} 点`; out.positionTone = 'down'; }
+          else { out.position = '仍在目标带内'; out.positionTone = 'flat'; }
+        } else out.position = '无目标带可对照';
+      } else if (a && a.close !== null) {
+        out.position = '建档后暂无行情登记';
+      } else out.position = '无锚点点位';
+      return out;
+    });
+
+    const notes = computed(() => {
+      const out = [];
+      const e = entry.value, tg = target.value, a = anchor.value;
+      if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），走势与目标带对照仅供界面验证，不可当实证。到「数据层 · 行情每日登记」补真实收盘。' });
+      if (tg && tg.reason) out.push({ tone: 'warn', text: tg.reason });
+      if (a && a.close === null) out.push({ tone: 'warn', text: '该条研判取不到锚点收盘点位，目标带与累计变化缺席（不编造点位）。' });
+      if (e && !e.key_signals && !e.impact) out.push({ tone: 'info', text: '该条为旧台账条目，未存结构化关键信号与四维影响；下方卡片只展示已落盘字段（传导路径 / 判断依据 / 重大性 / 幅度口径）。新做一次深度分析即会补齐。' });
+      if (e && e.caliber && e.caliber !== 'terminal') out.push({ tone: 'info', text: '口径 reaction_v1（旧短期）：幅度是短期量级，勿与终局累计直接对比；统计按口径分列不混算。' });
+      out.push({ tone: 'info', text: '幅度区间为经验基线推算（非实测），目标点位 = 锚点收盘 × 区间；涨跌不等于判断对错，裁决权在人。' });
+      return out;
+    });
+
+    const detail = computed(() => {
+      const sel = pinned.value || hover.value;
+      if (!sel) return null;
+      if (sel.kind === 'flag') {
+        const m = milestones.value.find((x) => x.id === sel.id);
+        if (!m) return null;
+        return { kind: '里程碑', title: m.label, date: fromUTC(m.t), color: m.color, sub: m.sub, rows: m.detail || {}, goto: m.goto || '', estimate: m.estimate };
+      }
+      const p = series.value.find((r) => r.date === sel.id);
+      if (!p) return null;
+      const a = anchor.value;
+      const rows = { 收盘点位: price(p.close) };
+      if (p.high !== null && p.low !== null && (p.high !== p.close || p.low !== p.close)) { rows['当日区间'] = `${price(p.low)} ~ ${price(p.high)}`; }
+      if (a && a.close !== null) {
+        rows['相对锚点'] = `${signed(p.close - a.close)} 点 / ${signed((p.close - a.close) / a.close * 100)}%`;
+        rows['位置'] = p.t >= a.t ? '建档后（真实走向）' : '建档前（背景）';
+      }
+      const tg = target.value;
+      if (tg && tg.loP !== null && tg.loP !== undefined) rows['目标带'] = `${price(tg.loP)} ~ ${price(tg.hiP)}`;
+      return { kind: '交易日', title: p.date, date: p.date, color: p.t >= (a ? a.t : 0) ? C.post : C.axis, sub: '指数收盘点位', rows };
+    });
+
+    // ── 数据加载 ──
+    // 默认选「建档后行情覆盖最多」的一条：进来就能看到真实走向，而不是一张空图
+    function pickDefault() {
+      const rows = series.value;
+      let best = '', bestScore = -1;
+      for (const e of entries.value) {
+        const c = toUTC(e.created_at);
+        if (c === null) continue;
+        const score = rows.filter((r) => r.t >= c).length * 1e13 + c;
+        if (score > bestScore) { bestScore = score; best = e.id; }
+      }
+      return best || (entries.value[0] || {}).id || '';
     }
-
-    function select(id) { selectedId.value = id; rebuild(); }
-
-    async function load() {
+    async function loadAll() {
       loading.value = true;
       error.value = '';
+      marketError.value = '';
       try {
-        const d = await apiGet('/api/verdicts?status=all&limit=100');
-        entries.value = d.entries || [];
+        const [v, m] = await Promise.all([
+          apiGet('/api/verdicts?status=all&limit=100'),
+          apiGet('/api/market/index?days=365').catch((e) => { marketError.value = e.message; return null; }),
+        ]);
+        entries.value = v.entries || [];
+        market.value = m;
         if (!entries.value.some((e) => e.id === selectedId.value)) {
-          selectedId.value = (entries.value[0] || {}).id || '';   // 默认最新一条
+          selectedId.value = pickDefault();
         }
-        rebuild();
+        resetView();
       } catch (e) {
         error.value = e.message;
         toast('读取研判台账失败: ' + e.message, 'error');
       }
       loading.value = false;
     }
+    function select(id) { selectedId.value = id; pinned.value = null; hover.value = null; resetView(); }
+    function resetView() {
+      const a = autoDomain.value;
+      view.span = Math.min(240, Math.max(14, a.span));
+      view.center = a.center;
+      view.yMode = 'auto';
+      pinned.value = null;
+      tip.show = false;
+    }
+    function resetAll() {
+      view.lineWidth = 2.4; view.smooth = true; view.grid = true;
+      view.band = true; view.miles = true; view.labels = false;
+      resetView();
+      toast('已重置视图与显示选项', 'info', 1800);
+    }
+    function toggle(k) { view[k] = !view[k]; }
+    function onSpan(v) { view.span = Math.max(14, Math.min(240, Number(v) || 60)); }
 
-    const optionLabel = (e) => `${(e.created_at || '').slice(0, 16)} · ${clip(e.topic || e.news_excerpt || e.id, 26)}`;
-
-    // ── 视图：滚轮缩放 / 拖空白平移 / 拖节点移动 / 点节点固定 ──
+    // ── 交互：滚轮缩放（以光标为锚）/ 拖拽平移 / 悬停十字线 / 点击固定 ──
     let drag = null;
-    const pxScale = () => {
+    const toSvgX = (clientX) => {
       const el = svgEl.value;
-      if (!el) return 1;
+      if (!el) return 0;
       const r = el.getBoundingClientRect();
-      return r.width ? vb.w / r.width : 1;
+      return (clientX - r.left) / (r.width || 1) * VBW;
     };
+    const svgXToT = (sx) => domain.value.t0 + (sx - P.x0) / (P.x1 - P.x0) * (domain.value.t1 - domain.value.t0);
     function onWheel(ev) {
-      const el = svgEl.value;
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      const k = ev.deltaY > 0 ? 1.15 : 1 / 1.15;
-      const nw = Math.max(W * 0.4, Math.min(W * 2.2, vb.w * k));
-      const nh = nw * (H / W);
-      const px = (ev.clientX - r.left) / (r.width || 1);
-      const py = (ev.clientY - r.top) / (r.height || 1);
-      vb.x += (vb.w - nw) * px;
-      vb.y += (vb.h - nh) * py;
-      vb.w = nw;
-      vb.h = nh;
+      const sx = toSvgX(ev.clientX);
+      const tAt = svgXToT(sx);
+      const k = ev.deltaY > 0 ? 1.18 : 1 / 1.18;
+      const span = Math.max(14, Math.min(240, view.span * k));
+      const frac = (sx - P.x0) / (P.x1 - P.x0);
+      view.center = tAt + (0.5 - frac) * span * DAY;
+      view.span = span;
     }
-    function onPanStart(ev) {
-      drag = { mode: 'pan', sx: ev.clientX, sy: ev.clientY, vx: vb.x, vy: vb.y };
-    }
-    function onNodeDown(ev, node) {
-      drag = { mode: 'node', node, sx: ev.clientX, sy: ev.clientY, ox: node.x, oy: node.y, moved: false };
+    function onDown(ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      drag = { sx: ev.clientX, center: view.center, moved: false };
+      if (ev.currentTarget.setPointerCapture && ev.pointerId !== undefined) {
+        try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+      }
     }
     function onMove(ev) {
-      if (!drag) return;
-      const k = pxScale();
-      const dx = (ev.clientX - drag.sx) * k, dy = (ev.clientY - drag.sy) * k;
-      if (drag.mode === 'pan') {
-        vb.x = drag.vx - dx;
-        vb.y = drag.vy - dy;
-        return;
+      const sx = toSvgX(ev.clientX);
+      if (drag) {
+        const dxSvg = sx - toSvgX(drag.sx);
+        if (Math.abs(dxSvg) > 2) drag.moved = true;
+        if (drag.moved) {
+          view.center = drag.center - dxSvg / (P.x1 - P.x0) * (domain.value.t1 - domain.value.t0);
+          tip.show = false;
+          return;
+        }
       }
-      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-      if (drag.moved) { drag.node.x = drag.ox + dx; drag.node.y = drag.oy + dy; }
+      updateTip(ev, sx);
     }
-    function onEnd() {
-      if (drag && drag.mode === 'node' && !drag.moved) {
-        pinnedId.value = pinnedId.value === drag.node.id ? '' : drag.node.id;   // 点一下固定，再点取消
+    function updateTip(ev, sx) {
+      const canvas = canvasEl.value;
+      if (!canvas || sx < P.x0 || sx > P.x1) { tip.show = false; hover.value = null; return; }
+      const t = svgXToT(sx);
+      let best = null, bd = Infinity;
+      for (const p of pts.value) { const d = Math.abs(p.x - sx); if (d < bd) { bd = d; best = p; } }
+      const near = best && bd < 26 ? best : null;
+      const a = anchor.value, tg = target.value;
+      const r = canvas.getBoundingClientRect();
+      const scale = r.width / VBW;
+      tip.show = true;
+      tip.left = Math.max(8, Math.min(r.width - 232, (near ? near.x : sx) * scale + 14));
+      tip.top = Math.max(8, Math.min(r.height - 132, (near ? near.y : (P.y0 + P.y1) / 2) * scale - 20));
+      tip.date = near ? near.date : fromUTC(t);
+      tip.close = near ? near.close : null;
+      tip.pts = near && a && a.close !== null ? near.close - a.close : null;
+      tip.pct = near && a && a.close !== null ? (near.close - a.close) / a.close * 100 : null;
+      tip.band = tg && tg.loP !== null && tg.loP !== undefined ? `${price(tg.loP)} ~ ${price(tg.hiP)}` : '';
+      tip.extra = near ? (a && near.t >= a.t ? '建档后 · 真实走向' : '建档前 · 背景') : '该日无行情登记';
+      hover.value = near ? { kind: 'point', id: near.date } : null;
+      crossX.value = near ? near.x : sx;
+      crossY.value = near ? near.y : null;
+    }
+    const crossX = ref(0), crossY = ref(null);
+    function onUp(ev) {
+      if (drag && !drag.moved) {
+        const sx = toSvgX(ev.clientX);
+        const f = flags.value.find((m) => Math.abs(m.x - sx) < m.w / 2 + 4 && ev.clientY !== undefined && isOnLane(ev, m));
+        if (f) { pinned.value = pinned.value && pinned.value.id === f.id ? null : { kind: 'flag', id: f.id }; }
+        else {
+          let best = null, bd = Infinity;
+          for (const p of pts.value) { const d = Math.abs(p.x - sx); if (d < bd) { bd = d; best = p; } }
+          if (best && bd < 20) pinned.value = pinned.value && pinned.value.id === best.date ? null : { kind: 'point', id: best.date };
+          else pinned.value = null;
+        }
       }
       drag = null;
     }
-    function resetView() { vb.x = 0; vb.y = 0; vb.w = W; vb.h = H; }
+    function isOnLane(ev, m) {
+      const el = svgEl.value;
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const sy = (ev.clientY - r.top) / (r.height || 1) * VBH;
+      return sy >= m.y - 14 && sy <= m.y + 20;
+    }
+    function onLeave() { drag = null; tip.show = false; hover.value = null; crossY.value = null; }
+    function onKey(ev) {
+      const k = ev.key;
+      const shift = view.span * DAY * 0.12;
+      if (k === 'ArrowLeft') { view.center -= shift; ev.preventDefault(); }
+      else if (k === 'ArrowRight') { view.center += shift; ev.preventDefault(); }
+      else if (k === '+' || k === '=') { view.span = Math.max(14, view.span / 1.2); ev.preventDefault(); }
+      else if (k === '-' || k === '_') { view.span = Math.min(240, view.span * 1.2); ev.preventDefault(); }
+      else if (k === '0') { resetView(); ev.preventDefault(); }
+      else if (k === 'Escape') { pinned.value = null; }
+    }
+    function pickFlag(id) { pinned.value = pinned.value && pinned.value.id === id ? null : { kind: 'flag', id }; }
+    function gotoEntry(id) { if (entries.value.some((e) => e.id === id)) select(id); }
+    function gotoData() { gotoPanel('datalayer'); }
 
-    watch(() => store.verdictReload, load);
-    onActivated(load);
+    // ── 导出：把当前状态（视野/开关/线宽）序列化成立体 SVG，内联样式不依赖外部 CSS ──
+    function buildExport() {
+      const svg = svgEl.value;
+      if (!svg) return '';
+      const clone = svg.cloneNode(true);
+      clone.querySelectorAll('[data-transient]').forEach((n) => n.remove());
+      clone.setAttribute('xmlns', NS);
+      clone.setAttribute('width', String(VBW));
+      clone.setAttribute('height', String(VBH + 72));
+      clone.setAttribute('viewBox', `0 0 ${VBW} ${VBH + 72}`);
+      clone.setAttribute('font-family', FONT);
+      const bg = document.createElementNS(NS, 'rect');
+      bg.setAttribute('x', '0'); bg.setAttribute('y', '0');
+      bg.setAttribute('width', String(VBW)); bg.setAttribute('height', String(VBH + 72));
+      bg.setAttribute('fill', C.bg);
+      clone.insertBefore(bg, clone.firstChild);
+      const e = entry.value || {};
+      const mk = (y, text, fill, size, weight) => {
+        const t = document.createElementNS(NS, 'text');
+        t.setAttribute('x', String(P.x0)); t.setAttribute('y', String(y));
+        t.setAttribute('fill', fill); t.setAttribute('font-size', String(size));
+        if (weight) t.setAttribute('font-weight', weight);
+        t.textContent = text;
+        return t;
+      };
+      clone.appendChild(mk(VBH + 26, `研判时间线 · ${e.topic || clip(e.news_excerpt, 40) || e.id || ''}`, C.text, 15, '600'));
+      clone.appendChild(mk(VBH + 48,
+        `${fromUTC(domain.value.t0)} → ${fromUTC(domain.value.t1)} · 锚点 ${stats.value.anchorDate} ${price(stats.value.anchorClose)} · `
+        + `数据源 ${source.value === 'user_feed' ? '用户每日 feed' : source.value === 'mock' ? 'MOCK 演示' : '无'} · 导出 ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`,
+        C.text3, 11));
+      return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone);
+    }
+    function exportSVG() {
+      const s = buildExport();
+      if (!s) { toast('图尚未渲染，无法导出', 'error'); return; }
+      const e = entry.value || {};
+      const blob = new Blob([s], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `研判时间线_${(e.topic || e.id || 'export').replace(/[\\/:*?"<>|\s]+/g, '_')}_${fromUTC(Date.now())}.svg`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast('已导出当前状态的 SVG', 'success');
+    }
+    async function copySVG() {
+      const s = buildExport();
+      if (!s) { toast('图尚未渲染，无法复制', 'error'); return; }
+      try {
+        await navigator.clipboard.writeText(s);
+        toast('SVG 源码已复制到剪贴板', 'success');
+      } catch (err) {
+        toast('复制失败（浏览器未授权剪贴板），已改为下载', 'warning');
+        exportSVG();
+      }
+    }
+
+    watch(() => store.verdictReload, loadAll);
+    onActivated(loadAll);
+    onMounted(() => { if (!entries.value.length) loadAll(); });
+    onBeforeUnmount(() => { drag = null; });
+
+    const optionLabel = (e) => `${(e.created_at || '').slice(0, 10)} · ${clip(e.topic || e.news_excerpt || e.id, 22)} · ${VERDICT[e.verdict] || '—'}`;
+    const verdictTone = (v) => (v === 'bullish' ? 'up' : v === 'bearish' ? 'down' : 'flat');
 
     return {
-      W, H, entries, selectedId, loading, error, nodes, edges, notes, hoverId, pinnedId, svgEl,
-      current, viewBox, activeNode, layerGuides, drawnEdges, math, indexNote,
-      load, select, rebuild, optionLabel, resetView,
-      onWheel, onPanStart, onNodeDown, onMove, onEnd, toneOf, signText,
+      VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
+      series, anchor, target, milestones, flags, pts, pathPre, pathPost, pathArea, band, regions,
+      domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
+      crossX, crossY, source, isMock, todayT, lastPost,
+      loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
+      pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, verdictTone,
+      fromUTC, md, price, signed, clip, VERDICT, GRADE, RELATION, REVIEW, DIMS,
+      bandOn: computed(() => view.band), milesOn: computed(() => view.miles),
     };
   },
   template: `
-  <div class="panel active">
-    <div class="panel-header">
-      <h2>图谱 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>把单条研判的传导结构画出来：新闻事件 → 关键信号 → 四维影响 → 科创50 结论。节点与边只来自台账里的真实字段；信号与四维之间没有关联数据时并列汇聚，不按关键词硬造边。</p>
+  <div class="panel active gp-panel">
+    <div class="panel-header gp-head">
+      <div class="gp-head-txt">
+        <h2>研判时间线 <span class="gp-kicker">指数点位 · 目标带 · 里程碑</span></h2>
+        <p>这条研判之后，科创50 实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据；不画当日涨跌幅。</p>
+      </div>
+      <div class="gp-head-act">
+        <span class="gp-src" :class="isMock ? 'mock' : (source === 'user_feed' ? 'real' : 'none')">
+          <i class="gp-src-dot"></i>{{ source === 'user_feed' ? '真实 feed' : source === 'mock' ? 'MOCK 演示' : '无行情' }}
+        </span>
+        <button class="btn btn-secondary btn-xs" @click="loadAll">刷新</button>
+      </div>
     </div>
 
-    <loading-box :show="loading" text="正在读取研判台账..."></loading-box>
+    <loading-box :show="loading" text="正在读取研判台账与指数点位..."></loading-box>
     <div v-if="error" class="gp-error">读取研判台账失败：{{ error }}</div>
+    <div v-if="marketError" class="gp-error">指数点位接口失败：{{ marketError }}（目标带与里程碑仍可显示）</div>
 
     <template v-if="entries.length">
-      <div class="gp-toolbar">
-        <select class="input gp-select" :value="selectedId" @change="select($event.target.value)">
-          <option v-for="e in entries" :key="e.id" :value="e.id">{{ optionLabel(e) }}</option>
-        </select>
-        <button class="btn btn-secondary btn-xs" @click="rebuild">重置布局</button>
-        <button class="btn btn-secondary btn-xs" @click="resetView">重置视图</button>
-        <span class="gp-hint">滚轮缩放 · 拖空白平移 · 拖节点移动 · 点节点固定详情</span>
+      <!-- 常驻控制区：所有开关/滑杆即时生效 -->
+      <div class="gp-controls">
+        <div class="gp-ctl-row">
+          <label class="gp-ctl gp-ctl-entry">
+            <span class="gp-ctl-k">研判条目</span>
+            <select class="input" :value="selectedId" @change="select($event.target.value)">
+              <option v-for="e in entries" :key="e.id" :value="e.id">{{ optionLabel(e) }}</option>
+            </select>
+          </label>
+          <label class="gp-ctl">
+            <span class="gp-ctl-k">视野跨度 <b>{{ Math.round(view.span) }} 天</b></span>
+            <input type="range" min="14" max="240" step="1" :value="view.span" @input="onSpan($event.target.value)">
+          </label>
+          <label class="gp-ctl">
+            <span class="gp-ctl-k">线宽 <b>{{ view.lineWidth.toFixed(1) }}</b></span>
+            <input type="range" min="1" max="5" step="0.2" v-model.number="view.lineWidth">
+          </label>
+          <label class="gp-ctl gp-ctl-sel">
+            <span class="gp-ctl-k">Y 轴范围</span>
+            <select class="input" v-model="view.yMode">
+              <option value="auto">自适应（含目标带）</option>
+              <option value="actual">仅实际走势</option>
+              <option value="tight">紧凑（建档后）</option>
+            </select>
+          </label>
+        </div>
+        <div class="gp-ctl-row">
+          <button class="gp-sw" :class="{ on: view.band }" :aria-pressed="view.band" @click="toggle('band')"><i></i>目标带</button>
+          <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" @click="toggle('miles')"><i></i>里程碑</button>
+          <button class="gp-sw" :class="{ on: view.grid }" :aria-pressed="view.grid" @click="toggle('grid')"><i></i>网格</button>
+          <button class="gp-sw" :class="{ on: view.smooth }" :aria-pressed="view.smooth" @click="toggle('smooth')"><i></i>平滑曲线</button>
+          <button class="gp-sw" :class="{ on: view.labels }" :aria-pressed="view.labels" @click="toggle('labels')"><i></i>点位标签</button>
+          <span class="gp-ctl-sep"></span>
+          <button class="btn btn-secondary btn-xs" @click="resetAll">重置</button>
+          <button class="btn btn-secondary btn-xs" @click="exportSVG">导出 SVG</button>
+          <button class="btn btn-secondary btn-xs" @click="copySVG">复制 SVG</button>
+          <button class="btn btn-primary btn-xs" @click="gotoData">去登记行情</button>
+        </div>
       </div>
 
-      <div v-for="(n, i) in notes" :key="i" class="gp-note">{{ n }}</div>
+      <div class="gp-stage">
+        <div class="gp-canvas" ref="canvasEl">
+          <svg ref="svgEl" class="gp-svg" :viewBox="'0 0 ' + VBW + ' ' + VBH" preserveAspectRatio="xMidYMid meet"
+               :font-family="'Segoe UI,PingFang SC,Microsoft YaHei,system-ui,sans-serif'" tabindex="0"
+               @wheel.prevent="onWheel" @pointerdown="onDown" @pointermove="onMove"
+               @pointerup="onUp" @pointercancel="onLeave" @pointerleave="onLeave" @keydown="onKey">
+            <defs>
+              <linearGradient id="gpLine" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" :stop-color="C.line"></stop>
+                <stop offset="100%" :stop-color="C.lineEnd"></stop>
+              </linearGradient>
+              <linearGradient id="gpArea" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="rgba(56,189,248,.28)"></stop>
+                <stop offset="100%" stop-color="rgba(56,189,248,0)"></stop>
+              </linearGradient>
+              <linearGradient id="gpBand" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="rgba(245,165,36,.22)"></stop>
+                <stop offset="100%" stop-color="rgba(245,165,36,.05)"></stop>
+              </linearGradient>
+              <radialGradient id="gpGlow" cx="18%" cy="0%" r="72%">
+                <stop offset="0%" stop-color="rgba(99,102,241,.16)"></stop>
+                <stop offset="100%" stop-color="rgba(99,102,241,0)"></stop>
+              </radialGradient>
+              <pattern id="gpHatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+                <line x1="0" y1="0" x2="0" y2="7" stroke="rgba(148,163,184,.16)" stroke-width="2"></line>
+              </pattern>
+              <filter id="gpSoft" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="4" result="b"></feGaussianBlur>
+                <feMerge><feMergeNode in="b"></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge>
+              </filter>
+            </defs>
 
-      <div class="gp-body">
-        <div class="gp-canvas">
-          <svg ref="svgEl" class="gp-svg" :viewBox="viewBox" preserveAspectRatio="xMidYMid meet"
-               @wheel.prevent="onWheel" @mousedown="onPanStart" @mousemove="onMove"
-               @mouseup="onEnd" @mouseleave="onEnd">
-            <g v-for="ly in layerGuides" :key="ly.id">
-              <line class="gp-layer-line" x1="0" :y1="ly.y" :x2="W" :y2="ly.y"></line>
-              <text class="gp-layer-text" :class="{ empty: ly.empty }" x="14" :y="ly.y - 10">{{ ly.label }}{{ ly.empty ? ' · 未存' : '' }}</text>
+            <rect x="0" y="0" :width="VBW" :height="VBH" :fill="C.bg"></rect>
+            <rect x="0" y="0" :width="VBW" :height="VBH" fill="url(#gpGlow)"></rect>
+            <rect :x="P.x0" :y="P.y0" :width="P.x1 - P.x0" :height="P.y1 - P.y0" :fill="C.plot" rx="6"></rect>
+
+            <!-- 观察窗 / 待登记区 / 今日之后 -->
+            <rect v-if="regions.future" :x="regions.future.x" :y="P.y0" :width="regions.future.w" :height="P.y1 - P.y0" fill="rgba(99,102,241,.05)"></rect>
+            <g v-if="regions.obs">
+              <rect :x="regions.obs.x" :y="P.y0" :width="regions.obs.w" :height="P.y1 - P.y0" :fill="C.observe"></rect>
+              <rect :x="regions.obs.x" :y="P.y0" :width="regions.obs.w" :height="P.y1 - P.y0" fill="url(#gpHatch)" opacity=".5"></rect>
+              <text :x="regions.obs.x + 8" :y="P.y1 - 26" :fill="C.text3" font-size="10">{{ regions.obs.label }}</text>
+            </g>
+            <g v-if="regions.pending">
+              <rect :x="regions.pending.x" :y="P.y0" :width="regions.pending.w" :height="P.y1 - P.y0" :fill="C.pending"></rect>
+              <rect :x="regions.pending.x" :y="P.y0" :width="regions.pending.w" :height="P.y1 - P.y0" fill="url(#gpHatch)"></rect>
+              <text :x="regions.pending.x + 8" :y="P.y1 - 10" :fill="C.text3" font-size="10">{{ regions.pending.label }}</text>
             </g>
 
-            <g v-for="e in drawnEdges" :key="e.id">
-              <line class="gp-edge" :class="['tone-' + e.tone, { conflict: e.conflict }]"
-                    :x1="e.x1" :y1="e.y1" :x2="e.x2" :y2="e.y2" :stroke-width="e.w"></line>
-              <text v-if="e.conflict" class="gp-edge-tag" :x="e.mx" :y="e.my">矛盾</text>
+            <!-- 网格与坐标 -->
+            <g v-if="view.grid">
+              <line v-for="t in yTicks" :key="'gy' + t.v" :x1="P.x0" :x2="P.x1" :y1="t.y" :y2="t.y" :stroke="C.grid" stroke-width="1"></line>
+              <line v-for="t in xTicks" :key="'gx' + t.t" :x1="t.x" :x2="t.x" :y1="P.y0" :y2="P.y1" :stroke="C.grid" stroke-width="1"></line>
+            </g>
+            <line :x1="P.x0" :x2="P.x1" :y1="P.y1" :y2="P.y1" :stroke="C.gridStrong" stroke-width="1"></line>
+            <line :x1="P.x0" :x2="P.x0" :y1="P.y0" :y2="P.y1" :stroke="C.gridStrong" stroke-width="1"></line>
+            <text v-for="t in yTicks" :key="'yl' + t.v" :x="P.x0 - 10" :y="t.y + 4" :fill="C.text2" font-size="11" text-anchor="end">{{ t.v.toFixed(0) }}</text>
+            <text v-for="t in xTicks" :key="'xl' + t.t" :x="t.x" :y="P.y1 + 20" :fill="C.text2" font-size="11" text-anchor="middle">{{ t.label }}</text>
+            <text :x="P.x0 - 10" :y="P.y0 - 12" :fill="C.text3" font-size="10" text-anchor="end">点位</text>
+            <text :x="P.x1" :y="P.y1 + 40" :fill="C.text3" font-size="10" text-anchor="end">{{ fromUTC(domain.t0) }} → {{ fromUTC(domain.t1) }}</text>
+
+            <!-- 目标点位带 -->
+            <g v-if="band">
+              <polygon :points="band.poly" fill="url(#gpBand)"></polygon>
+              <line :x1="band.xa" :x2="band.xb" :y1="band.yh" :y2="band.yh" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
+              <line :x1="band.xa" :x2="band.xb" :y1="band.yl" :y2="band.yl" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
+              <text :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">目标上沿 {{ price(band.hiP) }}</text>
+              <text :x="band.xb - 6" :y="band.yl + 15" :fill="C.band" font-size="11" text-anchor="end">目标下沿 {{ price(band.loP) }}</text>
             </g>
 
-            <g v-for="n in nodes" :key="n.id" class="gp-node" :class="['tone-' + toneOf(n.sign), { active: activeNode && activeNode.id === n.id }]"
-               @mousedown.stop="onNodeDown($event, n)" @mouseenter="hoverId = n.id" @mouseleave="hoverId = ''">
-              <circle class="gp-node-circle" :cx="n.x" :cy="n.y" :r="n.r"></circle>
-              <text class="gp-node-label" :x="n.x" :y="n.y + n.r + 16" text-anchor="middle">{{ n.label }}</text>
-              <text v-if="n.id === 'index' && indexNote" class="gp-node-note" :x="n.x" :y="n.y + n.r + 32" text-anchor="middle">{{ indexNote }}</text>
+            <!-- 真实走向 -->
+            <path v-if="pathArea" :d="pathArea" fill="url(#gpArea)"></path>
+            <path v-if="pathPre" :d="pathPre" fill="none" :stroke="C.axis" :stroke-width="view.lineWidth * 0.7" stroke-linecap="round" stroke-linejoin="round" opacity=".55"></path>
+            <path v-if="pathPost" :d="pathPost" fill="none" stroke="url(#gpLine)" :stroke-width="view.lineWidth" stroke-linecap="round" stroke-linejoin="round" filter="url(#gpSoft)"></path>
+            <g v-for="p in pts" :key="p.date">
+              <circle :cx="p.x" :cy="p.y" :r="p.post ? 4 : 3" :fill="p.post ? C.post : C.plot" :stroke="p.post ? C.post : C.axis" stroke-width="1.6"></circle>
+              <text v-if="view.labels" :x="p.x" :y="p.y - 10" :fill="p.post ? C.text : C.text3" font-size="10" text-anchor="middle">{{ price(p.close) }}</text>
             </g>
+
+            <g v-if="lastPost">
+              <circle :cx="lastPost.x" :cy="lastPost.y" r="8" fill="none" :stroke="C.post" stroke-width="1.4" opacity=".55"></circle>
+              <text :x="lastPost.right ? lastPost.x - 12 : lastPost.x + 12" :y="lastPost.y - 12" :fill="C.post" font-size="11" font-weight="600" :text-anchor="lastPost.right ? 'end' : 'start'">{{ lastPost.label }}</text>
+            </g>
+
+            <!-- 锚点 / 结算日 / 今日 -->
+            <g v-if="anchor && anchor.close !== null">
+              <line :x1="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :x2="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)"
+                    :y1="P.y0" :y2="P.y1" :stroke="C.anchor" stroke-width="1.2" stroke-dasharray="4 4" opacity=".75"></line>
+              <circle :cx="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :cy="P.y1 - (anchor.close - yDomain.v0) / (yDomain.v1 - yDomain.v0) * (P.y1 - P.y0)"
+                      r="6" :fill="C.bg" :stroke="C.anchor" stroke-width="2.4"></circle>
+              <text :x="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0) + 8" :y="P.y0 + 16" :fill="C.anchor" font-size="11" font-weight="600">建档 {{ md(anchor.t) }} · {{ price(anchor.close) }}</text>
+            </g>
+            <g v-if="regions.termX !== null">
+              <line :x1="regions.termX" :x2="regions.termX" :y1="P.y0" :y2="P.y1" :stroke="C.due" stroke-width="1.4" stroke-dasharray="7 5" opacity=".85"></line>
+              <text :x="regions.termX - 6" :y="P.y0 + 34" :fill="C.due" font-size="11" text-anchor="end" font-weight="600">{{ target && target.kind === 'terminal' ? '终局结算' : '观察窗截止' }}</text>
+            </g>
+            <g v-if="regions.todayX !== null">
+              <line :x1="regions.todayX" :x2="regions.todayX" :y1="P.y0" :y2="P.y1" :stroke="C.today" stroke-width="1" stroke-dasharray="2 4" opacity=".6"></line>
+              <text :x="regions.todayX + 5" :y="P.y1 - 8" :fill="C.today" font-size="10" opacity=".8">今日</text>
+            </g>
+
+            <!-- 里程碑旗标 -->
+            <g v-for="m in flags" :key="m.id" class="gp-flag" :class="{ active: pinned && pinned.id === m.id }" @click.stop="pickFlag(m.id)">
+              <line :x1="m.x" :x2="m.x" :y1="m.y + 16" :y2="P.y1" :stroke="m.color" stroke-width="1" stroke-dasharray="2 5" opacity=".28"></line>
+              <rect :x="m.bx" :y="m.y - 13" :width="m.w" height="26" rx="6" :fill="C.plot" :stroke="m.color" stroke-width="1.2" opacity=".96"></rect>
+              <rect :x="m.bx" :y="m.y - 13" width="3" height="26" rx="1.5" :fill="m.color"></rect>
+              <text :x="m.bx + 10" :y="m.y - 1" :fill="C.text" font-size="11" font-weight="600">{{ m.label }}</text>
+              <text :x="m.bx + 10" :y="m.y + 10" :fill="C.text3" font-size="9.5">{{ md(m.t) }} · {{ clip(m.sub, 14) }}</text>
+              <circle :cx="m.x" :cy="P.y1" r="3.4" :fill="m.color"></circle>
+            </g>
+
+            <!-- 十字线（导出时剔除） -->
+            <g data-transient="1" v-if="tip.show">
+              <line :x1="crossX" :x2="crossX" :y1="P.y0" :y2="P.y1" :stroke="C.text2" stroke-width="1" opacity=".45"></line>
+              <circle v-if="crossY !== null" :cx="crossX" :cy="crossY" r="7" fill="none" :stroke="C.post" stroke-width="2" opacity=".9"></circle>
+            </g>
+            <text v-if="!series.length" :x="(P.x0 + P.x1) / 2" :y="(P.y0 + P.y1) / 2" :fill="C.text3" font-size="14" text-anchor="middle">暂无指数点位数据 · 到「数据层」登记每日收盘后即可看到真实走向</text>
           </svg>
+
+          <div class="gp-tip" v-if="tip.show" :style="{ left: tip.left + 'px', top: tip.top + 'px' }">
+            <div class="gp-tip-d">{{ tip.date }}<span>{{ tip.extra }}</span></div>
+            <div class="gp-tip-v" v-if="tip.close !== null">{{ price(tip.close) }}<small>点位</small></div>
+            <div class="gp-tip-r" v-if="tip.pts !== null">相对锚点 <b :class="tip.pts > 0 ? 'up' : tip.pts < 0 ? 'down' : ''">{{ signed(tip.pts) }} 点 / {{ signed(tip.pct) }}%</b></div>
+            <div class="gp-tip-b" v-if="tip.band">目标带 {{ tip.band }}</div>
+          </div>
+          <div class="gp-canvas-hint">滚轮缩放 · 拖拽平移 · 悬停看点位 · 点旗标/点固定详情 · ←→ 平移 · +− 缩放 · 0 重置</div>
         </div>
 
-        <div class="gp-side">
-          <div class="gp-side-title">{{ activeNode ? activeNode.kind : '节点详情' }}</div>
-          <template v-if="activeNode">
-            <div class="gp-side-head">{{ activeNode.title }}</div>
-            <div v-for="(r, i) in activeNode.rows" :key="i" class="gp-side-row">
-              <span class="gp-side-k">{{ r.k }}</span>
-              <span class="gp-side-v">{{ r.v }}</span>
+        <div class="gp-readout" :class="{ idle: !detail }">
+          <template v-if="detail">
+            <span class="gp-ro-dot" :style="{ background: detail.color }"></span>
+            <div class="gp-ro-main">
+              <div class="gp-ro-h">
+                <b :style="{ color: detail.color }">{{ detail.title }}</b>
+                <span class="gp-ro-kind">{{ detail.kind }}</span>
+                <span class="gp-ro-date">{{ detail.date }} · {{ detail.sub }}<i v-if="detail.estimate"> · 日期近似</i></span>
+                <span class="gp-pin" v-if="pinned">已固定</span>
+              </div>
+              <div class="gp-ro-kvs">
+                <span class="gp-ro-kv" v-for="(v, k) in detail.rows" :key="k" v-show="v"><i>{{ k }}</i><b>{{ v }}</b></span>
+              </div>
             </div>
-            <div v-if="activeNode.text" class="gp-side-text">{{ activeNode.text }}</div>
-            <div v-if="pinnedId === activeNode.id" class="gp-side-pin">已固定 · 再点一次该节点取消</div>
+            <div class="gp-ro-act">
+              <button class="btn btn-secondary btn-xs" v-if="detail.goto" @click="gotoEntry(detail.goto)">切到这条研判</button>
+              <button class="btn btn-secondary btn-xs" v-if="pinned" @click="pinned = null">取消固定</button>
+            </div>
           </template>
-          <div v-else class="gp-side-empty">把鼠标移到节点上看详情，点一下固定。</div>
+          <p v-else>把鼠标移到图上读点位；点里程碑旗标或交易日圆点，这里固定显示事件、判据与依据。</p>
+        </div>
+      </div>
+
+      <div class="gp-cards">
+        <div class="gp-card gp-verdict" v-if="entry">
+          <div class="gp-card-k">研判结论</div>
+          <div class="gp-vrow">
+            <span class="gp-vbadge" :class="verdictTone(entry.verdict)">{{ VERDICT[entry.verdict] || entry.verdict || '—' }}</span>
+            <span class="gp-grade" v-if="entry.verdict_grade">{{ GRADE[entry.verdict_grade] || entry.verdict_grade }}</span>
+            <span class="gp-cal">{{ entry.caliber === 'terminal' ? '终局口径' : '旧短期口径' }}</span>
+          </div>
+          <div class="gp-topic">{{ entry.topic || clip(entry.news_excerpt, 40) }}</div>
+          <div class="gp-kv"><span>预期幅度</span><b>{{ target && target.mag ? target.mag.text : '未给幅度区间' }}</b></div>
+          <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
+          <div class="gp-kv"><span>结算日</span><b>{{ target && target.dueT !== null ? fromUTC(target.dueT) : '—' }}</b></div>
+          <div class="gp-kv"><span>剩余</span><b>{{ entry.terminal_days_left !== undefined && entry.terminal_days_left !== null ? entry.terminal_days_left + ' 天' : (entry.days_left !== undefined && entry.days_left !== null ? entry.days_left + ' 天（观察窗）' : '—') }}</b></div>
+        </div>
+
+        <div class="gp-card">
+          <div class="gp-card-k">真实走向 <span class="gp-srcmini" :class="isMock ? 'mock' : 'real'">{{ isMock ? 'MOCK' : 'feed' }}</span></div>
+          <div class="gp-kv"><span>锚点收盘</span><b>{{ price(stats.anchorClose) }}<small v-if="stats.anchorClose !== null"> · {{ stats.anchorDate }}</small></b></div>
+          <div class="gp-kv" v-if="stats.anchorFrom"><span>锚点来源</span><b class="gp-dim">{{ stats.anchorFrom }}</b></div>
+          <div class="gp-kv"><span>最新收盘</span><b>{{ price(stats.lastClose) }}<small v-if="stats.lastClose !== null"> · {{ stats.lastDate }}</small></b></div>
+          <div class="gp-kv"><span>累计变化</span><b v-if="stats.deltaPts !== null" :class="stats.deltaPts > 0 ? 'gp-up' : stats.deltaPts < 0 ? 'gp-down' : ''">{{ signed(stats.deltaPts) }} 点 / {{ signed(stats.deltaPct) }}%</b><b v-else>—</b></div>
+          <div class="gp-kv"><span>覆盖交易日</span><b>{{ stats.covered }} 天</b></div>
+          <div class="gp-pos" :class="stats.positionTone">{{ stats.position }}</div>
+        </div>
+
+        <div class="gp-card" v-if="entry">
+          <div class="gp-card-k">影响与依据</div>
+          <div class="gp-dims" v-if="entry.impact">
+            <template v-for="d in DIMS" :key="d.key">
+              <span class="gp-dim-chip" v-if="entry.impact[d.key]"
+                    :class="(entry.impact[d.key].direction === 'positive' || entry.impact[d.key].direction === 'bullish') ? 'up' : (entry.impact[d.key].direction === 'negative' || entry.impact[d.key].direction === 'bearish') ? 'down' : 'flat'">
+                {{ d.label }} · {{ clip(entry.impact[d.key].summary, 18) }}
+              </span>
+            </template>
+          </div>
+          <ul class="gp-sigs" v-if="entry.key_signals && entry.key_signals.length">
+            <li v-for="(s, i) in entry.key_signals" :key="i">
+              <b>{{ typeof s === 'string' ? clip(s, 26) : clip(s.signal, 26) }}</b>
+              <span v-if="s && s.severity">严重度 {{ s.severity }}/5</span>
+            </li>
+          </ul>
+          <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.transmission"><span>传导路径</span><b class="gp-dim">{{ entry.star50_impact.transmission }}</b></div>
+          <div class="gp-kv" v-if="entry.verdict_reasoning"><span>判断依据</span><b class="gp-dim">{{ clip(entry.verdict_reasoning, 170) }}</b></div>
+          <div class="gp-kv" v-if="entry.materiality && entry.materiality.reasons && entry.materiality.reasons.length"><span>重大性</span><b class="gp-dim">{{ entry.materiality.score }}/{{ entry.materiality.threshold }} 分 · {{ clip(entry.materiality.reasons.join('；'), 130) }}</b></div>
+          <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.magnitude_basis"><span>幅度口径</span><b class="gp-dim">{{ clip(entry.star50_impact.magnitude_basis, 170) }}</b></div>
+        </div>
+
+        <div class="gp-card" v-if="entry && (entry.chain || (entry.chain_links && entry.chain_links.length))">
+          <div class="gp-card-k">事件链</div>
+          <button class="gp-chain" v-if="entry.chain" @click="gotoEntry(entry.chain.related_verdict_id)">
+            <i :style="{ background: C.chain }"></i>前情 · {{ RELATION[entry.chain.relation] || entry.chain.relation }}
+          </button>
+          <button class="gp-chain" v-for="l in (entry.chain_links || [])" :key="l.id" @click="gotoEntry(l.id)">
+            <i :style="{ background: C.chain }"></i>关联 · {{ RELATION[l.relation] || l.relation }}
+          </button>
         </div>
       </div>
 
       <div class="gp-legend">
-        <span class="gp-legend-item"><span class="gp-dot tone-pos"></span>正向</span>
-        <span class="gp-legend-item"><span class="gp-dot tone-neg"></span>负向</span>
-        <span class="gp-legend-item"><span class="gp-dot tone-neu"></span>中性</span>
-        <span class="gp-legend-sep"></span>
-        <span class="gp-legend-item">信号圆越大 = 严重度越高</span>
-        <span class="gp-legend-item">边越粗 = 强度越高</span>
-        <span class="gp-legend-item"><span class="gp-dash"></span>与结论方向矛盾</span>
-        <span class="gp-legend-item">事件本身无方向，事件出边按对端信号 / 维度着色</span>
+        <span class="gp-lg"><i class="gp-lg-line"></i>建档后真实走向</span>
+        <span class="gp-lg"><i class="gp-lg-line dim"></i>建档前背景</span>
+        <span class="gp-lg"><i class="gp-lg-band"></i>目标点位带</span>
+        <span class="gp-lg"><i class="gp-lg-dot anchor"></i>建档锚点</span>
+        <span class="gp-lg"><i class="gp-lg-dot node"></i>下一节点</span>
+        <span class="gp-lg"><i class="gp-lg-dot chain"></i>关联事件</span>
+        <span class="gp-lg"><i class="gp-lg-dot due"></i>结算/到期</span>
+        <span class="gp-lg"><i class="gp-lg-hatch"></i>观察窗 / 待登记</span>
       </div>
 
-      <div class="gp-math">
-        <div class="gp-math-title">符号一致性（只计数，不做精度模型）</div>
-        <div class="gp-math-row">
-          <span>信号：正向 <strong>{{ math.pos }}</strong> · 负向 <strong>{{ math.neg }}</strong> · 中性 <strong>{{ math.neu }}</strong></span>
-          <span v-if="math.dimTotal">四维：与结论同号 <strong>{{ math.same }}</strong> / {{ math.dimTotal }}<template v-if="math.idx !== 0"> · 反向 <strong>{{ math.opp }}</strong></template></span>
-          <span v-else>四维：未存</span>
-          <span>矛盾边：<strong>{{ math.conflicts }}</strong> 条</span>
-        </div>
-        <div class="gp-math-note">{{ math.idx === 0 ? '结论为中性，不判矛盾。' : '矛盾边照实标出，不隐藏也不修饰——它正是下次校准的入口。' }}</div>
+      <div class="gp-notes">
+        <div v-for="(n, i) in notes" :key="i" class="gp-note" :class="n.tone">{{ n.text }}</div>
       </div>
     </template>
 
-    <empty-state v-else-if="!loading && !error" icon="🕸️" text="研判台账还没有记录"
-                 hint="先到「深度分析」做一次新闻解读，达标后自动建档，这里就能画图"></empty-state>
+    <empty-state v-else-if="!loading && !error" icon="📈" text="研判台账还没有记录"
+                 hint="先到「深度分析」做一次新闻解读，达标后自动建档，这里就能看点位走势与目标带"></empty-state>
   </div>`,
 };
