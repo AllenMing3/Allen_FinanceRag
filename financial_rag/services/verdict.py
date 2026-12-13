@@ -349,6 +349,7 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
     """幅度对账（预期区间 vs 指数实际涨跌）：区间命中率 + 偏差方向，零编造。
 
     只统计裁决窗走完且有 magnitude_check 的样本——窗口未走完的区间对照是噪声。
+    中性研判不生成 magnitude_check（无方向≠指数不动），自然退出区间对账。
     行情快照按口径取（终局口径 ferment_price_ref / 旧口径 price_ref）。
     bias_pct = 「实际 - 预期区间中值」按判断方向归一后的中位数（bullish ×1 / bearish ×-1，
     neutral 无方向不计入）：>0 统一表示"实际比我们预期的更偏向判断方向"（低估影响），

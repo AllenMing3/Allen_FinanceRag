@@ -1,6 +1,8 @@
 """融合总装：重大性 → 幅度 → 置信度，输出 star50_impact 与 judgment_trace。
 
 权重硬口径（2026-12 RAG 降级）：KB 佐证 20%（零命中弃权）+ 自研/LLM 侧 80%（侧内规则与 LLM 各半）。
+低置信响应（2026-12）：LLM 自评 low 且给了可用幅度 → 区间远端放宽 + LLM 侧内权重下调；
+high/medium 保持旧行为（置信度融合公式不变，low 已由 llm_conf=30 自然压低）。
 终局口径（2026-12）：幅度锚定终局结算窗（fermentation），规则基线经窗口系数换算为终局累计。
 """
 import math
@@ -11,7 +13,8 @@ from financial_rag.services.judgment.assets import (
     _SECTOR_LEVEL, load_star50,
 )
 from financial_rag.services.judgment.magnitude import (
-    _GRADE_MAG_FACTOR, _blend, kb_magnitude, normalize_llm_magnitude, region_factor, rule_magnitude,
+    LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF, _GRADE_MAG_FACTOR, _blend, is_low_confidence,
+    kb_magnitude, normalize_llm_magnitude, region_factor, rule_magnitude,
 )
 from financial_rag.services.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
@@ -78,6 +81,11 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         if isinstance(structured.get("star50_impact"), dict) else None
     l_range, mag_warns = normalize_llm_magnitude(raw_llm, verdict)
 
+    # 低置信响应（2026-12）：LLM 自评 low 且给了可用幅度才响应——区间远端放宽 +
+    # LLM 侧内权重下调；幅度缺失时 llm_u=1 已主导，不叠加；high/medium 旧行为不变
+    low_conf = is_low_confidence(confidence) and l_range is not None
+    w_rule_self = LOW_CONF_RULE_IN_SELF if low_conf else W_RULE_IN_SELF
+
     # KB 零命中弃权：没有证据 ≠ 证据弱，零命中时不让 KB 拖低置信度/幅度
     kb_abstain = kb_support["count"] == 0
     w_kb = 0.0 if kb_abstain else W_KB
@@ -92,12 +100,12 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     conf_score = round(conf_score, 1)
 
     trace = {
-        "weights": {"kb": w_kb, "self": w_self, "rule_in_self": W_RULE_IN_SELF,
+        "weights": {"kb": w_kb, "self": w_self, "rule_in_self": w_rule_self,
                     "kb_abstain": kb_abstain},
         "kb": dict(kb_support, weight=w_kb),
-        "rule": dict(rule_quality, weight=w_self * W_RULE_IN_SELF),
+        "rule": dict(rule_quality, weight=w_self * w_rule_self),
         "llm": {"confidence_input": confidence, "score": llm_conf,
-                "weight": w_self * (1 - W_RULE_IN_SELF)},
+                "weight": w_self * (1 - w_rule_self)},
         "event": {"type": event_type, "label": EVENT_TYPES.get(event_type, ("其他",))[0],
                   "matched_keywords": matched, "source": "llm" if llm_event in EVENT_TYPES else "rule",
                   "rule_type": rule_event, "clarification": materiality.get("clarification", False)},
@@ -115,11 +123,11 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                 "star50_impact": None, "judgment_trace": trace,
                 "confidence_fused": confidence_label(conf_score)}
 
-    # 不确定度（0~1）：重大性裕度小 + 无硬数据 + LLM 缺幅度 → 区间诚实放宽
+    # 不确定度（0~1）：重大性裕度小 + 无硬数据 + LLM 缺幅度或自评低置信 → 区间诚实放宽
     # KB 佐证弱由 kb_magnitude 单独校准，不在此重复计入
     margin_u = 1 - max(0.0, min(1.0, (materiality["score"] - MATERIALITY_THRESHOLD) / 40.0))
     quant_u = 1 - min(1.0, (materiality.get("quant_score", 0) or 0) / 30.0)
-    llm_u = 1.0 if l_range is None else 0.0
+    llm_u = 1.0 if l_range is None else (LOW_CONF_LLM_U if low_conf else 0.0)
     uncertainty = round(0.5 * margin_u + 0.2 * quant_u + 0.3 * llm_u, 3)
 
     grade = structured.get("verdict_grade") or ""
@@ -138,7 +146,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     k_range = kb_magnitude(r_range, kb_support)
 
     degraded = l_range is None
-    self_range = _blend(r_range, l_range, W_RULE_IN_SELF) if l_range else r_range
+    self_range = _blend(r_range, l_range, w_rule_self) if l_range else r_range
     fused = _blend(k_range, self_range, w_kb)
     # 地域因子（2026-12）：乘在融合后区间上，规则侧与 LLM 侧统一缩放；
     # 国内 0.9 / 国际 1.1 / 未标注 1.0，经验初值待分地域战绩校准
@@ -174,8 +182,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "magnitude_basis": (
             f"经验基线×强度×影响面分档×grade乘数({grade_factor})（规则侧 {r_range}）经 KB 佐证校准（{k_range}），"
             f"与 LLM 预期（{l_range if l_range else '缺失，仅用规则侧'}）按 {w_kb:.0%}/{w_self:.0%} 融合"
-            + ("（KB 零命中弃权：不校准、不占权重）" if kb_abstain else "") + "；"
-            f"方向性区间非对称：下限承诺方向、上限随不确定度放宽（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失）；"
+            + ("（KB 零命中弃权：不校准、不占权重）" if kb_abstain else "")
+            + (f"（LLM 自评低置信：侧内权重降至 {1 - w_rule_self:.0%}，没把握少占话语权）" if low_conf else "") + "；"
+            f"方向性区间非对称：下限承诺方向、上限随不确定度放宽（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失或低置信）；"
             f"终局累计口径：短期规则基线 × 窗口系数 {window_factor}"
             f"（sqrt(终局 {terminal_days} 自然日/{_SHORT_WINDOW_BASE_DAYS:g})，封顶 {_WINDOW_FACTOR_CAP:g}；经验设定、非实测）；"
             + (f"地域因子 {rf}（来源 {source_region}：国内打折/国际放大，经验初值、待分地域战绩校准）；"
@@ -196,6 +205,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "transmission_factor": transmission_factor(event_type, materiality),
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
         "uncertainty": uncertainty,
+        "low_conf_adjusted": low_conf,
         "degraded": degraded, "warnings": mag_warns,
     }
     logger.info(f"[Judgment] 重大性={materiality['score']}({materiality['is_material']}) "

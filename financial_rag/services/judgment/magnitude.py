@@ -30,6 +30,20 @@ def region_factor(source_region: str) -> float:
     return _REGION_MAG_FACTOR.get((source_region or "").strip().lower(), 1.0)
 
 
+# 低置信响应（2026-12 用户批准：让 LLM 的「没把握」算数）——只 low 档响应，
+# high/medium/未知保持旧行为逐字节不变（既有数学锁全走 high 路径）：
+#   1) 区间远端放宽：llm_u 0 → 0.6（近端 0.65c 不动，方向承诺不变）
+#   2) LLM 侧融合权重下调：侧内规则权重 0.5 → 0.7（没把握的判断少占话语权）
+# 经验初值非实测：台账 by_means.confidence 分桶战绩样本积累后据此校准
+LOW_CONF_LLM_U = 0.6
+LOW_CONF_RULE_IN_SELF = 0.7
+
+
+def is_low_confidence(confidence: str) -> bool:
+    """LLM 自评置信度是否 low 档（归一化大小写/空白；缺失/非法不算 low）。"""
+    return (confidence or "").strip().lower() == "low"
+
+
 def rule_magnitude(event_type: str, verdict: str, materiality: dict,
                    uncertainty: float = 0.0, grade: str = "",
                    window_factor: float = 1.0) -> list:

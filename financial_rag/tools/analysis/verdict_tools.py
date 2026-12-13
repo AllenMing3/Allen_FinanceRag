@@ -138,7 +138,14 @@ def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH",
 
 
 def _magnitude_check(entry: dict, actual_pct: float) -> dict:
-    """预期幅度 vs 实际涨跌：台账落了 star50_impact.magnitude_pct 才对照，否则 None。"""
+    """预期幅度 vs 实际涨跌：台账落了 star50_impact.magnitude_pct 才对照，否则 None。
+
+    中性不参与区间对账（2026-12）：中性带是「新闻归因影响带」，实际是指数全量
+    涨跌（含市场 beta）——「无方向」≠「指数不动」，对照会结构性出界污染区间
+    命中率（与 bias 排除 neutral 同纪律）；中性仍保留区间展示与人工裁决。
+    """
+    if (entry.get("verdict") or "") == "neutral":
+        return None
     imp = entry.get("star50_impact") or {}
     rng = imp.get("magnitude_pct") if isinstance(imp, dict) else None
     if not isinstance(rng, (list, tuple)) or len(rng) != 2:
@@ -232,6 +239,8 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
                 "短期没反应不代表判错，最终裁决权在人")
     elif is_terminal:
         note = "过程观察窗：只看市场是否即时定价，不作为对错裁决口径，也不做幅度对照"
+    if do_mag_check and verdict == "neutral":
+        note += "；中性研判不做区间对账：无方向≠指数不动，指数全量涨跌含市场 beta，对照会结构性出界"
     if source == "mock":
         note += "；当前指数为模拟数据（source=mock），仅演示验证能力，接入每日数据后转真实口径"
 
