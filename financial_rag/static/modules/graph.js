@@ -66,6 +66,12 @@ const DIMS = [
   { key: 'tech', label: '技术' }, { key: 'market', label: '市场' },
 ];
 
+// 仓位定标（与后端 _position_pct 同规则）：用户相对保守，70% 即其股票全仓；
+// 建议仓位 = 70 × 强度因子 × 置信因子，取整到 5%，下限 10%
+const POS_FULL = 70;
+const POS_GRADE = { major: 1.0, moderate: 0.5, minor: 0.25 };
+const POS_CONF = { high: 1.0, medium: 0.7, low: 0.4 };
+
 function niceStep(range, target) {
   if (!(range > 0)) return 1;
   const raw = range / target;
@@ -125,7 +131,7 @@ export const GraphPanel = {
 
     const view = reactive({
       span: 60, center: 0, yMode: 'auto', lineWidth: 2.4,
-      smooth: true, grid: true, band: true, miles: true, labels: false,
+      smooth: true, grid: true, band: true, miles: true, labels: false, trades: true,
     });
 
     const entry = computed(() => entries.value.find((e) => e.id === selectedId.value) || null);
@@ -187,6 +193,47 @@ export const GraphPanel = {
         mag, lo, hi, dueT, kind, reason,
         loP: a.close * (1 + lo / 100), hiP: a.close * (1 + hi / 100),
       };
+    });
+
+    // ── 买卖点推荐（2026-12 用户拍板）：建档锚点进、区间远端出；纯规则推导，
+    // 推荐可能错——落盘就是为了统计胜率；中性/无幅度诚实缺席 ──
+    const trade = computed(() => {
+      const e = entry.value, a = anchor.value, tg = target.value;
+      if (!e || !a || a.close === null || !tg || tg.loP === null || tg.loP === undefined) return null;
+      const dir = (e.star50_impact || {}).direction || e.verdict;
+      if (dir !== 'bullish' && dir !== 'bearish') return null;
+      const buySide = dir === 'bullish';
+      const ref0 = e.ferment_price_ref || e.price_ref;
+      const tc = (ref0 && ref0.trade_check) || null;
+      // 已结算条目优先读快照落盘值；旧快照无仓位字段时前端同规则补算
+      const gf = POS_GRADE[e.verdict_grade] !== undefined ? POS_GRADE[e.verdict_grade] : 0.5;
+      const cf = POS_CONF[String(e.confidence || '').trim().toLowerCase()] !== undefined
+        ? POS_CONF[String(e.confidence || '').trim().toLowerCase()] : 0.7;
+      const posPct = (tc && tc.position_pct) || Math.max(10, Math.min(POS_FULL, Math.round(POS_FULL * gf * cf / 5) * 5));
+      const posTier = posPct >= 70 ? '全仓' : posPct >= 50 ? '重仓' : posPct >= 25 ? '中仓' : '轻仓试探';
+      return {
+        buySide, entryP: a.close, targetP: buySide ? tg.hiP : tg.loP, dueT: tg.dueT,
+        tc, posPct, posTier,
+        entryLabel: buySide ? '买点' : '卖点',
+        targetLabel: buySide ? '卖点（止盈）' : '买点（回补）',
+      };
+    });
+    const tradeOutcomeText = computed(() => {
+      const tr = trade.value;
+      if (!tr) return '';
+      const tc = tr.tc;
+      if (!tc) return '待拉行情（拉后结算）';
+      if (tc.outcome === 'hit') return `✓ 触及目标${tc.hit_date ? ' · ' + tc.hit_date : ''}`;
+      if (tc.outcome === 'miss') return '✗ 到窗未触及';
+      return '进行中';
+    });
+    // 同口径历史胜率：读后端已聚合的 trades（仅有样本时显示，零编造）
+    const tradeWinRate = computed(() => {
+      const e = entry.value;
+      const cal = summary.value && summary.value.by_caliber;
+      const s = e && cal && cal[e.caliber] && cal[e.caliber].trades;
+      if (!s || s.win_rate == null) return '';
+      return `${(s.win_rate * 100).toFixed(0)}% · 触及 ${s.n_hit} / 未触 ${s.n_miss} / 进行中 ${s.n_pending}`;
     });
 
     // ── 里程碑：只来自台账真实字段 ──
@@ -284,6 +331,7 @@ export const GraphPanel = {
       if (view.yMode !== 'actual') {
         if (a && a.close !== null) vals.push(a.close);
         if (useBand) vals.push(tg.loP, tg.hiP);
+        if (view.trades && trade.value) vals.push(trade.value.entryP, trade.value.targetP);
       }
       const pool = view.yMode === 'tight'
         ? series.value.filter((r) => a && r.t >= a.t)
@@ -359,6 +407,28 @@ export const GraphPanel = {
       if (xb - xa < 2) return null;
       const yh = Y(tg.hiP), yl = Y(tg.loP);
       return { xa, xb, yh, yl, poly: `${xa},${yh} ${xb},${yh} ${xb},${yl} ${xa},${yl}`, hiP: tg.hiP, loP: tg.loP, dueT: tg.dueT, kind: tg.kind };
+    });
+
+    // 买卖点几何：进场三角标在锚点，目标虚线延伸到结算日；hit 时标实际触及日
+    const tradeMarks = computed(() => {
+      const tr = trade.value;
+      if (!view.trades || !tr || tr.dueT === null) return null;
+      const a = anchor.value;
+      if (!a || tr.dueT <= a.t) return null;
+      const xa = Math.max(P.x0, Math.min(P.x1, X(a.t)));
+      const xb = Math.max(P.x0, Math.min(P.x1, X(tr.dueT)));
+      if (xb - xa < 2) return null;
+      const ye = Y(tr.entryP), yt = Y(tr.targetP);
+      const tri = tr.buySide
+        ? `M${xa},${ye - 8} L${xa - 6},${ye + 4} L${xa + 6},${ye + 4} Z`
+        : `M${xa},${ye + 8} L${xa - 6},${ye - 4} L${xa + 6},${ye - 4} Z`;
+      let hit = null;
+      if (tr.tc && tr.tc.outcome === 'hit' && tr.tc.hit_date) {
+        const p = series.value.find((r) => r.date === tr.tc.hit_date);
+        if (p && inX(p.t)) hit = { x: X(p.t), y: Y(p.close), date: p.date };
+      }
+      return { ...tr, xa, xb, ye, yt, tri, hit,
+        entryColor: tr.buySide ? C.up : C.down, targetColor: tr.buySide ? C.down : C.up };
     });
 
     // 观察窗 / 待登记区 / 今日线
@@ -438,6 +508,7 @@ export const GraphPanel = {
       if (a && a.close === null) out.push({ tone: 'warn', text: '该条研判取不到锚点收盘点位，目标带与累计变化缺席（不编造点位）。' });
       if (e && !e.key_signals && !e.impact) out.push({ tone: 'info', text: '该条为旧台账条目，未存结构化关键信号与四维影响；下方卡片只展示已落盘字段（传导路径 / 判断依据 / 重大性 / 幅度口径）。新做一次深度分析即会补齐。' });
       if (e && e.caliber && e.caliber !== 'terminal') out.push({ tone: 'info', text: '口径 reaction_v1（旧短期）：幅度是短期量级，勿与终局累计直接对比；统计按口径分列不混算。' });
+      if (trade.value) out.push({ tone: 'info', text: '买卖点为规则推导的指数点位参考（建档锚点收盘进、区间远端目标出），建议仓位按 70% 全仓上限 × 强度 × 置信度折算，可能错——落盘是为了统计胜率，不是投资建议。' });
       out.push({ tone: 'info', text: '幅度区间为经验基线推算（非实测），目标点位 = 锚点收盘 × 区间；涨跌不等于判断对错，裁决权在人。' });
       return out;
     });
@@ -510,7 +581,7 @@ export const GraphPanel = {
     }
     function resetAll() {
       view.lineWidth = 2.4; view.smooth = true; view.grid = true;
-      view.band = true; view.miles = true; view.labels = false;
+      view.band = true; view.miles = true; view.labels = false; view.trades = true;
       resetView();
       toast('已重置视图与显示选项', 'info', 1800);
     }
@@ -699,6 +770,7 @@ export const GraphPanel = {
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
       series, anchor, target, milestones, flags, pts, pathPre, pathPost, pathArea, band, regions,
+      trade, tradeMarks, tradeOutcomeText, tradeWinRate,
       domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
       crossX, crossY, source, isMock, todayT, lastPost,
       loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
@@ -755,6 +827,7 @@ export const GraphPanel = {
         </div>
         <div class="gp-ctl-row">
           <button class="gp-sw" :class="{ on: view.band }" :aria-pressed="view.band" @click="toggle('band')"><i></i>目标带</button>
+          <button class="gp-sw" :class="{ on: view.trades }" :aria-pressed="view.trades" @click="toggle('trades')"><i></i>买卖点</button>
           <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" @click="toggle('miles')"><i></i>里程碑</button>
           <button class="gp-sw" :class="{ on: view.grid }" :aria-pressed="view.grid" @click="toggle('grid')"><i></i>网格</button>
           <button class="gp-sw" :class="{ on: view.smooth }" :aria-pressed="view.smooth" @click="toggle('smooth')"><i></i>平滑曲线</button>
@@ -833,8 +906,8 @@ export const GraphPanel = {
               <polygon :points="band.poly" fill="url(#gpBand)"></polygon>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yh" :y2="band.yh" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yl" :y2="band.yl" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
-              <text :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">目标上沿 {{ price(band.hiP) }}</text>
-              <text :x="band.xb - 6" :y="band.yl + 15" :fill="C.band" font-size="11" text-anchor="end">目标下沿 {{ price(band.loP) }}</text>
+              <text v-if="!(tradeMarks && tradeMarks.buySide)" :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">目标上沿 {{ price(band.hiP) }}</text>
+              <text v-if="!(tradeMarks && !tradeMarks.buySide)" :x="band.xb - 6" :y="band.yl + 15" :fill="C.band" font-size="11" text-anchor="end">目标下沿 {{ price(band.loP) }}</text>
             </g>
 
             <!-- 真实走向 -->
@@ -866,6 +939,18 @@ export const GraphPanel = {
             <g v-if="regions.todayX !== null">
               <line :x1="regions.todayX" :x2="regions.todayX" :y1="P.y0" :y2="P.y1" :stroke="C.today" stroke-width="1" stroke-dasharray="2 4" opacity=".6"></line>
               <text :x="regions.todayX + 5" :y="P.y1 - 8" :fill="C.today" font-size="10" opacity=".8">今日</text>
+            </g>
+
+            <!-- 买卖点推荐：建档锚点进（三角）、区间远端出（虚线）；可能错，落盘供胜率统计 -->
+            <g v-if="tradeMarks">
+              <line :x1="tradeMarks.xa" :x2="tradeMarks.xb" :y1="tradeMarks.yt" :y2="tradeMarks.yt" :stroke="tradeMarks.targetColor" stroke-width="1.6" stroke-dasharray="8 4" opacity=".9"></line>
+              <text :x="tradeMarks.xb - 6" :y="tradeMarks.yt + (tradeMarks.buySide ? -7 : 15)" :fill="tradeMarks.targetColor" font-size="11" text-anchor="end" font-weight="600">{{ tradeMarks.targetLabel }} {{ price(tradeMarks.targetP) }}</text>
+              <path :d="tradeMarks.tri" :fill="tradeMarks.entryColor" :stroke="C.bg" stroke-width="1.2"></path>
+              <text :x="tradeMarks.xa + 10" :y="tradeMarks.ye + (tradeMarks.buySide ? -10 : 18)" :fill="tradeMarks.entryColor" font-size="11" font-weight="600">{{ tradeMarks.entryLabel }} {{ price(tradeMarks.entryP) }} · {{ tradeMarks.posPct }}%仓</text>
+              <g v-if="tradeMarks.hit">
+                <path :d="'M' + tradeMarks.hit.x + ',' + (tradeMarks.hit.y - 7) + ' L' + (tradeMarks.hit.x + 7) + ',' + tradeMarks.hit.y + ' L' + tradeMarks.hit.x + ',' + (tradeMarks.hit.y + 7) + ' L' + (tradeMarks.hit.x - 7) + ',' + tradeMarks.hit.y + ' Z'" :fill="C.review" :stroke="C.bg" stroke-width="1.2"></path>
+                <text :x="tradeMarks.hit.x" :y="tradeMarks.hit.y - 12" :fill="C.review" font-size="10.5" text-anchor="middle" font-weight="600">✓ 触及 {{ tradeMarks.hit.date.slice(5) }}</text>
+              </g>
             </g>
 
             <!-- 里程碑旗标 -->
@@ -932,6 +1017,11 @@ export const GraphPanel = {
           <div class="gp-topic">{{ entry.topic || clip(entry.news_excerpt, 40) }}</div>
           <div class="gp-kv"><span>预期幅度</span><b>{{ target && target.mag ? target.mag.text : '未给幅度区间' }}</b></div>
           <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
+          <div class="gp-kv" v-if="trade"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 建档锚点</b></div>
+          <div class="gp-kv" v-if="trade"><span>{{ trade.targetLabel }}</span><b :class="trade.buySide ? 'gp-down' : 'gp-up'">{{ price(trade.targetP) }}</b></div>
+          <div class="gp-kv" v-if="trade"><span>建议仓位</span><b>{{ trade.posPct }}% · {{ trade.posTier }}（全仓=70%）</b></div>
+          <div class="gp-kv" v-if="trade"><span>推荐结果</span><b>{{ tradeOutcomeText }}</b></div>
+          <div class="gp-kv" v-if="tradeWinRate"><span>推荐胜率</span><b class="gp-amber">{{ tradeWinRate }}</b></div>
           <div class="gp-kv"><span>结算日</span><b>{{ target && target.dueT !== null ? fromUTC(target.dueT) : '—' }}</b></div>
           <div class="gp-kv"><span>剩余</span><b>{{ entry.terminal_days_left !== undefined && entry.terminal_days_left !== null ? entry.terminal_days_left + ' 天' : (entry.days_left !== undefined && entry.days_left !== null ? entry.days_left + ' 天（观察窗）' : '—') }}</b></div>
         </div>
@@ -987,6 +1077,8 @@ export const GraphPanel = {
         <span class="gp-lg"><i class="gp-lg-dot node"></i>下一节点</span>
         <span class="gp-lg"><i class="gp-lg-dot chain"></i>关联事件</span>
         <span class="gp-lg"><i class="gp-lg-dot due"></i>结算/到期</span>
+        <span class="gp-lg"><i class="gp-lg-dot" style="background:#34d399"></i>买点（利好进场/利空回补）</span>
+        <span class="gp-lg"><i class="gp-lg-dot" style="background:#fb7185"></i>卖点（利空离场/利好止盈）</span>
         <span class="gp-lg"><i class="gp-lg-hatch"></i>观察窗 / 待登记</span>
       </div>
 

@@ -160,6 +160,64 @@ def _magnitude_check(entry: dict, actual_pct: float) -> dict:
             "in_range": in_range, "deviation_pp": dev}
 
 
+# 仓位定标（2026-12 用户拍板）：用户相对保守，70% 仓位即其股票投资全仓。
+# 建议仓位 = 全仓上限 × 强度因子 × 置信因子，取整到 5%，下限 10%（再低不值得动）。
+FULL_POSITION_PCT = 70
+_POS_GRADE_FACTOR = {"major": 1.0, "moderate": 0.5, "minor": 0.25}
+_POS_CONF_FACTOR = {"high": 1.0, "medium": 0.7, "low": 0.4}
+
+
+def _position_pct(entry: dict) -> int:
+    """建议仓位（占总资金 %）：grade 缺档按 moderate、confidence 缺档按 medium 保守折算。"""
+    gf = _POS_GRADE_FACTOR.get(entry.get("verdict_grade") or "", 0.5)
+    cf = _POS_CONF_FACTOR.get((entry.get("confidence") or "").strip().lower(), 0.7)
+    raw = FULL_POSITION_PCT * gf * cf
+    return max(10, min(FULL_POSITION_PCT, int(raw / 5 + 0.5) * 5))
+
+
+def _trade_check(entry: dict, base_close: float, within, window_complete: bool) -> dict:
+    """买卖点推荐对账（2026-12 用户拍板：推荐错了也是样本，先统计才能算胜率）。
+
+    纯规则推导零 LLM：买点 = 建档锚点收盘（利好）/ 卖点 = 锚点收盘（利空），
+    对手价 = 锚点 × (1 ± 区间远端%)（止盈/回补目标）。中性/无合法幅度 → None。
+    三态：hit = 窗内收盘触及目标价；miss = 窗走完未触及；pending = 进行中。
+    胜率 = hit/(hit+miss)，pending 不进分母；用收盘价不用盘中最高最低（与 feed 同口径）。
+    附带建议仓位 position_pct（70% 全仓上限 × grade × confidence），供按仓位分层统计。
+    """
+    imp = entry.get("star50_impact") or {}
+    direction = imp.get("direction") or entry.get("verdict") or ""
+    if direction not in ("bullish", "bearish"):
+        return None
+    rng = imp.get("magnitude_pct")
+    if not isinstance(rng, (list, tuple)) or len(rng) != 2:
+        return None
+    try:
+        lo, hi = float(rng[0]), float(rng[1])
+        base = float(base_close)
+    except (TypeError, ValueError):
+        return None
+    if base <= 0:
+        return None
+    far = max(abs(lo), abs(hi))
+    if far <= 0:
+        return None
+    s = 1.0 if direction == "bullish" else -1.0
+    target = round(base * (1 + s * far / 100.0), 2)
+    hit_date, outcome = None, "pending"
+    if within is not None and len(within):
+        closes = within["close"].astype(float)
+        crossed = closes >= target if s > 0 else closes <= target
+        if bool(crossed.any()):
+            outcome = "hit"
+            hit_date = within.loc[crossed.idxmax(), "date"].strftime("%Y-%m-%d")
+        elif window_complete:
+            outcome = "miss"
+    return {"side": "buy" if s > 0 else "sell", "entry_price": round(base, 2),
+            "target_price": target, "target_pct": round(s * far, 2),
+            "position_pct": _position_pct(entry),
+            "outcome": outcome, "hit_date": hit_date}
+
+
 def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "reaction") -> dict:
     """指数级验证（主口径）：研判日 → 窗口末（未走完则最新）的指数涨跌。
 
@@ -215,9 +273,11 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         covered = len(within)
         window_complete = bool(df["date"].max() >= deadline)
         end_row = within.iloc[-1]
+        win_rows = within
     else:
         window_complete = covered >= horizon
         end_row = after.iloc[horizon - 1] if window_complete else after.iloc[-1]
+        win_rows = after.iloc[:horizon] if window_complete else after
     last_close = float(end_row["close"])
     change_pct = round((last_close - base_close) / base_close * 100, 2)
 
@@ -241,6 +301,9 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         note = "过程观察窗：只看市场是否即时定价，不作为对错裁决口径，也不做幅度对照"
     if do_mag_check and verdict == "neutral":
         note += "；中性研判不做区间对账：无方向≠指数不动，指数全量涨跌含市场 beta，对照会结构性出界"
+    trade_check = _trade_check(entry, base_close, win_rows, window_complete) if do_mag_check else None
+    if trade_check:
+        note += "；买卖点为规则推导的指数点位参考（建档锚点进、区间远端出），仓位按 70% 全仓上限折算，可能错，落盘供胜率统计"
     if source == "mock":
         note += "；当前指数为模拟数据（source=mock），仅演示验证能力，接入每日数据后转真实口径"
 
@@ -260,6 +323,7 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         "window_complete": window_complete,
         "direction_match": direction_match,
         "magnitude_check": _magnitude_check(entry, change_pct) if do_mag_check else None,
+        "trade_check": trade_check,
         "fetched_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
         "note": note,
     }

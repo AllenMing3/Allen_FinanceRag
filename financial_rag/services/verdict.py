@@ -311,6 +311,8 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
         "by_means": means_stats(entries),
         # 地域 × 战绩：国内/国际来源对比（利好占比 + 命中率），量化国内利好偏向
         "by_region": region_stats(entries),
+        # 买卖点推荐胜率：建档锚点进、区间远端出，推荐错了也是样本
+        "trades": trade_stats(entries),
     }
 
 
@@ -403,6 +405,35 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
         "median_actual_abs_pct": _med(actuals),   # 实际绝对幅度中位
         "n_mock": n_mock,
         "note": "只统计窗口走完的样本；bias 已按判断方向归一（>0=低估影响，<0=高估影响）；无样本为 None",
+    }
+
+
+def trade_stats(entries: list) -> dict:
+    """买卖点推荐胜率（2026-12）：建档锚点进、区间远端出，窗内收盘触及目标 = hit。
+
+    只统计快照里有 trade_check 的样本（拉行情才生成，旧快照重拉才有）；
+    胜率 = hit/(hit+miss)，pending 不进分母；无样本全 None，零编造。
+    推荐可能错——落盘就是为了统计胜率，不是投资建议。
+    """
+    n_hit = n_miss = n_pending = 0
+    for e in entries:
+        tc = _price_ref(e).get("trade_check")
+        if not isinstance(tc, dict):
+            continue
+        oc = tc.get("outcome")
+        if oc == "hit":
+            n_hit += 1
+        elif oc == "miss":
+            n_miss += 1
+        elif oc == "pending":
+            n_pending += 1
+    settled = n_hit + n_miss
+    return {
+        "n_hit": n_hit,
+        "n_miss": n_miss,
+        "n_pending": n_pending,
+        "win_rate": round(n_hit / settled, 4) if settled else None,
+        "note": "买卖点推荐：建档锚点进、区间远端出；胜率=触及目标/(触及+到窗未触及)，进行中不计；无样本为 None",
     }
 
 
