@@ -30,7 +30,7 @@ from financial_rag.services.judgment.assets import (
     load_star50,
 )
 from financial_rag.services.judgment.magnitude import (
-    kb_magnitude, normalize_llm_magnitude, rule_magnitude,
+    kb_magnitude, normalize_llm_magnitude, region_factor, rule_magnitude,
 )
 from financial_rag.services.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
@@ -44,6 +44,6 @@ __all__ = [
     "classify_event", "score_materiality", "transmission_factor",
     "score_kb_support", "detect_contradiction", "score_rule_quality",
     "llm_confidence_score", "confidence_label",
-    "rule_magnitude", "kb_magnitude", "normalize_llm_magnitude",
+    "rule_magnitude", "kb_magnitude", "normalize_llm_magnitude", "region_factor",
     "synthesize", "build_action_plan",
 ]

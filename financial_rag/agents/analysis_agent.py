@@ -201,7 +201,8 @@ class AnalysisAgent(BaseAgent):
             )
 
         try:
-            result = self.call_tool("analyze_news_deep", text=combined, query=query)
+            result = self.call_tool("analyze_news_deep", text=combined, query=query,
+                                    source_region=context.metadata.get("source_region", ""))
         except Exception as e:
             logger.error(f"[AnalysisAgent] analyze_news_deep 失败: {e}")
             result = {"error": str(e), "structured": {}, "analysis": f"分析失败: {e}"}

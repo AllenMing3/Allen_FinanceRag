@@ -4,7 +4,8 @@
 //
 // 布局：「现在该做什么」行动条 → 裁决工作台（一次一条）→ 筛选 → 列表。
 // 列表卡片默认只显一行摘要（方向/标题/幅度/状态/到期 + 主行动），点开才看详情；
-// 统计与预测质量对账收进折叠区；事件链渲染成带关系标签的时间轴，不是两张卡粘一起。
+// 统计与预测质量对账收进折叠区；事件链渲染成带关系标签的时间轴，不是两张卡粘一起；
+// 链接成组的事件即事件集：行情证据合并成组顶一张共用表，卡片内不再各显各的。
 // 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）。
 import { api, apiGet, apiDelete } from './api.js';
 import { store, toast, openChat } from './store.js';
@@ -440,6 +441,9 @@ export const VerdictPanel = {
       return e.fermentation ? (term ? [fer, obs] : [obs, fer]) : [obs];
     };
 
+    // ── 事件集共用表：链接成组的事件共用一张行情对账表，每事件×每窗口一行 ──
+    const setRows = (g) => g.list.flatMap(e => evidenceBlocks(e).map(b => ({ e, b })));
+
     // ── 一行摘要助手：收起时只留「方向 / 标题 / 幅度 / 到期 / 状态 / 主行动」──
     const oneLine = (t, n = 44) => {
       if (!t) return '';
@@ -489,7 +493,7 @@ export const VerdictPanel = {
       MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange,
       regionRows, regionLabel,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
-      cardOpen, groupOpen, statsOpen, toggleCard, toggleGroup, day, edgeInfo, filterCount, refState,
+      cardOpen, groupOpen, statsOpen, toggleCard, toggleGroup, day, edgeInfo, filterCount, refState, setRows,
       groupAllOpen, toggleGroupCards, expandAll,
       oneLine, magShort, dueText, fermentText, priceShort, cardAct, runCardAct,
       focusId, focusEntry, focusIdx, todoCount, consoleSub, fermentDueCount,
@@ -735,6 +739,36 @@ export const VerdictPanel = {
       <div v-if="g.multi && g.combined" class="vd-story-combined">🧩 合成看法：{{ g.combined }}</div>
 
       <div v-show="!g.multi || groupOpen[g.key] !== false" class="vd-story-body">
+      <!-- 事件集共用表：链接了就是一个事件集，行情证据不再每卡各显各的，统一在这张表拉取/对照 -->
+      <div v-if="g.multi" class="vd-set">
+        <div class="vd-set-head">📈 事件集共用表 · {{ g.list.length }} 条事件行情对账 <span class="vd-chip-sub">每事件×每窗口一行；拉取/刷新直接在表内，裁决仍在各条卡片</span></div>
+        <div class="vd-set-scroll">
+        <table class="vd-set-table">
+          <thead><tr><th>事件</th><th>窗口</th><th>当时预期</th><th>实际怎么走</th><th>区间对照</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="r in setRows(g)" :key="r.e.id + '-' + r.b.key" :class="{ 'vd-set-row-ferment': r.b.key === 'fermentation' }">
+              <td class="vd-set-event"><span class="vd-set-day">{{ day(r.e.created_at) }}</span> <verdict-badge :value="r.e.verdict"></verdict-badge> {{ oneLine(r.e.topic || '新闻研判', 24) }}</td>
+              <td>{{ r.b.title }}<span v-if="r.b.sub" class="vd-chip-sub"> · {{ r.b.sub }}</span></td>
+              <td class="vd-set-mag">{{ fmtRange((r.e.star50_impact || {}).magnitude_pct) }}</td>
+              <td>
+                <template v-if="refState(r.b.ref) === 'ok'">
+                  <span class="vd-price-num" :class="(r.b.ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(r.b.ref.change_pct) }}%</span>
+                  <span v-if="r.b.ref.data_source === 'mock'" class="vd-src vd-src-mock">模拟</span>
+                  <span v-else-if="r.b.ref.data_source === 'user_feed'" class="vd-src vd-src-feed">每日数据</span>
+                  <div class="vd-chip-sub">{{ day(r.b.ref.base_date) }} → {{ day(r.b.ref.last_date) }} · 覆盖 {{ r.b.ref.trading_days_covered }}/{{ r.b.ref.horizon_days }} {{ r.b.unit }}<span v-if="!winComplete(r.b.ref)" class="vd-evi-warn"> · 窗口未走完</span></div>
+                </template>
+                <span v-else class="vd-price-na">{{ r.b.ref ? (r.b.ref.reason || '不可用') : '尚未拉取' }}</span>
+              </td>
+              <td>
+                <span v-if="(r.b.ref || {}).magnitude_check" :style="{ color: r.b.ref.magnitude_check.in_range ? 'var(--ok)' : 'var(--warn)' }">{{ r.b.ref.magnitude_check.in_range ? '✅ 落在区间' : '⚠️ 偏差 ' + r.b.ref.magnitude_check.deviation_pp + 'pp' }}</span>
+                <span v-else class="vd-chip-sub">—</span>
+              </td>
+              <td><button class="vd-mini-btn" :class="{ 'vd-mini-primary': !((r.b.ref || {}).available) }" :disabled="busy[r.e.id]" @click="fetchPriceRef(r.e.id, r.b.phase)">{{ fetching[r.b.busyKey] ? '⏳ 拉取中...' : ((r.b.ref || {}).available ? '刷新行情' : r.b.btn) }}</button></td>
+            </tr>
+          </tbody>
+        </table>
+        </div>
+      </div>
       <template v-for="e in g.nodes" :key="e.id">
       <div v-if="e.edge" class="vd-edge" :style="{ '--vd-edge-color': e.edge.color }">
         <span class="vd-edge-rail"></span>
@@ -879,6 +913,9 @@ export const VerdictPanel = {
 
       <div class="vd-body-col">
       <div class="vd-body-sec">📈 实际怎么走 <span class="vd-chip-sub">客观证据，不等于对错</span></div>
+      <!-- 事件集内行情证据已并入组顶共用表，卡片内不重复渲染；单条组保持原样 -->
+      <div v-if="g.multi" class="vd-set-pointer">📈 本条行情证据已并入组顶「事件集共用表」（{{ day(e.created_at) }} 那几行），拉取/刷新直接在表内操作。</div>
+      <template v-else>
       <!-- 行情参考按口径排序：终局条目先看终局窗（主口径，做幅度对照），短期反应窗降为过程观察 -->
       <div v-for="b in evidenceBlocks(e)" :key="b.key" class="vd-price" :class="{ 'vd-price-ferment': b.key === 'fermentation' }">
         <div v-if="fetching[b.busyKey]" class="vd-busy">⏳ 正在拉取{{ b.title }}科创50指数行情...</div>
@@ -912,6 +949,7 @@ export const VerdictPanel = {
           <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id, b.phase)">{{ b.ref ? '重试拉取' : b.btn }}</button>
         </template>
       </div>
+      </template>
 
       <div class="vd-body-sec">⚖️ 你的裁决 <span class="vd-chip-sub">「无法判定/未发酵/被覆盖」不计命中率</span></div>
       <!-- 人工裁决 -->

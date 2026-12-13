@@ -41,6 +41,7 @@ def analyze_news_text(
     llm=None,
     retriever=None,
     kb_built: bool = False,
+    source_region: str = "",
 ) -> dict:
     """Analyze pasted news text: structured extraction + bullish/bearish verdict.
 
@@ -50,6 +51,7 @@ def analyze_news_text(
         llm: DashScope LLM instance (None → rule-based fallback)
         retriever: 保留兼容（KB 检索已摘除，不再使用）
         kb_built: 保留兼容（KB 检索已摘除，不再使用）
+        source_region: 新闻来源地域 domestic/international，透传 synthesize 乘地域幅度因子；缺省中性
 
     Returns:
         dict with assessment, analysis, metrics, entities, doc_type
@@ -143,7 +145,8 @@ def analyze_news_text(
         structured = {}
     judged = judgment.synthesize(
         text, structured, assessment, confidence,
-        metrics=metrics_clean, entities=entities_clean)
+        metrics=metrics_clean, entities=entities_clean,
+        source_region=source_region)
     # 前后置门槛口径翻转（前置规则分类 vs 后置采纳 LLM 事件）→ 透出告警，不静默
     mismatch = judged["judgment_trace"].get("gate_mismatch")
     if mismatch:

@@ -134,6 +134,20 @@
 .vd-chain-cta-sub { font-weight: 400; font-size: var(--fs-1); color: var(--text3); margin-left: 6px; }
 .vd-price-ferment { border-style: solid; border-color: var(--border); }
 
+/* 事件集共用表：链接成组的事件共用一张行情对账表（每事件×每窗口一行） */
+.vd-set { margin: 0 0 10px; border: 1px solid var(--border); border-left: 3px solid var(--accent2); border-radius: var(--radius-sm); background: var(--surface2); padding: 8px 10px; }
+.vd-set-head { font-size: var(--fs-1); font-weight: 700; color: var(--text2); margin-bottom: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vd-set-scroll { overflow-x: auto; }
+.vd-set-table { width: 100%; border-collapse: collapse; font-size: var(--fs-1); }
+.vd-set-table th { text-align: left; color: var(--text3); font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.vd-set-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--text2); vertical-align: top; line-height: 1.6; }
+.vd-set-table tr:last-child td { border-bottom: none; }
+.vd-set-row-ferment td { background: rgba(95,179,196,.05); }
+.vd-set-event { min-width: 170px; }
+.vd-set-day { font-family: 'SF Mono', 'Fira Code', monospace; color: var(--text3); }
+.vd-set-mag { font-family: 'SF Mono', 'Fira Code', monospace; white-space: nowrap; }
+.vd-set-pointer { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; background: var(--surface2); border-left: 3px solid var(--accent2); border-radius: var(--radius-sm); padding: 6px 12px; }
+
 /* ── 「现在该做什么」行动条：一个主行动，统计与对账收进折叠 ── */
 .vd-console { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding: 16px 20px; margin-bottom: 10px; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
 .vd-console-main { flex: 1; min-width: 240px; }

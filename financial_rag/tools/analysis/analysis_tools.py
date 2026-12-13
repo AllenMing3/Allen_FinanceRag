@@ -26,12 +26,14 @@ def inject_analysis_deps(llm=None, retriever=None, kb_built: bool = False):
 def analyze_news_deep(
     text: str = "",
     query: str = "",
+    source_region: str = "",
 ) -> Dict[str, Any]:
     """对新闻文本进行深度结构化分析: 多维影响评估 + 关键信号 + 风险提示。
 
     Args:
         text: 新闻文本内容
         query: 用户查询（可选，用于聚焦分析方向）
+        source_region: 新闻来源地域 domestic/international（透传幅度地域因子，缺省中性）
     """
     if not text:
         return {"error": "新闻文本为空", "structured": {}}
@@ -45,6 +47,7 @@ def analyze_news_deep(
             llm=_analysis_refs.get("llm"),
             retriever=_analysis_refs.get("retriever"),
             kb_built=_analysis_refs.get("kb_built", False),
+            source_region=source_region,
         )
         return result
     except Exception as e:
@@ -91,6 +94,7 @@ ANALYSIS_TOOLS = [
             "properties": {
                 "text": {"type": "string", "description": "新闻文本内容"},
                 "query": {"type": "string", "description": "用户查询(可选)", "default": ""},
+                "source_region": {"type": "string", "description": "新闻来源地域 domestic/international(可选，影响幅度地域因子)", "default": ""},
             },
             "required": ["text"],
         },

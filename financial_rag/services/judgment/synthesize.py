@@ -11,7 +11,7 @@ from financial_rag.services.judgment.assets import (
     _SECTOR_LEVEL, load_star50,
 )
 from financial_rag.services.judgment.magnitude import (
-    _GRADE_MAG_FACTOR, _blend, kb_magnitude, normalize_llm_magnitude, rule_magnitude,
+    _GRADE_MAG_FACTOR, _blend, kb_magnitude, normalize_llm_magnitude, region_factor, rule_magnitude,
 )
 from financial_rag.services.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
@@ -32,8 +32,12 @@ _TERMINAL_DEFAULT_DAYS = 90
 
 def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                metrics: dict = None, entities: dict = None,
-               kb_sources: list = None, kb_search_info: dict = None) -> dict:
+               kb_sources: list = None, kb_search_info: dict = None,
+               source_region: str = "") -> dict:
     """自研评判机制总入口。
+
+    source_region：新闻来源地域 domestic/international，幅度乘地域因子
+    （国内打折/国际放大）；缺省/未知 → 1.0 中性，旧调用方行为不变。
 
     Returns: {materiality, star50_impact, judgment_trace, confidence_fused}
     star50_impact 为 None 表示未达重大门槛（诚实：不给幅度）。
@@ -136,6 +140,10 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     degraded = l_range is None
     self_range = _blend(r_range, l_range, W_RULE_IN_SELF) if l_range else r_range
     fused = _blend(k_range, self_range, w_kb)
+    # 地域因子（2026-12）：乘在融合后区间上，规则侧与 LLM 侧统一缩放；
+    # 国内 0.9 / 国际 1.1 / 未标注 1.0，经验初值待分地域战绩校准
+    rf = region_factor(source_region)
+    fused = [round(v * rf, 2) for v in fused]
     fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
     if fused[0] > fused[1]:
         fused = [fused[1], fused[0]]
@@ -170,7 +178,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
             f"方向性区间非对称：下限承诺方向、上限随不确定度放宽（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失）；"
             f"终局累计口径：短期规则基线 × 窗口系数 {window_factor}"
             f"（sqrt(终局 {terminal_days} 自然日/{_SHORT_WINDOW_BASE_DAYS:g})，封顶 {_WINDOW_FACTOR_CAP:g}；经验设定、非实测）；"
-            "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
+            + (f"地域因子 {rf}（来源 {source_region}：国内打折/国际放大，经验初值、待分地域战绩校准）；"
+               if rf != 1.0 else "")
+            + "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),
         "warnings": mag_warns,
     }
@@ -181,6 +191,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "grade_factor": grade_factor,
         "window_factor": window_factor,
         "terminal_days": terminal_days,
+        "region_factor": rf,
+        "source_region": (source_region or "unlabeled"),
         "transmission_factor": transmission_factor(event_type, materiality),
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
         "uncertainty": uncertainty,

@@ -258,7 +258,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         result = _run_analysis_via_agent_chain(
             intent="news",
             raw_input=text,
-            metadata={"query": req.query or ""},
+            metadata={"query": req.query or "", "source_region": req.source_region},
             parsed_data=[{"text": text}],
         )
         if result:
@@ -278,6 +278,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
             llm=_state["llm"] if _state.get("has_key") else None,
             retriever=_state.get("retriever"),
             kb_built=_state.get("kb_built", False),
+            source_region=req.source_region,
         )
         _run_hallucination_check(result, extra_sources=[{"text": text}])
         logger.info(f"[API] /analyze/news [fallback]: assessment={result.get('assessment')}")

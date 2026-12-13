@@ -19,6 +19,16 @@ def _sign(verdict: str) -> int:
 # major 1.6→2.0（2026-12 校准：对齐 prompt「major 中心≈moderate 1.5-2 倍」锚点上沿）
 _GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
 
+# 新闻来源地域 → 幅度因子（2026-12 用户决策）：国内新闻对科创50 的影响适当打折，
+# 国际（全球科技/海外政策）新闻传导适当放大。经验初值 ±10%，非实测；
+# 后续按台账分地域战绩（by_region 命中率/幅度偏差）校准。未知/未标注 → 1.0 中性。
+_REGION_MAG_FACTOR = {"domestic": 0.9, "international": 1.1}
+
+
+def region_factor(source_region: str) -> float:
+    """来源地域 → 幅度乘数；只认 domestic/international，其余中性 1.0（不擅自调整）。"""
+    return _REGION_MAG_FACTOR.get((source_region or "").strip().lower(), 1.0)
+
 
 def rule_magnitude(event_type: str, verdict: str, materiality: dict,
                    uncertainty: float = 0.0, grade: str = "",
