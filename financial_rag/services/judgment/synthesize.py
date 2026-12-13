@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 # 开方而非线性，避免长窗口外推失控撞 MAGNITUDE_CAP；封顶 3.0。经验初值，非实测。
 _SHORT_WINDOW_BASE_DAYS = 7.0
 _WINDOW_FACTOR_CAP = 3.0
-_TERMINAL_DEFAULT_DAYS = 90
+_TERMINAL_DEFAULT_DAYS = 30
 
 # ---------------------------------------------------------------------------
 # 总装：重大性 → 温度 → 置信度融合
@@ -149,8 +149,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     self_range = _blend(r_range, l_range, w_rule_self) if l_range else r_range
     fused = _blend(k_range, self_range, w_kb)
     # 地域因子（2026-12）：乘在融合后区间上，规则侧与 LLM 侧统一缩放；
-    # 国内 0.9 / 国际 1.1 / 未标注 1.0，经验初值待分地域战绩校准
-    rf = region_factor(source_region)
+    # 国内 0.9 / 国际 1.1 / 未标注 1.0；国内利好降级 0.75（历史回放实证）
+    rf = region_factor(source_region, verdict)
     fused = [round(v * rf, 2) for v in fused]
     fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
     if fused[0] > fused[1]:
@@ -187,7 +187,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
             f"方向性区间非对称：下限承诺方向、上限随不确定度放宽（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失或低置信）；"
             f"终局累计口径：短期规则基线 × 窗口系数 {window_factor}"
             f"（sqrt(终局 {terminal_days} 自然日/{_SHORT_WINDOW_BASE_DAYS:g})，封顶 {_WINDOW_FACTOR_CAP:g}；经验设定、非实测）；"
-            + (f"地域因子 {rf}（来源 {source_region}：国内打折/国际放大，经验初值、待分地域战绩校准）；"
+            + (f"地域因子 {rf}（来源 {source_region}"
+               + ("·国内利好降级" if (source_region or "").strip().lower() == "domestic" and verdict == "bullish" else "")
+               + "：国内打折/国际放大，经验初值、待分地域战绩校准）；"
                if rf != 1.0 else "")
             + "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),

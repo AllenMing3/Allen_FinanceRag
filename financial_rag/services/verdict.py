@@ -43,9 +43,9 @@ CALIBER_REACTION_V1 = "reaction_v1"
 _CALIBERS = (CALIBER_TERMINAL, CALIBER_REACTION_V1)
 # p_big_move 的大波动阈值：终局窗累计 ≥3%，旧短期窗 ≥1%
 _BIG_MOVE_PCT_TERMINAL = 3.0
-# 终局结算窗契约范围（与 analysis_contract._FERMENT_MIN/MAX_DAYS 一致）
+# 终局结算窗契约范围（与 analysis_contract._FERMENT_MIN/MAX_DAYS 一致，固定 30 自然日）
 _TERMINAL_MIN_DAYS = 30
-_TERMINAL_MAX_DAYS = 180
+_TERMINAL_MAX_DAYS = 30
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +143,7 @@ def compute_due(created_at: str, verification: dict, calendar: dict = None,
     - 无日历时回落 5 交易日≈7 自然日近似 +1 天缓冲，显式标 is_estimate=True。
 
     max_days：窗口上限。过程观察窗沿用 60（旧行为不变）；终局结算窗传
-    _TERMINAL_MAX_DAYS（180），否则 90/180 天的终局窗会被截成 60 天。
+    _TERMINAL_MAX_DAYS（固定 30），否则终局窗会被截成 60 天。
     """
     verification = verification or {}
     raw = verification.get("horizon_days")
@@ -1029,7 +1029,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
 
     科创50 温度与重大性一并落盘，供复盘时对照「当时预期幅度 vs 实际」。
     终局口径（2026-12）：新条目一律 caliber=terminal——预测与裁决锚定终局结算窗
-    （fermentation，缺失补默认 90 自然日）；verification 降为过程观察窗。
+    （fermentation，固定 30 自然日，缺失补默认）；verification 降为过程观察窗。
     事件链：chain_relation 指向在途前情，非法关联丢弃不阻断建档。
     """
     from financial_rag.services.analysis_contract import _default_verification, _default_fermentation

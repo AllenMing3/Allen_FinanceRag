@@ -27,10 +27,11 @@ _GRADE_ENUM = {"major", "moderate", "minor"}
 _CONFIDENCE_ENUM = {"high", "medium", "low"}
 _HORIZON_TYPE_ENUM = {"trading", "calendar"}
 _VERIFICATION_DEFAULT_DAYS = 5
-# 终局结算窗（fermentation）：30-180 自然日，缺失时回落 90（经验初值，非实测）
-_FERMENT_DEFAULT_DAYS = 90
+# 终局结算窗（fermentation）：固定 30 自然日（2026-12 用户拍板：90 天窗里市场漂移主导，
+# 对账测的不是新闻影响；缩短到 30 天先保规则准确率），缺失/越界一律回落 30
+_FERMENT_DEFAULT_DAYS = 30
 _FERMENT_MIN_DAYS = 30
-_FERMENT_MAX_DAYS = 180
+_FERMENT_MAX_DAYS = 30
 # p_big_move 的终局阈值：终局窗 |指数涨跌| ≥3% 才算大波动（原短期窗口径为 1%）
 _BIG_MOVE_PCT = 3.0
 _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}

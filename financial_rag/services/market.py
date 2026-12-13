@@ -34,7 +34,13 @@ INDEX_NAMES = {
     "000688.SH": "科创50",
     "000300.SH": "沪深300",
     "000001.SH": "上证指数",
+    "513100.SH": "纳指ETF",
 }
+
+# 外部引领市场槽位（2026-12 用户拍板）：科创50 与纳指ETF 关联较强，
+# 2026 上半年涨幅疑为纳指带动。先通数据槽位（登记/feed/prompt 背景），
+# 相关系数与 beta 剥离后续再接。登记走现有 POST /api/market-feed（index_code=513100.SH）。
+EXTERNAL_LEAD_INDEX = "513100.SH"
 
 # K 线必备列（与真实日线/mock 同构）
 _NUM_FIELDS = ("open", "high", "low", "close", "volume", "amount")
@@ -163,6 +169,36 @@ def market_state(index_code: str = DEFAULT_INDEX, lookback: int = 20,
         "lookback_days": len(df) - 1,
         f"change_{lookback}d_pct": round(change, 2),
         "daily_vol_pct": round(vol, 2),
+    }
+
+
+def external_lead_state(lookback: int = 20, path: Optional[str] = None) -> dict:
+    """外部引领市场（纳指ETF）快照槽位：只读真实 feed，未登记诚实缺席。
+
+    不走 get_index_kline（避免 mock 兑底给假外盘数字）；feed 补录后自动接入。
+    返回 available/data_source/latest_close/last_date/lookback_days/change_pct。
+    """
+    feed = _load_feed(path or MARKET_FEED_PATH)
+    rows = sorted((r for r in feed.get(EXTERNAL_LEAD_INDEX, [])
+                   if r.get("date") and r.get("close") is not None),
+                  key=lambda x: x["date"])
+    name = INDEX_NAMES.get(EXTERNAL_LEAD_INDEX, EXTERNAL_LEAD_INDEX)
+    if len(rows) < 2:
+        return {"available": False, "index_code": EXTERNAL_LEAD_INDEX, "index_name": name,
+                "data_source": "absent", "reason": "纳指ETF行情未登记（数据层 feed 补录后自动接入）"}
+    tail = rows[-(lookback + 1):]
+    try:
+        last = float(tail[-1]["close"])
+        prev = float(tail[0]["close"])
+    except (TypeError, ValueError):
+        return {"available": False, "index_code": EXTERNAL_LEAD_INDEX, "index_name": name,
+                "data_source": "absent", "reason": "纳指ETF feed 收盘价非法"}
+    change = (last / prev - 1) * 100 if prev else 0.0
+    return {
+        "available": True, "data_source": "user_feed",
+        "index_code": EXTERNAL_LEAD_INDEX, "index_name": name,
+        "latest_close": round(last, 2), "last_date": tail[-1]["date"],
+        "lookback_days": len(tail) - 1, "change_pct": round(change, 2),
     }
 
 

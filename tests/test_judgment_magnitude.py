@@ -146,15 +146,15 @@ class TestTerminalWindowAnchoring:
         assert _mid(out180["star50_impact"]["magnitude_pct"]) > _mid(
             out30["star50_impact"]["magnitude_pct"])
 
-    def test_missing_fermentation_falls_back_to_90_days(self):
-        """终局天数缺失 → 回落 90 自然日（经验初值），不静默当短期窗。"""
+    def test_missing_fermentation_falls_back_to_30_days(self):
+        """终局天数缺失 → 回落固定 30 自然日（2026-12 用户拍板），不静默当短期窗。"""
         text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
         out = judgment.synthesize(text, {"verdict": "bullish", "verdict_grade": "moderate",
                                         "event_type": "policy_regulation"},
                                   "bullish", "high")
         m = out["judgment_trace"]["magnitude"]
-        assert m["terminal_days"] == 90 and m["window_factor"] == 3.0
-        assert out["star50_impact"]["horizon_days"] == 90
+        assert m["terminal_days"] == 30 and m["window_factor"] == pytest.approx(2.07, abs=0.001)
+        assert out["star50_impact"]["horizon_days"] == 30
 
 
 class TestPromptMagnitudeGuidance:

@@ -374,18 +374,18 @@ class TestDualPhaseObservation:
         assert s["by_caliber"]["terminal"]["hit_rate"] == 1.0
         assert s["unfermented"] == 1 and s["superseded"] == 1
 
-    def test_ferment_due_default_calendar_90(self, tmp_path):
-        """终局窗缺失补诚实默认 90 自然日（不编造兑现判据），到期精确（calendar 不需交易日历）。"""
+    def test_ferment_due_default_calendar_30(self, tmp_path):
+        """终局窗缺失补诚实默认 30 自然日（固定窗，不编造兑现判据），到期精确（calendar 不需交易日历）。"""
         from datetime import datetime, timedelta
         p = str(tmp_path / "led.json")
         e = _record(p)
         assert e["caliber"] == "terminal"
         assert e["fermentation"]["source"] == "default"
-        assert e["fermentation"]["horizon_days"] == 90
+        assert e["fermentation"]["horizon_days"] == 30
         assert e["fermentation"]["horizon_type"] == "calendar"
         assert e["fermentation"]["criteria"] == "" and e["fermentation"]["basis"] == ""
         base = datetime.strptime(e["created_at"], "%Y-%m-%d %H:%M:%S")
-        assert e["ferment_due_at"] == (base + timedelta(days=90)).strftime("%Y-%m-%d")
+        assert e["ferment_due_at"] == (base + timedelta(days=30)).strftime("%Y-%m-%d")
         assert e["ferment_due_is_estimate"] is False
         assert e["ferment_price_ref"] is None
         assert isinstance(e["ferment_days_left"], int)
@@ -394,22 +394,22 @@ class TestDualPhaseObservation:
         assert e["terminal_days_left"] == e["ferment_days_left"]
 
     def test_terminal_window_edit_clamps_and_keeps_original(self, tmp_path):
-        """终局口径默认改终局窗：固定自然日、clamp 30-180、只留第一次的原窗作证。"""
+        """终局口径默认改终局窗：固定自然日、固定 30（越界 clamp）、只留第一次的原窗作证。"""
         from datetime import datetime, timedelta
         p = str(tmp_path / "led.json")
         e = _record(p)
         edited = ledger.update_window(e["id"], horizon_days=999, horizon_type="trading",
                                       criteria="看到终局日订单是否转化为收入", path=p)
         base = datetime.strptime(edited["created_at"], "%Y-%m-%d %H:%M:%S")
-        assert edited["fermentation"]["horizon_days"] == 180
+        assert edited["fermentation"]["horizon_days"] == 30
         assert edited["fermentation"]["horizon_type"] == "calendar"   # 传入 trading 被忽略
         assert edited["fermentation"]["source"] == "user"
-        assert edited["original_fermentation"]["horizon_days"] == 90
-        assert edited["ferment_due_at"] == (base + timedelta(days=180)).strftime("%Y-%m-%d")
+        assert edited["original_fermentation"]["horizon_days"] == 30
+        assert edited["ferment_due_at"] == (base + timedelta(days=30)).strftime("%Y-%m-%d")
 
         again = ledger.update_window(e["id"], horizon_days=5, path=p)
         assert again["fermentation"]["horizon_days"] == 30               # 下限 clamp
-        assert again["original_fermentation"]["horizon_days"] == 90     # 原窗只留第一次的证
+        assert again["original_fermentation"]["horizon_days"] == 30     # 原窗只留第一次的证
 
     def test_normalize_fermentation_clamps_and_forces_calendar(self):
         from financial_rag.services.analysis_contract import _normalize_fermentation
@@ -421,7 +421,7 @@ class TestDualPhaseObservation:
         assert f["basis"] == "" and len(warns) >= 2      # 越界 clamp + criteria 为空
         data_hi = {"fermentation": {"horizon_days": 999, "criteria": "看到终局日累计兑现"}}
         _normalize_fermentation(data_hi, [])
-        assert data_hi["fermentation"]["horizon_days"] == 180
+        assert data_hi["fermentation"]["horizon_days"] == 30
         data2 = {"fermentation": "非法结构"}
         _normalize_fermentation(data2, [])
         assert data2["fermentation"] is None

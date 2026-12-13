@@ -24,10 +24,22 @@ _GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
 # 后续按台账分地域战绩（by_region 命中率/幅度偏差）校准。未知/未标注 → 1.0 中性。
 _REGION_MAG_FACTOR = {"domestic": 0.9, "international": 1.1}
 
+# 国内利好降级（2026-12 用户拍板，两轮历史回放实证）：平稳市里国内重大利好
+# 实际效果系统性低于预期（2025-11~12 样本 3/3 高估）→ 国内利好额外打折 0.9→0.75；
+# 国内利空保持 0.9（2026-08 深跌市里国内利空反而低估，不再压）。
+_DOMESTIC_BULLISH_FACTOR = 0.75
 
-def region_factor(source_region: str) -> float:
-    """来源地域 → 幅度乘数；只认 domestic/international，其余中性 1.0（不擅自调整）。"""
-    return _REGION_MAG_FACTOR.get((source_region or "").strip().lower(), 1.0)
+
+def region_factor(source_region: str, direction: str = "") -> float:
+    """来源地域 → 幅度乘数；只认 domestic/international，其余中性 1.0（不擅自调整）。
+
+    direction=bullish 且国内 → 降级因子（历史回放实证，见 _DOMESTIC_BULLISH_FACTOR）；
+    缺省 direction 保持旧行为（只按地域），旧调用方不破。
+    """
+    region = (source_region or "").strip().lower()
+    if region == "domestic" and direction == "bullish":
+        return _DOMESTIC_BULLISH_FACTOR
+    return _REGION_MAG_FACTOR.get(region, 1.0)
 
 
 # 低置信响应（2026-12 用户批准：让 LLM 的「没把握」算数）——只 low 档响应，

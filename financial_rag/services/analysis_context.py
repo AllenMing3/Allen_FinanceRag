@@ -150,26 +150,40 @@ def _build_active_events(cases: list) -> str:
     return "\n".join(lines)
 
 
-def _build_market_context(state: dict) -> str:
+def _build_market_context(state: dict, external: dict = None) -> str:
     """把两市成交额快照渲染为注入 prompt 的流动性背景（输入支撑输出）。
 
     纯渲染：state 由调用方从 market.market_turnover_state() 取。
     成交额是市场环境不是新闻事件，明确禁止当作 key_signal 的原文证据。
     只有用户每日 feed 的真实数据才渲染；mock 数字宁可缺席——给具体数值再配一句
     "判幅度须结合流动性"，LLM 会拿假流动性去调幅度，那是假精度。
+
+    external：外部引领市场（纳指ETF）快照槽位，同纪律——真实 feed 才给数字，
+    未登记只给缺席声明（禁编造外盘涨跌）；缺省 None 不渲染，旧调用方行为不变。
     """
     if not state or not state.get("available"):
-        return "（两市成交额数据暂缺，无法判断流动性环境；禁止编造成交额数字）"
-    if state.get("data_source") != "user_feed":
-        return ("（两市成交额仅有模拟数据，不可用于判断真实流动性环境；"
+        base = "（两市成交额数据暂缺，无法判断流动性环境；禁止编造成交额数字）"
+    elif state.get("data_source") != "user_feed":
+        base = ("（两市成交额仅有模拟数据，不可用于判断真实流动性环境；"
                 "判幅度与写 basis 时忽略流动性因素，禁止编造成交额数字）")
-    return (
-        f"两市成交额（沪深合计）：最新 {state['latest_amount']:.0f} 亿元（{state['last_date']}），"
-        f"近{state['lookback_days']}日均值 {state['avg_amount']:.0f} 亿元，"
-        f"较均值 {state['ratio_vs_avg_pct']:+.1f}%（{state['trend']}）。数据源：用户每日 feed。\n"
-        "用法：放量环境承接力强，利好易放大、利空易消化；缩量环境承接力弱，利好易受抑、利空易放大。"
-        "判幅度与写 basis 时须结合此流动性背景；但成交额本身不是新闻事件，不得当作 key_signal 的原文证据。"
-    )
+    else:
+        base = (
+            f"两市成交额（沪深合计）：最新 {state['latest_amount']:.0f} 亿元（{state['last_date']}），"
+            f"近{state['lookback_days']}日均值 {state['avg_amount']:.0f} 亿元，"
+            f"较均值 {state['ratio_vs_avg_pct']:+.1f}%（{state['trend']}）。数据源：用户每日 feed。\n"
+            "用法：放量环境承接力强，利好易放大、利空易消化；缩量环境承接力弱，利好易受抑、利空易放大。"
+            "判幅度与写 basis 时须结合此流动性背景；但成交额本身不是新闻事件，不得当作 key_signal 的原文证据。"
+        )
+    if external is None:
+        return base
+    if external.get("available"):
+        return base + (
+            f"\n关联市场（{external['index_name']} {external['index_code']}）：最新 {external['latest_close']:.2f}"
+            f"（{external['last_date']}），近{external['lookback_days']}日 {external['change_pct']:+.1f}%。数据源：用户每日 feed。\n"
+            "用法：科创50 与纳指关联较强，判幅度与写 basis 时可参考外盘方向；"
+            "但关联市场不是新闻事件，不得当作 key_signal 的原文证据，禁止编造未给出的外盘数字。"
+        )
+    return base + "\n（关联市场纳指ETF行情未登记，无法参考外盘环境；禁止编造外盘涨跌数字）"
 
 
 def build_full_analysis_text(result: dict) -> str:

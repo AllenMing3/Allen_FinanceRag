@@ -111,9 +111,11 @@ def analyze_news_text(
                 f"(reliable={base_rate.get('reliable')}), 在途前情={len(active_cases)}条")
 
     # 1d. 市场环境：两市成交额流动性背景（输入支撑输出，LLM 判幅度/写 basis 时参考）
+    #     + 外部引领市场（纳指ETF）槽位：真实 feed 才给数字，未登记诚实缺席
     from financial_rag.services import market
     turnover_state = market.market_turnover_state()
-    market_context = _build_market_context(turnover_state)
+    external_state = market.external_lead_state()
+    market_context = _build_market_context(turnover_state, external_state)
     logger.info(f"[analyze_news] 市场环境: 成交额={turnover_state.get('latest_amount')}亿 "
                 f"{turnover_state.get('trend', 'N/A')} (source={turnover_state.get('data_source')})")
 

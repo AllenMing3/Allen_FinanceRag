@@ -271,7 +271,7 @@ export const VerdictPanel = {
       const f = forms[id] || {};
       const e = entries.value.find(x => x.id === id) || {};
       const term = isTerminal(e);
-      const min = term ? 30 : 1, max = term ? 180 : 60;
+      const min = term ? 30 : 1, max = term ? 30 : 60;
       const days = parseInt(f.days, 10);
       if (!days || days < min || days > max) { toast(`窗口天数须为 ${min}-${max} 的整数`, 'error'); return; }
       return run(id, async () => {
@@ -984,7 +984,7 @@ export const VerdictPanel = {
           <span class="vd-chip-sub">判对判错 / 调整到期口径 / 回看新闻原文</span>
         </div>
         <div v-show="secIsOpen(e.id, 'misc')" class="vd-sec-body">
-      <!-- 改窗口：终局条目改终局结算窗（30-180 自然日），旧条目改短期反应窗（1-60） -->
+      <!-- 改窗口：终局条目终局结算窗固定 30 自然日，旧条目改短期反应窗（1-60） -->
       <div class="vd-review">
         <template v-if="e.review && !reReview[e.id]">
           <div class="vd-review-done">人工裁决：<span class="vd-review-verdict" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
@@ -1009,11 +1009,11 @@ export const VerdictPanel = {
         </template>
       </div>
 
-      <!-- 改窗口：终局条目改终局结算窗（30-180 自然日），旧条目改短期反应窗（1-60） -->
+      <!-- 改窗口：终局条目终局结算窗固定 30 自然日，旧条目改短期反应窗（1-60） -->
       <template v-if="!e.review">
         <div class="vd-form">
           <span class="vd-form-label">{{ isTerminal(e) ? '改终局窗' : '改窗口' }}</span>
-          <input class="input vd-days" type="number" :min="isTerminal(e) ? 30 : 1" :max="isTerminal(e) ? 180 : 60" v-model="forms[e.id].days" />
+          <input class="input vd-days" type="number" :min="isTerminal(e) ? 30 : 1" :max="isTerminal(e) ? 30 : 60" v-model="forms[e.id].days" />
           <select v-if="!isTerminal(e)" class="input vd-type" v-model="forms[e.id].type">
             <option value="trading">交易日</option><option value="calendar">自然日</option>
           </select>
