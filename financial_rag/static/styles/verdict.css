@@ -1,5 +1,18 @@
 /* FinRAG — verdict.css | 研判复盘台账（复用 base/components 变量与 tag/card/btn 类） */
 
+/* ── 研判页可读性：字号阶梯局部抬升（最小 13px 起步），只覆盖本页，不动全局 base.css ── */
+.vd-root { --fs-1: 13px; --fs-2: 14px; --fs-3: 15px; --fs-4: 17px; --fs-5: 20px; --fs-6: 24px; }
+
+/* 编号分段手风琴：①默认开，②③④按需展开（信息减负） */
+.vd-sec { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); margin-bottom: 8px; overflow: hidden; }
+.vd-sec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 12px; font-size: var(--fs-2); font-weight: 700; color: var(--text1); cursor: pointer; user-select: none; transition: background var(--transition); }
+.vd-sec-head:hover { background: var(--surface2); }
+.vd-sec-body { padding: 10px 12px 12px; border-top: 1px solid var(--border); }
+
+/* 单条隐藏按钮：常驻可见（入口不再隐蔽），悬停变红提示「关掉这条」 */
+.vd-card-hide { flex: none; opacity: .85; }
+.vd-card-hide:hover:not(:disabled) { color: var(--danger); border-color: rgba(239,106,117,.5); background: rgba(239,106,117,.08); opacity: 1; }
+
 .vd-note { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; background: var(--surface2); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 12px; }
 .vd-note-chain { border-left-color: var(--accent2); }
 .vd-note-chain b { color: var(--text); }
@@ -238,7 +251,7 @@
 /* 手段构成卡：权重条 + 各手段得分（建档时落盘的 judgment_trace） */
 .vd-means { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface2); margin-bottom: 8px; }
 .vd-means-bar { display: flex; height: 22px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
-.vd-means-seg { display: flex; align-items: center; justify-content: center; font-size: 11px; color: #fff; white-space: nowrap; min-width: 0; overflow: hidden; }
+.vd-means-seg { display: flex; align-items: center; justify-content: center; font-size: var(--fs-1); color: #fff; white-space: nowrap; min-width: 0; overflow: hidden; }
 .vd-seg-kb { background: var(--ok); }
 .vd-seg-rule { background: var(--warn); }
 .vd-seg-llm { background: var(--accent); }
