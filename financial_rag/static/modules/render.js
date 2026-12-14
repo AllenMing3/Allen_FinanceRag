@@ -69,9 +69,15 @@ export function star50Magnitude(imp) {
   const dir = imp.direction;
   const color = dir === 'bullish' ? 'var(--ok)' : dir === 'bearish' ? 'var(--danger)' : 'var(--text2)';
   const move = dir === 'bullish' ? '涨' : dir === 'bearish' ? '跌' : '波动';
-  const band = dir === 'neutral'
-    ? `${lo.toFixed(2)}% ~ ${hi.toFixed(2)}%`
-    : `${Math.abs(lo).toFixed(2)}% ~ ${Math.abs(hi).toFixed(2)}%`;
+  let band;
+  if (dir === 'neutral') {
+    band = `${lo.toFixed(2)}% ~ ${hi.toFixed(2)}%`;
+  } else {
+    // 方向区间取绝对值表意「涨/跌多少」。后端存带符号升序，bearish 如 [-2.42, -1.0]：
+    // 取绝对值后会变降序（跌 2.42% ~ 1.00%），必须按绝对值重排成 1.00% ~ 2.42%。
+    const a = Math.abs(lo), b = Math.abs(hi);
+    band = `${Math.min(a, b).toFixed(2)}% ~ ${Math.max(a, b).toFixed(2)}%`;
+  }
   return { move, band, color, text: `预期${move} ${band}` };
 }
 
