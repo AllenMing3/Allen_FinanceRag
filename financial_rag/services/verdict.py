@@ -1068,36 +1068,52 @@ def _apply_chain(data: dict, entry: dict, chain_relation: dict, created_at: str)
 
     软错：relation 非法/目标不存在/自关联 → 丢弃 chain 不阻断建档。
     override 不自动关闭旧条目：机器给证据，人裁决 superseded。
+    正向 chain 与反向 chain_links 同生同灭：清空/换链/软错丢弃都必须先摘旧反向链接，
+    否则重析未给链关系时会留下孤儿反向链接，把已解除的关联继续画进事件链。
     """
-    old = entry.get("chain") or {}
+    old_rid = (entry.get("chain") or {}).get("related_verdict_id")
     entry["chain"] = None
-    if not isinstance(chain_relation, dict) or not chain_relation:
-        return
-    rel = chain_relation.get("relation", "")
-    rid = chain_relation.get("related_verdict_id", "")
-    if rel not in _CHAIN_RELATION_ENUM or not rid or rid == entry.get("id"):
-        logger.warning(f"[Verdict] 事件链关联无效（relation={rel!r}, id={rid!r}），已丢弃")
-        return
-    target = data["entries"].get(rid)
-    if not target:
-        logger.warning(f"[Verdict] 事件链目标不存在: {rid}，已丢弃关联")
-        return
-    # 重析换链：先从旧目标摘掉本条目的反向链接，避免残留
-    old_rid = old.get("related_verdict_id")
+
+    # 先解析新链（软错一律降级为 rid=""，不阻断建档）
+    rel = rid = reason = ""
+    target = None
+    if isinstance(chain_relation, dict) and chain_relation:
+        rel = chain_relation.get("relation", "")
+        rid = chain_relation.get("related_verdict_id", "")
+        reason = chain_relation.get("reason", "")
+        if rel not in _CHAIN_RELATION_ENUM or not rid or rid == entry.get("id"):
+            logger.warning(f"[Verdict] 事件链关联无效（relation={rel!r}, id={rid!r}），已丢弃")
+            rid = ""
+        else:
+            target = data["entries"].get(rid)
+            if not target:
+                logger.warning(f"[Verdict] 事件链目标不存在: {rid}，已丢弃关联")
+                rid = ""
+
+    # 摘旧反向链接：换链或清空都要做，不能只在「成功建立新链」时才做
     if old_rid and old_rid != rid:
         old_target = data["entries"].get(old_rid)
         if old_target:
             old_target["chain_links"] = [l for l in (old_target.get("chain_links") or [])
                                          if l.get("id") != entry.get("id")]
+    if not rid:
+        return
+
     entry["chain"] = {
         "related_verdict_id": rid,
         "relation": rel,
-        "reason": chain_relation.get("reason", ""),
+        "reason": reason,
         "combined_view": chain_relation.get("combined_view", ""),
     }
-    links = target.get("chain_links") or []
-    if not any(l.get("id") == entry.get("id") for l in links):
-        links = links + [{"id": entry.get("id"), "relation": rel, "created_at": created_at}]
+    # 反向链接带上 reason：前端故事线连接段靠它显示关联理由（旧数据无此字段则缺席）
+    links = list(target.get("chain_links") or [])
+    mine = next((l for l in links if l.get("id") == entry.get("id")), None)
+    if mine is None:
+        links.append({"id": entry.get("id"), "relation": rel,
+                      "reason": reason, "created_at": created_at})
+    else:
+        mine["relation"] = rel
+        mine["reason"] = reason
     target["chain_links"] = links
 
 
