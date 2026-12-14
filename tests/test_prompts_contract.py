@@ -123,7 +123,8 @@ class TestAssessmentPlaceholderContract:
                       active_events="在途前情注入样例",
                       next_node_playbook="节点清单注入样例",
                       terminal_playbook="终局清单注入样例",
-                      market_context="市场环境注入样例")
+                      market_context="市场环境注入样例",
+                      news_facts="事实清单注入样例")
         for instruction in ("请输出 JSON 分析结果。", "请给出你的分析。"):
             out = prompts.NEWS_ASSESSMENT_USER.format(instruction=instruction, **kwargs)
             assert "新闻注入样例" in out
@@ -133,6 +134,7 @@ class TestAssessmentPlaceholderContract:
             assert "历史佐证注入" in out
             assert "在途前情注入样例" in out
             assert "市场环境注入样例" in out
+            assert "事实清单注入样例" in out
             assert instruction in out
 
     def test_topic_user_formats(self):

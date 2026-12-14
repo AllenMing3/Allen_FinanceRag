@@ -18,7 +18,7 @@ _ACTION_CHAIN_WORD = {"reinforce": "增强", "weaken": "削弱", "override": "�
 _ACTION_SPIN_NODE_RE = re.compile(r"验证窗|窗口到期|观察窗")
 
 
-def build_action_plan(structured: dict, impact: dict | None) -> dict | None:
+def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -> dict | None:
     """操作节奏参考：关注窗口 / 兑现条件 / 离场条件（纯规则推导）。
 
     只翻译本次研判已有字段，不调 LLM、不编造价位与日期：
@@ -26,6 +26,9 @@ def build_action_plan(structured: dict, impact: dict | None) -> dict | None:
       - 兑现条件：累计变动触及幅度区间远端 / 发酵判据成立
       - 离场条件：验证窗到期未达区间近端或反向 / 出现削弱或覆盖本事件的后续新闻
     未达重大门槛（无幅度）或方向中性 → 返回 None（诚实缺席，不给节奏参考）。
+
+    regime：建档时行情分档（缺省 "" 旧行为不变）；down 时首条显式警示保护仓位
+    （2026-12-14 review 修复：不能只后台默默封顶，要告诉用户）。
     """
     structured = structured or {}
     impact = impact or {}
@@ -72,6 +75,9 @@ def build_action_plan(structured: dict, impact: dict | None) -> dict | None:
     watch_items = [
         f"这条{dir_word}新闻的影响主要在验证窗内被市场定价：未来 {v_days} 个{v_unit}是主要定价期",
     ]
+    # 单边下跌市：显式保护仓位警示（分析照常，仓位纪律优先于置信度）
+    if regime == "down":
+        watch_items.insert(0, "⚠️ 当前单边下跌行情：保护好仓位，建议仓位已封顶 25%，勿因单条利好重仓抄底")
     if n_days:
         watch_items.append(
             f"约 {n_days} 个{n_unit}后有下一个节点" + (f"（{n_event}）" if n_event else "")

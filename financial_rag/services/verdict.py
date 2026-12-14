@@ -662,6 +662,8 @@ def regime_stats(entries: list) -> dict:
     与 region_stats 同纪律：命中率分母只含 correct+wrong；区间命中率只统计
     窗口走完且有 magnitude_check 的样本。另聚 trend_view 判别胜率（仅 pullback/reversal
     进分母，uncertain/pending 不算）：correct=窗末累计涨跌与判别一致。
+    2026-12-14 review 补齐「下跌市密集利好实际效果」直接数字：自动方向命中率
+    （direction_match，不依赖人工裁决）+ 利好样本窗末实际涨跌中位数（bull_actual_median_pct）。
     固定行序 up→range→down→unknown；旧条目无 market_regime 归 unknown 单列不回填；
     无样本比率全 None，零编造。
     """
@@ -669,6 +671,7 @@ def regime_stats(entries: list) -> dict:
     buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
                    "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0,
                    "mag_x_n": 0, "mag_x_in": 0,
+                   "dir_n": 0, "dir_hit": 0, "bull_actuals": [],
                    "tv_n": 0, "tv_correct": 0} for k in order}
     for e in entries:
         key = e.get("market_regime") or "unknown"
@@ -693,6 +696,15 @@ def regime_stats(entries: list) -> dict:
             s["mag_x_n"] += 1
             if mcx.get("in_range"):
                 s["mag_x_in"] += 1
+        dm = ref.get("direction_match")
+        if ref.get("available") and ref.get("window_complete") and isinstance(dm, bool):
+            s["dir_n"] += 1
+            if dm:
+                s["dir_hit"] += 1
+        if direction == "bullish" and ref.get("available") and ref.get("window_complete"):
+            a = ref.get("change_pct")
+            if isinstance(a, (int, float)):
+                s["bull_actuals"].append(float(a))
         tv = ref.get("trend_view_check")
         if isinstance(tv, dict) and tv.get("outcome") in ("correct", "wrong"):
             s["tv_n"] += 1
@@ -702,6 +714,9 @@ def regime_stats(entries: list) -> dict:
     for key in order:
         s = buckets[key]
         denom = s["correct"] + s["wrong"]
+        ba = sorted(s["bull_actuals"])
+        bn = len(ba)
+        bull_med = round(ba[bn // 2] if bn % 2 else (ba[bn // 2 - 1] + ba[bn // 2]) / 2, 2) if bn else None
         rows.append({
             "key": key,
             "n": s["n"],
@@ -715,6 +730,10 @@ def regime_stats(entries: list) -> dict:
             "in_range_rate": round(s["mag_in"] / s["mag_n"], 4) if s["mag_n"] else None,
             "excess_n": s["mag_x_n"],
             "excess_in_range_rate": round(s["mag_x_in"] / s["mag_x_n"], 4) if s["mag_x_n"] else None,
+            "dir_n": s["dir_n"],
+            "dir_hit_rate": round(s["dir_hit"] / s["dir_n"], 4) if s["dir_n"] else None,
+            "bull_n": bn,
+            "bull_actual_median_pct": bull_med,
             "tv_n": s["tv_n"],
             "tv_hit_rate": round(s["tv_correct"] / s["tv_n"], 4) if s["tv_n"] else None,
         })

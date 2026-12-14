@@ -34,6 +34,8 @@ from financial_rag.prompts import (
     METADATA_EXTRACTION_SYSTEM,
     METADATA_EXTRACTION_PROMPT,
     FEW_SHOT_EXAMPLES,
+    NEWS_FACTS_COMPRESS_SYSTEM,
+    NEWS_FACTS_COMPRESS_PROMPT,
 )
 
 logger = logging.getLogger(__name__)
@@ -562,6 +564,97 @@ def _fallback_queries(metrics: Dict, entities: Dict) -> List[str]:
     return queries[:3]
 
 
+# ===================== Tool 6: 长文新闻事实压缩（输入侧可靠性层） =====================
+
+_FACTS_INPUT_LIMIT = 20000   # 压缩引擎输入上限（长上下文模型）；超限截断并诚实标记
+_FACTS_MAX = 12              # 核验后保留上限，与 prompt 约定一致
+_FACT_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _norm_for_match(s: str) -> str:
+    """逐字比对归一：全角数字/百分号/小数点→半角，去全部空白（容忍排版差异，不容忍改写）。"""
+    s = s.translate(str.maketrans("０１２３４５６７８９％．", "0123456789%."))
+    return re.sub(r"\s+", "", s)
+
+
+def _verify_facts(facts: list, text: str) -> tuple:
+    """确定性核验（压缩层的可靠性来源，不依赖 LLM 自觉）：
+    1. quote 归一后必须是原文子串（逐字片段，防拼接/改写）
+    2. claim 中每个数字必须在原文出现（防幻觉数字污染下游）
+    任一不过整条丢弃——宁缺毋假。返回 (kept, dropped_reasons)。"""
+    norm_text = _norm_for_match(text)
+    kept, reasons = [], []
+    for f in facts or []:
+        if not isinstance(f, dict):
+            reasons.append("非 dict 条目")
+            continue
+        claim = str(f.get("claim", "")).strip()
+        quote = str(f.get("quote", "")).strip()
+        if not claim or len(quote) < 8:
+            reasons.append(f"空 claim 或 quote 过短: {claim[:20]}")
+            continue
+        if _norm_for_match(quote) not in norm_text:
+            reasons.append(f"quote 非原文逐字片段: {quote[:20]}")
+            continue
+        nums = _FACT_NUM_RE.findall(_norm_for_match(claim))
+        bad = [n for n in nums if n not in norm_text]
+        if bad:
+            reasons.append(f"claim 数字原文不存在 {bad}: {claim[:20]}")
+            continue
+        kept.append({"claim": claim[:120], "quote": quote})
+        if len(kept) >= _FACTS_MAX:
+            break
+    return kept, reasons
+
+
+def compress_news_facts(text: str, llm=None) -> Dict[str, Any]:
+    """长新闻压缩为已核验事实清单（原文超研判 prompt 限额时由调用方触发）。
+
+    LLM 抽取式压缩 → 程序逐字核验（_verify_facts），失败条丢弃并留痕。
+    llm 显式传入优先（直调链路不经 registry 注入）；缺省回退模块注入。
+    无 LLM / 调用失败 /  schema 不合 → available=False 诚实缺席，主链路照旧截断。
+    """
+    base = {"available": False, "facts": [], "n_raw": 0, "n_kept": 0, "n_dropped": 0,
+            "dropped_reasons": [], "input_chars": len(text or ""), "input_truncated": False}
+    if not text or not text.strip():
+        return {**base, "_error": "empty input"}
+    llm = llm or _get_llm()
+    if not llm:
+        return {**base, "_error": "no llm"}
+    prompt_text = text[:_FACTS_INPUT_LIMIT]
+    logger.info(f"[compress_news_facts] 入口: text={len(text)}字, 压缩输入={len(prompt_text)}字")
+    try:
+        caller = LLMCaller(llm)
+        data = caller.call_json(
+            NEWS_FACTS_COMPRESS_PROMPT.format(text=prompt_text),
+            system=NEWS_FACTS_COMPRESS_SYSTEM,
+            max_tokens=1800, temperature=0.0,
+        )
+    except Exception as e:
+        logger.warning(f"[compress_news_facts] LLM 调用失败，诚实缺席: {e}")
+        return {**base, "_error": str(e)}
+    raw = data.get("facts") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        logger.warning(f"[compress_news_facts] 返回 schema 不合（缺 facts 列表），诚实缺席")
+        return {**base, "_error": "bad schema"}
+    kept, reasons = _verify_facts(raw, text)
+    logger.info(f"[compress_news_facts] 核验: {len(raw)}条 → 保留{len(kept)} 丢弃{len(raw) - len(kept)}")
+    return {"available": bool(kept), "facts": kept, "n_raw": len(raw),
+            "n_kept": len(kept), "n_dropped": len(raw) - len(kept),
+            "dropped_reasons": reasons[:10], "input_chars": len(text),
+            "input_truncated": len(text) > _FACTS_INPUT_LIMIT, "_source": "llm+verified"}
+
+
+def render_news_facts(comp: Dict[str, Any]) -> str:
+    """事实清单 → prompt 注入块；缺席/空清单返空串（调用方用诚实缺省文案）。"""
+    if not comp or not comp.get("available"):
+        return ""
+    lines = [f"{i}. {f['claim']}（原文：{f['quote']}）"
+             for i, f in enumerate(comp["facts"], 1)]
+    return (f"以下 {len(lines)} 条事实从全文抽取并逐字核验（研判输入中的原文已截断，"
+            "事实清单覆盖全文，含被截断部分）：\n" + "\n".join(lines))
+
+
 # ===================== FunctionDef 列表 =====================
 
 EXTRACTION_TOOLS: List[FunctionDef] = [
@@ -670,5 +763,24 @@ EXTRACTION_TOOLS: List[FunctionDef] = [
         callback=generate_search_queries,
         category="extraction",
         tags=["查询生成", "搜索", "检索"],
+    ),
+    FunctionDef(
+        name="compress_news_facts",
+        description="长新闻压缩为已核验事实清单（输入侧可靠性层）。原文超研判 prompt 限额时调用："
+                    "LLM 抽取式压缩，每条事实带原文逐字引文，程序核验引文子串与数字存在性，"
+                    "失败条丢弃。返回 facts/n_raw/n_kept/n_dropped/available；无 LLM 或失败诚实缺席。",
+        parameters={
+            "type": "object",
+            "properties": {
+                "text": {
+                    "type": "string",
+                    "description": "长新闻原文（压缩引擎自动截取前 20000 字，核验对全文）",
+                },
+            },
+            "required": ["text"],
+        },
+        callback=compress_news_facts,
+        category="extraction",
+        tags=["新闻压缩", "事实抽取", "核验", "LLM"],
     ),
 ]

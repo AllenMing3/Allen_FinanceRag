@@ -159,7 +159,7 @@ def _run_llm_assessment(
         return "unknown", {"analysis": f"LLM 分析失败: {e}", "verdict": "unknown"}, "", "llm_failed", _finish("llm_failed")
 
 
-def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, star50_context: str = "", event_framework: str = "", historical_cases: str = "", market_context: str = "", active_events: str = "", next_node_playbook: str = "", terminal_playbook: str = "") -> tuple:
+def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities: dict, star50_context: str = "", event_framework: str = "", historical_cases: str = "", market_context: str = "", active_events: str = "", next_node_playbook: str = "", terminal_playbook: str = "", news_facts: str = "") -> tuple:
     """LLM-powered news assessment with structured JSON output — via LLMCaller.
 
     Returns: (assessment, structured, confidence, path, stats) — 见模块 docstring。
@@ -183,9 +183,12 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         historical_cases=historical_cases or "（暂无历史同类样本）",
         active_events=active_events or "（当前无在途重大事件研判）",
         market_context=market_context or "（两市成交额数据暂缺）",
+        news_facts=news_facts or "（无：原文未超限全文可见，或长文压缩不可用）",
     )
     return _run_llm_assessment(
-        llm, kind="news", user_kwargs=user_kwargs, source_text=user_kwargs["text"],
+        llm, kind="news", user_kwargs=user_kwargs,
+        # 有事实清单时证据可对全文核验：清单覆盖被截断尾部，quote 出自尾部不算幻觉
+        source_text=text if news_facts else user_kwargs["text"],
         system=NEWS_ASSESSMENT_SYSTEM, user_template=NEWS_ASSESSMENT_USER,
         fallback_system=NEWS_ASSESSMENT_FALLBACK_SYSTEM,
         json_instruction="请输出 JSON 分析结果。", fallback_instruction="请给出你的分析。",

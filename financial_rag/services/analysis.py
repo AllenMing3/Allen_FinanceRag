@@ -77,6 +77,22 @@ def analyze_news_text(
     metrics_clean = {k: v for k, v in metrics.items() if not k.startswith("_")}
     entities_clean = {k: v for k, v in entities.items() if not k.startswith("_")}
 
+    # 1a2. 输入侧可靠性（2026-12-14）：原文超研判 prompt 限额时先压缩为已核验事实清单
+    #      LLM 抽取式压缩 + 程序逐字核验（幻觉数字/改写引文整条丢弃）；
+    #      短文本/无 LLM 不触发，主链路行为不变；压缩失败诚实缺席照旧截断
+    from financial_rag.services.assessment_fallback import _PROMPT_TEXT_LIMIT
+    news_facts_block = ""
+    news_facts_stats = None
+    if llm and len(text) > _PROMPT_TEXT_LIMIT:
+        from financial_rag.tools.extraction.extraction_tools import (
+            compress_news_facts, render_news_facts,
+        )
+        news_facts_stats = compress_news_facts(text, llm=llm)
+        news_facts_block = render_news_facts(news_facts_stats)
+        logger.info(f"[analyze_news] 长文压缩: {news_facts_stats.get('n_raw')}条 → 核验保留"
+                    f"{news_facts_stats.get('n_kept')}条 (丢弃{news_facts_stats.get('n_dropped')}, "
+                    f"available={news_facts_stats.get('available')})")
+
     # 1b. 自研评判前置：重大性硬门槛（不做个股映射，只看指数）
     #     门槛决定要不要向 LLM 要幅度（小新闻不追求准确率，不做温度）
     from financial_rag.services import judgment
@@ -127,7 +143,7 @@ def analyze_news_text(
     import time as _time
     _t_assess = _time.time()
     if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, star50_context, event_framework, historical_cases, market_context=market_context, active_events=active_events, next_node_playbook=next_node_playbook, terminal_playbook=terminal_playbook)
+        assessment, structured, confidence, analysis_path, assessment_stats = _llm_news_assessment(llm, text, doc_type, metrics_clean, entities_clean, star50_context, event_framework, historical_cases, market_context=market_context, active_events=active_events, next_node_playbook=next_node_playbook, terminal_playbook=terminal_playbook, news_facts=news_facts_block)
     else:
         assessment, structured = _heuristic_assessment(text, doc_type, metrics_clean, entities_clean)
         confidence = ""
@@ -187,6 +203,8 @@ def analyze_news_text(
         "doc_type": doc_type,
         "analysis_path": analysis_path,
         "assessment_stats": assessment_stats,
+        # 长文压缩层统计（短文本为 None）：前端/复盘可观测核验丢弃账目
+        "news_facts": news_facts_stats,
         "materiality": judged["materiality"],
         # 建档时行情分档（2026-12-14）：随台账落盘，供下跌仓位封顶与分行情战绩统计
         "market_regime": regime_state.get("regime", "unknown"),

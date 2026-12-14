@@ -298,7 +298,8 @@ def api_analyze_news(req: AnalyzeNewsRequest):
     try:
         from financial_rag.services import judgment as _judgment
         result["action_plan"] = _judgment.build_action_plan(
-            result.get("structured") or {}, result.get("star50_impact"))
+            result.get("structured") or {}, result.get("star50_impact"),
+            result.get("market_regime") or "")
     except Exception as e:
         logger.warning(f"[API] 操作节奏参考生成失败: {e}")
         result["action_plan"] = None
