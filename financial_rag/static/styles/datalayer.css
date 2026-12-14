@@ -1,4 +1,4 @@
-/* FinRAG — datalayer.css | 数据层可观测面板（复用 base/components 变量与 tag/card 类） */
+/* FinRAG — datalayer.css | 数据层可观测面板（金融真相源上正文 · 基建与索引收折叠） */
 
 .dl-health { padding: 10px 14px; border-radius: var(--radius-sm); font-size: var(--fs-3); font-weight: 600; margin-bottom: 8px; }
 .dl-health-ok { background: rgba(95,191,127,.1); border: 1px solid rgba(95,191,127,.35); color: var(--ok); }
@@ -62,3 +62,20 @@
 .dl-feed-note { font-size: var(--fs-1); color: var(--text3); line-height: 1.7; margin-top: 8px; }
 .dl-feed-note strong { color: var(--accent2); }
 .dl-feed-note code { color: var(--text2); font-size: var(--fs-1); }
+
+/* 金融真相源卡：左边框强调；归属/写入代码路径属内部机制，折进卡内 details */
+.dl-store-fin { border-left: 3px solid var(--accent); }
+.dl-store-more { margin-top: 8px; }
+.dl-store-more summary { font-size: var(--fs-1); color: var(--text3); cursor: pointer; user-select: none; list-style: none; }
+.dl-store-more summary::-webkit-details-marker { display: none; }
+.dl-store-more summary::before { content: '▸ '; font-size: 9px; }
+.dl-store-more[open] summary::before { content: '▾ '; }
+.dl-store-more summary:hover { color: var(--accent); }
+.dl-store-more .dl-store-meta { margin: 6px 0 0; }
+
+/* 基建与索引折叠体：子标题比 section-divider 轻一级，避免折叠里再出现同级大标题 */
+.dl-infra { padding-top: 4px; }
+.dl-sub-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-2); font-weight: 700; color: var(--text2); margin: 14px 0 8px; }
+.dl-sub-title:first-child { margin-top: 0; }
+.dl-sub-title span { font-size: var(--fs-1); font-weight: 400; color: var(--text3); }
+.dl-infra .dl-layer { margin-bottom: 14px; }

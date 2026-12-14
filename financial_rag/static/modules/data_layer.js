@@ -1,10 +1,22 @@
-// FinRAG — data_layer.js | 数据层面板（存储归属 · 数据流 · 一致性体检 · 行情每日登记）(Vue)
+// FinRAG — data_layer.js | 数据层面板（金融真相源 · 行情每日登记 · 基建与索引折叠）(Vue)
+//
+// 正文只留金融数据：行情 feed / 研判台账 / 新闻档案与元数据 / 领域词典，以及写它们的操作流。
+// KB 真相源与派生索引、运行状态、输入区、一致性体检、元数据覆盖率、基建数据流与依赖
+// 全部收进默认收起的「基建与索引」折叠（数据一条不丢，体检有问题在折叠头直接报）。
+// 后端 /api/data-layer 仍返回全量，本面板只做展示分层；巡检仍严格只读。
 import { api, apiGet } from './api.js';
 import { toast } from './store.js';
 
 const { ref, reactive, computed, onActivated } = Vue;
 
 const LAYER_ICON = { source: '🔒', index: '⚙️', state: '📊', input: '📥' };
+
+// 金融真相源（正文展示，按阅读顺序）：行情 → 研判 → 新闻 → 词典
+const FINANCE_IDS = ['market_feed', 'verdict_ledger', 'news_archive', 'news_metadata', 'dictionaries'];
+const FINANCE_UNITS = {
+  market_feed: '行', verdict_ledger: '条研判', news_archive: '条新闻',
+  news_metadata: '条标题', dictionaries: '个词典文件',
+};
 
 export const DataLayerPanel = {
   setup() {
@@ -25,11 +37,39 @@ export const DataLayerPanel = {
 
     onActivated(load);
 
-    const storesByLayer = computed(() => {
+    // ── 展示分层：金融真相源上正文，其余（KB / 索引 / 状态 / 输入区）进折叠 ──
+    const isFinance = (id) => FINANCE_IDS.includes(id);
+    const financeStores = computed(() => {
+      const by = {};
+      for (const s of (m.value || {}).stores || []) by[s.id] = s;
+      return FINANCE_IDS.map(id => by[id]).filter(Boolean);
+    });
+    const infraStoresByLayer = computed(() => {
       const out = {};
-      for (const s of (m.value || {}).stores || []) (out[s.layer] = out[s.layer] || []).push(s);
+      for (const s of (m.value || {}).stores || []) {
+        if (isFinance(s.id)) continue;
+        (out[s.layer] = out[s.layer] || []).push(s);
+      }
       return out;
     });
+    const infraLayers = computed(() => ((m.value || {}).layers || [])
+      .filter(ly => (infraStoresByLayer.value[ly.id] || []).length));
+    const infraStoreCount = computed(() => Object.values(infraStoresByLayer.value)
+      .reduce((n, list) => n + list.length, 0));
+    // 数据流按「是否写金融库」分流，不硬编 flow id，后端新增流也不会漏归类
+    const writesFinance = (f) => (f.writes_to || []).some(isFinance);
+    const financeFlows = computed(() => ((m.value || {}).flows || []).filter(writesFinance));
+    const infraFlows = computed(() => ((m.value || {}).flows || []).filter(f => !writesFinance(f)));
+    // 上游依赖同理：指向金融库的那条留在正文，指向 KB/索引的进折叠
+    const financeDeps = computed(() => ((m.value || {}).dependencies || []).filter(d => isFinance(d.to)));
+    const infraDeps = computed(() => ((m.value || {}).dependencies || []).filter(d => !isFinance(d.to)));
+    // 折叠头把体检异常直接报出来，不让问题藏在收起的区块里
+    const infraDesc = computed(() => {
+      const c = (m.value || {}).consistency || {};
+      const warn = c.ok === false ? `🚨 体检 ${(c.issues || []).length} 个问题 · ` : '';
+      return `${warn}${infraStoreCount.value} 个库 · 一致性体检 · 元数据覆盖率 · ${infraFlows.value.length} 条基建数据流与依赖`;
+    });
+    const unitOf = (id) => FINANCE_UNITS[id] || '条';
     const nameOf = computed(() => {
       const out = {};
       for (const s of (m.value || {}).stores || []) out[s.id] = s.name;
@@ -91,7 +131,9 @@ export const DataLayerPanel = {
     }
 
     return {
-      m, loading, error, load, storesByLayer, nameOf, metaRows, countChips, liveCount, LAYER_ICON,
+      m, loading, error, load, nameOf, metaRows, countChips, liveCount, LAYER_ICON,
+      financeStores, infraStoresByLayer, infraLayers, infraDesc, financeFlows, infraFlows, unitOf,
+      financeDeps, infraDeps,
       feedForm, saving, marketFeed, submitFeed,
     };
   },
@@ -99,9 +141,10 @@ export const DataLayerPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>数据层 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>哪个库归谁管 · 每个操作落进哪几个库 · 各库当下状态与一致性体检（巡检只读，不触发重建）· 行情每日登记</p>
+      <p>行情 / 研判 / 新闻 / 词典四类金融真相源 · 行情每日登记是本页唯一写入口 · KB 与索引基建收在折叠里（巡检只读，不触发重建）</p>
     </div>
     <loading-box :show="loading" text="正在巡检数据层..."></loading-box>
+    <div v-if="error" class="dl-health dl-health-bad">🚨 数据层加载失败: {{ error }} — 请确认服务已启动后点「刷新」</div>
 
     <div class="section-divider"><span class="sd-icon">📝</span><span class="sd-title">行情每日登记</span><span class="sd-desc">指数收盘 + 两市成交额 · 按日期 upsert 写进同一个 feed</span></div>
     <div class="dl-feed">
@@ -120,60 +163,32 @@ export const DataLayerPanel = {
       </div>
     </div>
 
-    <div class="section-divider"><span class="sd-icon">🩺</span><span class="sd-title">一致性体检</span><span class="sd-desc">真相源 vs 派生索引四方计数</span></div>
-    <div v-if="error" class="dl-health dl-health-bad">🚨 数据层加载失败: {{ error }} — 请确认服务已启动后点「刷新」</div>
     <template v-if="m">
-      <template v-if="m.consistency.ok">
-        <div class="dl-health dl-health-ok">✅ 三存储一致性体检通过 — 真相源与派生索引计数对齐</div>
-        <div class="dl-chips"><span v-for="[id, n] in countChips" :key="id" class="dl-chip">{{ id }} <strong>{{ n === null || n === undefined ? '缺失' : n }}</strong></span></div>
-      </template>
-      <template v-else>
-        <div class="dl-health dl-health-bad">🚨 一致性体检发现 {{ m.consistency.issues.length }} 个问题</div>
-        <div class="dl-chips"><span v-for="[id, n] in countChips" :key="id" class="dl-chip">{{ id }} <strong>{{ n === null || n === undefined ? '缺失' : n }}</strong></span></div>
-        <ul class="dl-issues"><li v-for="(i, idx) in m.consistency.issues" :key="idx">{{ i }}</li></ul>
-      </template>
-
-      <div class="section-divider"><span class="sd-icon">🏷️</span><span class="sd-title">元数据覆盖率</span><span class="sd-desc">文档 meta 字段非空占比 · 以真相源 kb_docs 为准</span></div>
-      <div v-if="!metaRows.length" class="dl-meta-empty">知识库为空，暂无元数据可统计</div>
-      <template v-else>
-        <div class="dl-meta-total">文档总数 <strong>{{ m.metadata_coverage.total }}</strong> — 各字段非空占比（入库时正则抽取，漏抽是静默的；偏低即词典/正则待补）</div>
-        <div v-for="r in metaRows" :key="r.field" class="dl-meta-row">
-          <span class="dl-meta-field">{{ r.field }}</span>
-          <div class="dl-meta-bar"><div class="dl-meta-fill" :class="'dl-meta-' + r.cls" :style="{ width: r.pct + '%' }"></div></div>
-          <span class="dl-meta-num">{{ r.filled }}/{{ m.metadata_coverage.total }} · {{ r.pct }}%</span>
-        </div>
-      </template>
-
-      <div class="section-divider"><span class="sd-icon">🗄️</span><span class="sd-title">三层存储</span><span class="sd-desc">归属 · 路径 · 可再生 · 实时状态</span></div>
-      <div v-for="ly in m.layers" :key="ly.id" class="dl-layer">
-        <div class="dl-layer-head">
-          <span>{{ LAYER_ICON[ly.id] || '📁' }} {{ ly.name }}</span>
-          <span class="dl-layer-desc">{{ ly.desc }}</span>
-          <code class="dl-layer-dir">{{ ly.dir }}</code>
-        </div>
-        <div class="dl-store-grid">
-          <div v-for="s in storesByLayer[ly.id] || []" :key="s.id" class="dl-store" :class="{ 'dl-store-missing': !(s.live && s.live.exists) }">
-            <div class="dl-store-head">
-              <strong>{{ s.name }}</strong>
-              <span class="tag" :class="s.regenerable ? 'tag-info' : 'tag-warn'">{{ s.regenerable ? '可再生' : '真相源' }}</span>
-            </div>
-            <div class="dl-store-live">
-              <span v-if="!s.live || !s.live.exists" class="dl-missing">未创建</span>
-              <template v-else><span class="dl-count">{{ liveCount(s.live) }}</span> 条 · {{ s.live.size_kb }} KB · {{ s.live.mtime || '' }}<span v-if="s.live.error" class="dl-err" :title="s.live.error">读取失败</span></template>
-            </div>
+      <div class="section-divider"><span class="sd-icon">💰</span><span class="sd-title">金融真相源</span><span class="sd-desc">不可再生 · 务必备份 · 行情 / 研判 / 新闻 / 词典</span></div>
+      <div class="dl-store-grid">
+        <div v-for="s in financeStores" :key="s.id" class="dl-store dl-store-fin" :class="{ 'dl-store-missing': !(s.live && s.live.exists) }">
+          <div class="dl-store-head">
+            <strong>{{ s.name }}</strong>
+            <span class="tag" :class="s.regenerable ? 'tag-info' : 'tag-warn'">{{ s.regenerable ? '可再生' : '真相源' }}</span>
+          </div>
+          <div class="dl-store-live">
+            <span v-if="!s.live || !s.live.exists" class="dl-missing">未创建</span>
+            <template v-else><span class="dl-count">{{ liveCount(s.live) }}</span> {{ unitOf(s.id) }} · {{ s.live.size_kb }} KB · {{ s.live.mtime || '' }}<span v-if="s.live.error" class="dl-err" :title="s.live.error">读取失败</span></template>
+          </div>
+          <div class="dl-store-desc">{{ s.desc }}</div>
+          <details class="dl-store-more">
+            <summary>归属与写入路径</summary>
             <div class="dl-store-meta">
               <div>归属 <code>{{ s.owner }}</code></div>
               <div>写入 <code>{{ (s.writers || []).join(' / ') || '（代码只读不写）' }}</code></div>
               <div class="dl-path" :title="s.path">{{ s.path }}</div>
-              <div v-if="s.rebuild_source">重建自 {{ s.rebuild_source }}</div>
             </div>
-            <div class="dl-store-desc">{{ s.desc }}</div>
-          </div>
+          </details>
         </div>
       </div>
 
-      <div class="section-divider"><span class="sd-icon">🔀</span><span class="sd-title">数据流</span><span class="sd-desc">每个操作落进哪几个库</span></div>
-      <div v-for="(f, i) in m.flows" :key="i" class="dl-flow">
+      <div class="section-divider"><span class="sd-icon">🔀</span><span class="sd-title">金融数据流</span><span class="sd-desc">每个操作落进哪几个金融库</span></div>
+      <div v-for="(f, i) in financeFlows" :key="i" class="dl-flow">
         <div class="dl-flow-head">
           <strong>{{ f.name }}</strong>
           <span class="dl-flow-trigger">{{ f.trigger }}</span>
@@ -186,13 +201,88 @@ export const DataLayerPanel = {
         </div>
         <div class="dl-flow-note">{{ f.note || '' }}</div>
       </div>
-      <template v-if="(m.dependencies || []).length">
+      <template v-if="financeDeps.length">
         <div class="dl-dep-title">上游依赖（读，非写入）</div>
-        <div v-for="(d, i) in m.dependencies" :key="i" class="dl-dep">
+        <div v-for="(d, i) in financeDeps" :key="i" class="dl-dep">
           <span class="dl-dep-edge"><code>{{ nameOf[d.from] || d.from }}</code> → <code>{{ nameOf[d.to] || d.to }}</code></span>
           <span class="dl-dep-note">{{ d.note }}</span>
         </div>
       </template>
+
+      <collapse-section title="基建与索引" icon="⚙️" :desc="infraDesc" collapsible default-collapsed>
+        <div class="dl-infra">
+          <div class="dl-sub-title">🩺 一致性体检 <span>真相源 vs 派生索引四方计数</span></div>
+          <template v-if="m.consistency.ok">
+            <div class="dl-health dl-health-ok">✅ 三存储一致性体检通过 — 真相源与派生索引计数对齐</div>
+          </template>
+          <template v-else>
+            <div class="dl-health dl-health-bad">🚨 一致性体检发现 {{ m.consistency.issues.length }} 个问题</div>
+            <ul class="dl-issues"><li v-for="(i, idx) in m.consistency.issues" :key="idx">{{ i }}</li></ul>
+          </template>
+          <div class="dl-chips"><span v-for="[id, n] in countChips" :key="id" class="dl-chip">{{ id }} <strong>{{ n === null || n === undefined ? '缺失' : n }}</strong></span></div>
+
+          <div class="dl-sub-title">🏷️ 元数据覆盖率 <span>文档 meta 字段非空占比 · 以真相源 kb_docs 为准</span></div>
+          <div v-if="!metaRows.length" class="dl-meta-empty">知识库为空，暂无元数据可统计</div>
+          <template v-else>
+            <div class="dl-meta-total">文档总数 <strong>{{ m.metadata_coverage.total }}</strong> — 各字段非空占比（入库时正则抽取，漏抽是静默的；偏低即词典/正则待补）</div>
+            <div v-for="r in metaRows" :key="r.field" class="dl-meta-row">
+              <span class="dl-meta-field">{{ r.field }}</span>
+              <div class="dl-meta-bar"><div class="dl-meta-fill" :class="'dl-meta-' + r.cls" :style="{ width: r.pct + '%' }"></div></div>
+              <span class="dl-meta-num">{{ r.filled }}/{{ m.metadata_coverage.total }} · {{ r.pct }}%</span>
+            </div>
+          </template>
+
+          <div class="dl-sub-title">🗄️ 基建存储 <span>归属 · 路径 · 可再生 · 实时状态</span></div>
+          <div v-for="ly in infraLayers" :key="ly.id" class="dl-layer">
+            <div class="dl-layer-head">
+              <span>{{ LAYER_ICON[ly.id] || '📁' }} {{ ly.name }}</span>
+              <span class="dl-layer-desc">{{ ly.desc }}</span>
+              <code class="dl-layer-dir">{{ ly.dir }}</code>
+            </div>
+            <div class="dl-store-grid">
+              <div v-for="s in infraStoresByLayer[ly.id] || []" :key="s.id" class="dl-store" :class="{ 'dl-store-missing': !(s.live && s.live.exists) }">
+                <div class="dl-store-head">
+                  <strong>{{ s.name }}</strong>
+                  <span class="tag" :class="s.regenerable ? 'tag-info' : 'tag-warn'">{{ s.regenerable ? '可再生' : '真相源' }}</span>
+                </div>
+                <div class="dl-store-live">
+                  <span v-if="!s.live || !s.live.exists" class="dl-missing">未创建</span>
+                  <template v-else><span class="dl-count">{{ liveCount(s.live) }}</span> 条 · {{ s.live.size_kb }} KB · {{ s.live.mtime || '' }}<span v-if="s.live.error" class="dl-err" :title="s.live.error">读取失败</span></template>
+                </div>
+                <div class="dl-store-meta">
+                  <div>归属 <code>{{ s.owner }}</code></div>
+                  <div>写入 <code>{{ (s.writers || []).join(' / ') || '（代码只读不写）' }}</code></div>
+                  <div class="dl-path" :title="s.path">{{ s.path }}</div>
+                  <div v-if="s.rebuild_source">重建自 {{ s.rebuild_source }}</div>
+                </div>
+                <div class="dl-store-desc">{{ s.desc }}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dl-sub-title">🔀 基建数据流 <span>KB 导入 / 建索引 / 删文档 / 清空 / 会话</span></div>
+          <div v-for="(f, i) in infraFlows" :key="i" class="dl-flow">
+            <div class="dl-flow-head">
+              <strong>{{ f.name }}</strong>
+              <span class="dl-flow-trigger">{{ f.trigger }}</span>
+            </div>
+            <div class="dl-flow-chain">
+              <template v-for="(id, j) in f.writes_to" :key="id">
+                <span v-if="j > 0" class="dl-flow-sep">·</span>
+                <span class="tag tag-info dl-flow-tag">{{ nameOf[id] || id }}</span>
+              </template>
+            </div>
+            <div class="dl-flow-note">{{ f.note || '' }}</div>
+          </div>
+          <template v-if="infraDeps.length">
+            <div class="dl-dep-title">上游依赖（读，非写入）</div>
+            <div v-for="(d, i) in infraDeps" :key="i" class="dl-dep">
+              <span class="dl-dep-edge"><code>{{ nameOf[d.from] || d.from }}</code> → <code>{{ nameOf[d.to] || d.to }}</code></span>
+              <span class="dl-dep-note">{{ d.note }}</span>
+            </div>
+          </template>
+        </div>
+      </collapse-section>
     </template>
   </div>`,
 };
