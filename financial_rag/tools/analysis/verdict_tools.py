@@ -71,6 +71,7 @@ def record_news_verdict(
             materiality=materiality or None,
             judgment_trace=result.get("judgment_trace"),
             source_region=source_region,
+            market_regime=result.get("market_regime", ""),
         )
     except Exception as e:
         logger.error(f"[record_news_verdict] 建档失败: {e}")
@@ -163,16 +164,23 @@ def _magnitude_check(entry: dict, actual_pct: float) -> dict:
 # 仓位定标（2026-12 用户拍板）：用户相对保守，70% 仓位即其股票投资全仓。
 # 建议仓位 = 全仓上限 × 强度因子 × 置信因子，取整到 5%，下限 10%（再低不值得动）。
 FULL_POSITION_PCT = 70
+# 单边下跌行情仓位封顶（2026-12-14 用户拍板）：低仓位试探+攒经验，
+# 未校准的置信度不配在下跌市里重仓。
+DOWN_REGIME_POSITION_CAP = 25
 _POS_GRADE_FACTOR = {"major": 1.0, "moderate": 0.5, "minor": 0.25}
 _POS_CONF_FACTOR = {"high": 1.0, "medium": 0.7, "low": 0.4}
 
 
 def _position_pct(entry: dict) -> int:
-    """建议仓位（占总资金 %）：grade 缺档按 moderate、confidence 缺档按 medium 保守折算。"""
+    """建议仓位（占总资金 %）：grade 缺档按 moderate、confidence 缺档按 medium 保守折算。
+
+    单边下跌行情（market_regime=down）封顶 25%：重大+高置信也只给中仓。
+    """
     gf = _POS_GRADE_FACTOR.get(entry.get("verdict_grade") or "", 0.5)
     cf = _POS_CONF_FACTOR.get((entry.get("confidence") or "").strip().lower(), 0.7)
     raw = FULL_POSITION_PCT * gf * cf
-    return max(10, min(FULL_POSITION_PCT, int(raw / 5 + 0.5) * 5))
+    cap = DOWN_REGIME_POSITION_CAP if entry.get("market_regime") == "down" else FULL_POSITION_PCT
+    return max(10, min(cap, int(raw / 5 + 0.5) * 5))
 
 
 def _trade_check(entry: dict, base_close: float, within, window_complete: bool) -> dict:
@@ -216,6 +224,27 @@ def _trade_check(entry: dict, base_close: float, within, window_complete: bool) 
             "target_price": target, "target_pct": round(s * far, 2),
             "position_pct": _position_pct(entry),
             "outcome": outcome, "hit_date": hit_date}
+
+
+def _trend_view_check(entry: dict, change_pct: float, window_complete: bool) -> dict:
+    """trend_view 判别对账（2026-12-14，单边上涨市）：窗末累计涨跌验证回调vs反转。
+
+    pullback（回调·二次启动）correct = 窗末累计上涨（上涨趋势延续）；
+    reversal（趋势反转）correct = 窗末累计下跌；uncertain 不进胜率分母。
+    窗未走完 → pending；无 trend_view/非法 stance → None。
+    """
+    tv = entry.get("trend_view") or {}
+    stance = tv.get("stance") if isinstance(tv, dict) else None
+    if stance not in ("pullback", "reversal", "uncertain"):
+        return None
+    if not window_complete:
+        return {"stance": stance, "outcome": "pending", "window_change_pct": change_pct}
+    if stance == "uncertain":
+        return {"stance": stance, "outcome": "uncertain",
+                "window_change_pct": change_pct, "correct": None}
+    correct = (change_pct > 0) if stance == "pullback" else (change_pct < 0)
+    return {"stance": stance, "outcome": "correct" if correct else "wrong",
+            "window_change_pct": change_pct, "correct": correct}
 
 
 def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "reaction") -> dict:
@@ -304,6 +333,26 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
     trade_check = _trade_check(entry, base_close, win_rows, window_complete) if do_mag_check else None
     if trade_check:
         note += "；买卖点为规则推导的指数点位参考（建档锚点进、区间远端出），仓位按 70% 全仓上限折算，可能错，落盘供胜率统计"
+        if entry.get("market_regime") == "down":
+            note += "；单边下跌行情建议仓位封顶 25%（低仓位试探）"
+    # beta 剥离（2026-12-14）：超额 = 指数涨跌 − β×基准同窗漂移（沪深300，β=2.8 经验初值）。
+    # 原始/超额双口径分列不混算；基准只读真实 feed，未覆盖诚实缺席不给假超额。
+    benchmark = excess_pct = mc_excess = dir_excess = None
+    if do_mag_check:
+        benchmark = market.index_window_change(
+            market.BETA_BENCHMARK_INDEX,
+            base_row["date"].strftime("%Y-%m-%d"), end_row["date"].strftime("%Y-%m-%d"))
+        if benchmark.get("available"):
+            excess_pct = round(change_pct - market.BETA_FACTOR * benchmark["change_pct"], 2)
+            mc_excess = _magnitude_check(entry, excess_pct)
+            if verdict == "bullish":
+                dir_excess = excess_pct > 0
+            elif verdict == "bearish":
+                dir_excess = excess_pct < 0
+            note += (f"；超额口径=剔除{benchmark['index_name']}×{market.BETA_FACTOR}同窗漂移"
+                     f"（{benchmark['change_pct']:+.2f}%），与原始口径分列不混算")
+        else:
+            note += "；基准行情未覆盖该窗，超额口径缺席（只看原始口径，不给假超额）"
     if source == "mock":
         note += "；当前指数为模拟数据（source=mock），仅演示验证能力，接入每日数据后转真实口径"
 
@@ -323,7 +372,14 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         "window_complete": window_complete,
         "direction_match": direction_match,
         "magnitude_check": _magnitude_check(entry, change_pct) if do_mag_check else None,
+        # beta 剥离双口径（2026-12-14）：基准同窗漂移 + 超额对账，与原始口径分列
+        "benchmark": benchmark,
+        "excess_pct": excess_pct,
+        "magnitude_check_excess": mc_excess,
+        "direction_match_excess": dir_excess,
         "trade_check": trade_check,
+        # 回调vs反转判别对账（仅上涨市建档条目有 trend_view）：与幅度同窗同纪律
+        "trend_view_check": _trend_view_check(entry, change_pct, window_complete) if do_mag_check else None,
         "fetched_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
         "note": note,
     }

@@ -202,6 +202,83 @@ def external_lead_state(lookback: int = 20, path: Optional[str] = None) -> dict:
     }
 
 
+# 行情分档（2026-12-14 用户拍板）：近 20 日涨跌 ≥+10% 单边上涨 / ≤−10% 单边下跌 /
+# 其间常规震荡；feed 数据不足诚实判 unknown 按常规处理。只读真实 feed，mock 永不判档。
+REGIME_THRESHOLD_PCT = 10.0
+
+
+def market_regime(index_code: str = DEFAULT_INDEX, lookback: int = 20,
+                  path: Optional[str] = None) -> dict:
+    """行情分档快照：up(单边上涨)/range(常规)/down(单边下跌)/unknown(数据不足)。
+
+    只读真实 feed（不走 get_index_kline，避免 mock 兜底判档）；要求完整
+    lookback+1 行，不足返回 unknown——宁可诚实说「判不了」，不给短窗假分档。
+    分档决定研判任务重点与仓位上限，不直接改融合数学。
+    """
+    feed = _load_feed(path or MARKET_FEED_PATH)
+    rows = sorted((r for r in feed.get(index_code, [])
+                   if r.get("date") and r.get("close") is not None),
+                  key=lambda x: x["date"])
+    name = INDEX_NAMES.get(index_code, index_code)
+    base = {"index_code": index_code, "index_name": name}
+    if len(rows) < lookback + 1:
+        return {**base, "regime": "unknown", "available": False, "data_source": "absent",
+                "reason": f"指数行情不足 {lookback + 1} 天（当前 {len(rows)} 天），无法判定行情分档"}
+    tail = rows[-(lookback + 1):]
+    try:
+        last = float(tail[-1]["close"])
+        prev = float(tail[0]["close"])
+    except (TypeError, ValueError):
+        return {**base, "regime": "unknown", "available": False, "data_source": "absent",
+                "reason": "指数 feed 收盘价非法，无法判定行情分档"}
+    change = round((last / prev - 1) * 100, 2) if prev else 0.0
+    # 先 round 再判档：与展示精度一致，避免 ±10% 边界被浮点误差甩进 range
+    regime = ("up" if change >= REGIME_THRESHOLD_PCT
+              else "down" if change <= -REGIME_THRESHOLD_PCT else "range")
+    return {**base, "regime": regime, "available": True, "data_source": "user_feed",
+            "change_pct": change, "lookback_days": lookback,
+            "last_date": tail[-1]["date"]}
+
+
+# beta 剥离基准（2026-12-14 实测定标）：沪深300 与科创50 的 30 日窗漂移相关 0.810、
+# OLS β≈2.78（纳指ETF 仅 0.439，方向引领成立但幅度解释力弱）→ 基准取沪深300，
+# β 取整 2.8 作经验初值。超额 = 科创50涨跌 − β×基准同窗漂移；样本积累后校准。
+BETA_BENCHMARK_INDEX = "000300.SH"
+BETA_FACTOR = 2.8
+
+
+def index_window_change(index_code: str, start_date: str, end_date: str,
+                        path: Optional[str] = None) -> dict:
+    """指数同窗漂移：start_date 当日或之前最近收盘 → end_date 当日或之前最近收盘。
+
+    只读真实 feed（不走 get_index_kline，mock 永不参与 beta 剥离）；
+    基准锚点与 _fetch_index_ref 同口径（研判日当天或之前最近交易日）。
+    两端任一缺失/非法 → available=False 诚实缺席，不给假漂移。
+    """
+    feed = _load_feed(path or MARKET_FEED_PATH)
+    rows = sorted((r for r in feed.get(index_code, [])
+                   if r.get("date") and r.get("close") is not None),
+                  key=lambda x: x["date"])
+    name = INDEX_NAMES.get(index_code, index_code)
+    base = {"index_code": index_code, "index_name": name}
+    head = [r for r in rows if r["date"] <= start_date]
+    tail = [r for r in rows if r["date"] <= end_date]
+    if not head or not tail or tail[-1]["date"] <= head[-1]["date"]:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name} feed 未覆盖该窗口（需 {start_date} 与 {end_date} 两端收盘）"}
+    try:
+        c0, c1 = float(head[-1]["close"]), float(tail[-1]["close"])
+    except (TypeError, ValueError):
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name} feed 收盘价非法"}
+    if c0 <= 0:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name} 基准收盘价异常"}
+    return {**base, "available": True, "data_source": "user_feed",
+            "base_date": head[-1]["date"], "end_date": tail[-1]["date"],
+            "change_pct": round((c1 / c0 - 1) * 100, 2)}
+
+
 # ---------------------------------------------------------------------------
 # 两市成交额（沪深合计，流动性环境）——与指数同策略：user_feed → mock
 # ---------------------------------------------------------------------------

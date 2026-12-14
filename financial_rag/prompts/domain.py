@@ -1003,7 +1003,11 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   "probabilities": {
     "p_hit": 0.05到0.95的两位小数,
     "p_big_move": 0.05到0.95的两位小数
-  }
+  },
+  "trend_view": {
+    "stance": "pullback 或 reversal 或 uncertain",
+    "basis": "1句判别依据：量能/下跌广度/龙头关键位/政策拐点中的具体证据"
+  } 或 null（仅行情分档=单边上涨时必填；其他行情一律 null）
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
 - verdict_grade 按 <verdict_grading> 四维判强度（影响面×数据硬度×预期差×确认状态），必须与 key_signals 的 severity 分布一致
@@ -1012,6 +1016,8 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - 窗口选择：verification 一律给 trading 3-10；终局结算交给 fermentation（固定 30 自然日，看影响到截止日的累计兑现而非短期情绪；超出 30 天的长期落地写进 watch_next，不外推窗口）
 - 两窗 criteria 必须区分：verification 写即时价格反应判据，fermentation 写终局兑现判据（政策细则/业绩/持续性反应/累计价格结果），禁止两窗写同一句话
 - fermentation 是本次研判的终局结算窗：方向与幅度预测、对错裁决都锚在它上面；只在达到重大门槛时给，未达门槛输出 null
+- trend_view 只在「行情分档=单边上涨」时必填：判别本条利空/回调信号是 pullback(上涨途中回调，预期二次启动) 还是 reversal(趋势反转开始)，证据不足判 uncertain；
+  判别维度：缩量回调vs放量下跌、下跌家数广度、龙头是否守住关键位、有无政策/基本面拐点；其他行情（常规/单边下跌/数据不足）一律 null
 - chain_relation 回答本事件与在途重大事件的关系：reinforce(增强前事件影响)/weaken(削弱)/override(覆盖，前事件影响被本事件取代)/independent(虽相关但影响独立)；
   注入列表是观察期内全部在途事件（未经规则预筛，可能与本事件无关）：只在确有增强/削弱/覆盖关系时关联，无关的判 independent 或不输出；
   在途列表为空时输出 null；combined_view 给串联后的合成看法，不要求精确数字，禁止编造前事件不存在的信息

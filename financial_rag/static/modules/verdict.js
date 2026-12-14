@@ -340,6 +340,11 @@ export const VerdictPanel = {
     const REGION_LABELS = { domestic: '国内源', international: '国际源', unlabeled: '未标注（旧版）' };
     const regionRows = (s) => ((s || {}).by_region || {}).rows || [];
     const regionLabel = (key) => REGION_LABELS[key || 'unlabeled'] || key;
+    // 行情分档对比：建档时行情（20日±10%）分桶战绩 + 上涨市回调判别胜率
+    const REGIME_LABELS = { up: '📈 单边上涨', range: '〰️ 常规震荡', down: '📉 单边下跌', unknown: '❓ 未知（旧版/数据不足）' };
+    const regimeRows = (s) => ((s || {}).by_regime || {}).rows || [];
+    const regimeLabel = (key) => REGIME_LABELS[key || 'unknown'] || key;
+    const TREND_VIEW_LABELS = { pullback: '↩️ 回调·二次启动', reversal: '⚠️ 趋势反转', uncertain: '❓ 证据不足' };
     const milestoneRows = (s) => {
       const m = (s || {}).milestones || {};
       const rows = [];
@@ -495,7 +500,7 @@ export const VerdictPanel = {
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
       MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange,
-      regionRows, regionLabel,
+      regionRows, regionLabel, regimeRows, regimeLabel, TREND_VIEW_LABELS,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
       cardOpen, groupOpen, statsOpen, toggleCard, toggleGroup, day, edgeInfo, filterCount, refState, setRows,
       secOpen, toggleSec, secIsOpen,
@@ -599,6 +604,9 @@ export const VerdictPanel = {
               <div v-if="b.ref.magnitude_check" class="vd-evi-line">🎯 预期 [{{ b.ref.magnitude_check.expected[0] }}, {{ b.ref.magnitude_check.expected[1] }}]% · 实际 {{ fmtPct(b.ref.magnitude_check.actual) }}%
                 <span :style="{ color: b.ref.magnitude_check.in_range ? 'var(--ok)' : 'var(--warn)' }">{{ b.ref.magnitude_check.in_range ? '✅ 落在区间' : '⚠️ 超出区间（偏差 ' + b.ref.magnitude_check.deviation_pp + 'pp）' }}</span>
               </div>
+              <div v-if="b.ref.magnitude_check_excess" class="vd-evi-line">β 超额 {{ fmtPct(b.ref.excess_pct) }}%（剔除{{ (b.ref.benchmark || {}).index_name }}同窗 {{ fmtPct((b.ref.benchmark || {}).change_pct) }}%）
+                <span :style="{ color: b.ref.magnitude_check_excess.in_range ? 'var(--ok)' : 'var(--warn)' }">{{ b.ref.magnitude_check_excess.in_range ? '✅ 落在区间' : '⚠️ 超出区间（偏差 ' + b.ref.magnitude_check_excess.deviation_pp + 'pp）' }}</span>
+              </div>
               <div class="vd-evi-line">方向{{ b.ref.direction_match === true ? '一致' : b.ref.direction_match === false ? '不一致' : '—' }}<template v-if="b.ref.stock_ref && b.ref.stock_ref.available"> · 📊 个股辅助 {{ fmtPct(b.ref.stock_ref.change_pct) }}%</template></div>
               <button class="vd-mini-btn" :disabled="busy[focusEntry.id]" @click="fetchPriceRef(focusEntry.id, b.phase)">刷新行情</button>
             </template>
@@ -655,6 +663,7 @@ export const VerdictPanel = {
           <div v-if="hasMagOf(g.stat)" class="vd-price-detail">
             <b>幅度区间</b>：{{ magStatOf(g.stat).n }} 条窗口走完 · 落在预期区间 <strong>{{ pct(magStatOf(g.stat).in_range_rate) }}</strong>（{{ magStatOf(g.stat).n_in_range }}/{{ magStatOf(g.stat).n }}）
             <template v-if="magStatOf(g.stat).n_bias"> · 实际 vs 预期中值 <strong>{{ fmt2(magStatOf(g.stat).bias_pct) }}pp</strong> {{ biasText(magStatOf(g.stat).bias_pct) }}</template>
+            <template v-if="magStatOf(g.stat).excess_n"> · β超额口径 <strong>{{ pct(magStatOf(g.stat).excess_in_range_rate) }}</strong>（n={{ magStatOf(g.stat).excess_n }}）<template v-if="magStatOf(g.stat).excess_bias_pct != null"> · 偏差 {{ fmt2(magStatOf(g.stat).excess_bias_pct) }}pp</template></template>
             <template v-if="magStatOf(g.stat).median_width_pp != null"> · 区间宽度中位 {{ magStatOf(g.stat).median_width_pp }}pp vs 实际幅度中位 {{ magStatOf(g.stat).median_actual_abs_pct }}pp</template>
             <span v-if="magStatOf(g.stat).n_mock" style="color:var(--warn)"> · 其中 {{ magStatOf(g.stat).n_mock }} 条为模拟数据，不当真实校准</span>
           </div>
@@ -676,6 +685,7 @@ export const VerdictPanel = {
               {{ mr.label }}：已到窗 <strong>{{ mr.stat.reached }}</strong> 条 · 采样 <strong>{{ mr.stat.n }}</strong> 条
               <template v-if="mr.stat.n"> · 区间命中率 <strong>{{ pct(mr.stat.in_range_rate) }}</strong>（{{ mr.stat.n_in_range }}/{{ mr.stat.n }}）
                 <template v-if="mr.stat.n_bias"> · 偏差 {{ fmt2(mr.stat.bias_pct) }}pp {{ biasText(mr.stat.bias_pct) }}</template>
+                <template v-if="mr.stat.excess_n"> · β超额 {{ pct(mr.stat.excess_in_range_rate) }}（n={{ mr.stat.excess_n }}）</template>
                 <span v-if="mr.stat.n_mock" style="color:var(--warn)"> · 含 {{ mr.stat.n_mock }} 条模拟</span>
               </template>
               <span v-else class="vd-chip-sub"> · 尚无样本——到窗后拉一次该窗行情即可积累</span>
@@ -699,6 +709,16 @@ export const VerdictPanel = {
               <span class="vd-means-dim">新闻地域</span>
               <span v-for="r in regionRows(g.stat)" :key="r.key" class="vd-means-bucket">
                 {{ regionLabel(r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.n"> · 利好 <strong>{{ pct(r.bullish_ratio) }}</strong></template><template v-if="r.reviewed"> · 裁决 <strong>{{ pct(r.hit_rate) }}</strong></template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><span v-if="!r.n" class="vd-chip-sub"> 样本不足</span>
+              </span>
+            </div>
+          </div>
+          <!-- 行情分档对比：上涨/常规/下跌分桶战绩，量化「下跌市新闻影响多有限」+ 回调判别胜率 -->
+          <div class="vd-price-detail vd-means-stats">
+            <b>🌡 行情分档对比</b> <span class="vd-chip-sub">建档时行情（20日±10%）：下跌市新闻影响多有限 + 上涨市回调判别胜率；旧条目未知单列</span>
+            <div class="vd-means-row">
+              <span class="vd-means-dim">行情分档</span>
+              <span v-for="r in regimeRows(g.stat)" :key="r.key" class="vd-means-bucket">
+                {{ regimeLabel(r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.n"> · 利好 <strong>{{ pct(r.bullish_ratio) }}</strong></template><template v-if="r.reviewed"> · 裁决 <strong>{{ pct(r.hit_rate) }}</strong></template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><template v-if="r.excess_n"> · β超额 {{ pct(r.excess_in_range_rate) }}（n={{ r.excess_n }}）</template><template v-if="r.tv_n"> · 回调判别 {{ pct(r.tv_hit_rate) }}（n={{ r.tv_n }}）</template><span v-if="!r.n" class="vd-chip-sub"> 样本不足</span>
               </span>
             </div>
           </div>
@@ -788,6 +808,8 @@ export const VerdictPanel = {
         <span class="vd-card-title">{{ e.topic || '新闻研判' }}</span>
         <span class="vd-chip-sub" :style="{ color: isTerminal(e) ? 'var(--ok)' : 'var(--text3)' }">{{ isTerminal(e) ? '🏁 终局口径' : '🕰 旧短期口径' }}</span>
         <span class="vd-chip-sub" title="新闻来源地域">🌏 {{ regionLabel(e.source_region) }}</span>
+        <span class="vd-chip-sub" title="建档时行情分档（近20日±10%）；下跌市仓位封顶25%">🌡 {{ regimeLabel(e.market_regime) }}</span>
+        <span v-if="e.trend_view && e.trend_view.stance" class="vd-chip-sub" :title="e.trend_view.basis || ''">{{ TREND_VIEW_LABELS[e.trend_view.stance] || e.trend_view.stance }}</span>
         <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
         <span v-else class="vd-status" :class="'vd-status-' + e.status">{{ STATUS_MAP[e.status] || e.status }}</span>
         <button class="vd-card-act" :class="'vd-card-act-' + cardAct(e).kind" :disabled="busy[e.id]" @click.stop="runCardAct(e)">{{ cardAct(e).label }}</button>
@@ -875,6 +897,10 @@ export const VerdictPanel = {
           <div v-if="b.ref.magnitude_check" class="vd-price-detail">🎯 预期幅度 <strong>[{{ b.ref.magnitude_check.expected[0] }}, {{ b.ref.magnitude_check.expected[1] }}]%</strong> · 实际 <strong>{{ fmtPct(b.ref.magnitude_check.actual) }}%</strong>
             <span v-if="b.ref.magnitude_check.in_range" style="color:var(--ok)">✅ 落在预期区间</span>
             <span v-else style="color:var(--warn)">⚠️ 超出预期区间（偏差 {{ b.ref.magnitude_check.deviation_pp }} 个百分点）</span>
+          </div>
+          <div v-if="b.ref.magnitude_check_excess" class="vd-price-detail">β 超额 <strong>{{ fmtPct(b.ref.excess_pct) }}%</strong>（剔除{{ (b.ref.benchmark || {}).index_name }}同窗漂移 {{ fmtPct((b.ref.benchmark || {}).change_pct) }}%，与原始口径分列）
+            <span v-if="b.ref.magnitude_check_excess.in_range" style="color:var(--ok)">✅ 落在预期区间</span>
+            <span v-else style="color:var(--warn)">⚠️ 超出预期区间（偏差 {{ b.ref.magnitude_check_excess.deviation_pp }} 个百分点）</span>
           </div>
           <div class="vd-price-detail">{{ b.ref.base_date || '' }} 收盘 {{ b.ref.base_close }} → {{ b.ref.last_date || '' }} 收盘 {{ b.ref.last_close }}
             · 真实覆盖 {{ b.ref.trading_days_covered }} 个交易日（窗口 {{ b.ref.horizon_days }} {{ b.unit }}）

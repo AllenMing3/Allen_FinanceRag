@@ -325,6 +325,26 @@ def _normalize_next_node(data: dict, warns: list, source_text: str = "") -> None
     n["source"] = "llm"
 
 
+_TREND_VIEW_ENUM = ("pullback", "reversal", "uncertain")
+
+
+def _check_trend_view(data: dict, warns: list) -> None:
+    """校验 trend_view 回调vs反转判别（2026-12-14，additive 可选字段，全软错不重试）。
+
+    只认 pullback/reversal/uncertain；非法→警告+置 null。
+    仅单边上涨行情要求必填（prompt 约束）；其他行情 null 是常态，缺失不报错。
+    """
+    tv = data.get("trend_view")
+    if tv is None:
+        return
+    if not isinstance(tv, dict) or tv.get("stance") not in _TREND_VIEW_ENUM:
+        warns.append(f"trend_view 非法（stance 须为 pullback/reversal/uncertain），已置 null")
+        data["trend_view"] = None
+        return
+    data["trend_view"] = {"stance": tv["stance"],
+                          "basis": str(tv.get("basis") or "")[:200]}
+
+
 def _check_verdict_grade(data: dict, warns: list, kind: str = "news") -> None:
     """校验 verdict_grade 强度分层（additive 可选字段，全软错不重试）。
 
@@ -437,6 +457,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
     if data.get("confidence") not in _CONFIDENCE_ENUM:
         errors.append(f"confidence 非法: {data.get('confidence')!r}")
     _check_verdict_grade(data, warns, kind)
+    _check_trend_view(data, warns)
 
     src_nows = _norm_ws(source_text)   # 去空白比对，与 next_node 同口径：摘录多打空格不算幻觉
 

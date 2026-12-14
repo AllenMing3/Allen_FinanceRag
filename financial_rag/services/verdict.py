@@ -311,6 +311,8 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
         "by_means": means_stats(entries),
         # 地域 × 战绩：国内/国际来源对比（利好占比 + 命中率），量化国内利好偏向
         "by_region": region_stats(entries),
+        # 行情分档战绩：上涨/常规/下跌分桶，量化「下跌市新闻影响多有限」+ 回调判别胜率
+        "by_regime": regime_stats(entries),
         # 买卖点推荐胜率：建档锚点进、区间远端出，推荐错了也是样本
         "trades": trade_stats(entries),
     }
@@ -363,6 +365,8 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
 
     devs, biases, widths, actuals = [], [], [], []
     n = n_in = n_mock = n_bias = 0
+    nx = nx_in = nx_bias = 0
+    biases_x, actuals_x = [], []
     for e in entries:
         ref = _price_ref(e)
         mc = ref.get("magnitude_check")
@@ -390,6 +394,21 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
         if sign is not None:
             biases.append((actual - (lo + hi) / 2.0) * sign)
             n_bias += 1
+        # beta 剥离超额口径（2026-12-14）：与原始分列不混算；基准未覆盖时无 mc_excess 自然退出
+        mcx = ref.get("magnitude_check_excess")
+        if isinstance(mcx, dict):
+            try:
+                lox, hix = float(mcx["expected"][0]), float(mcx["expected"][1])
+                ax = float(mcx["actual"])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            nx += 1
+            if mcx.get("in_range"):
+                nx_in += 1
+            actuals_x.append(abs(ax))
+            if sign is not None:
+                biases_x.append((ax - (lox + hix) / 2.0) * sign)
+                nx_bias += 1
 
     def _med(xs):
         return round(statistics.median(xs), 2) if xs else None
@@ -404,6 +423,11 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
         "median_width_pp": _med(widths),          # 预期区间宽度中位
         "median_actual_abs_pct": _med(actuals),   # 实际绝对幅度中位
         "n_mock": n_mock,
+        # 超额口径（beta 剥离）：与原始分列不混算；excess_n=0 即基准未覆盖或无样本
+        "excess_n": nx,
+        "excess_in_range_rate": round(nx_in / nx, 4) if nx else None,
+        "excess_bias_pct": _med(biases_x),
+        "excess_median_actual_abs_pct": _med(actuals_x),
         "note": "只统计窗口走完的样本；bias 已按判断方向归一（>0=低估影响，<0=高估影响）；无样本为 None",
     }
 
@@ -452,6 +476,8 @@ def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
     reached = 0
     devs, biases = [], []
     n = n_in = n_mock = n_bias = 0
+    nx = nx_in = nx_bias = 0
+    biases_x = []
     for e in entries:
         due = e.get(due_key) or ""
         if due and today >= due:
@@ -480,6 +506,20 @@ def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
         if sign is not None:
             biases.append((actual - (lo + hi) / 2.0) * sign)
             n_bias += 1
+        # 超额口径（beta 剥离）：与原始分列不混算
+        mcx = ref.get("magnitude_check_excess")
+        if isinstance(mcx, dict):
+            try:
+                lox, hix = float(mcx["expected"][0]), float(mcx["expected"][1])
+                ax = float(mcx["actual"])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            nx += 1
+            if mcx.get("in_range"):
+                nx_in += 1
+            if sign is not None:
+                biases_x.append((ax - (lox + hix) / 2.0) * sign)
+                nx_bias += 1
 
     def _med(xs):
         return round(statistics.median(xs), 2) if xs else None
@@ -494,6 +534,9 @@ def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
         "n_bias": n_bias,
         "bias_pct": _med(biases),
         "n_mock": n_mock,
+        "excess_n": nx,
+        "excess_in_range_rate": round(nx_in / nx, 4) if nx else None,
+        "excess_bias_pct": _med(biases_x),
         "note": "只统计该窗走完且已拉行情的样本；过程窗无人工裁决，区间命中率即数据化胜率",
     }
 
@@ -609,6 +652,71 @@ def region_stats(entries: list) -> dict:
             "hit_rate": round(s["correct"] / denom, 4) if denom else None,
             "mag_n": s["mag_n"],
             "in_range_rate": round(s["mag_in"] / s["mag_n"], 4) if s["mag_n"] else None,
+        })
+    return {"rows": rows}
+
+
+def regime_stats(entries: list) -> dict:
+    """行情分档 × 战绩：按建档时行情（上涨/常规/下跌/未知）分桶。
+
+    与 region_stats 同纪律：命中率分母只含 correct+wrong；区间命中率只统计
+    窗口走完且有 magnitude_check 的样本。另聚 trend_view 判别胜率（仅 pullback/reversal
+    进分母，uncertain/pending 不算）：correct=窗末累计涨跌与判别一致。
+    固定行序 up→range→down→unknown；旧条目无 market_regime 归 unknown 单列不回填；
+    无样本比率全 None，零编造。
+    """
+    order = ("up", "range", "down", "unknown")
+    buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
+                   "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0,
+                   "mag_x_n": 0, "mag_x_in": 0,
+                   "tv_n": 0, "tv_correct": 0} for k in order}
+    for e in entries:
+        key = e.get("market_regime") or "unknown"
+        if key not in buckets:
+            key = "unknown"
+        s = buckets[key]
+        s["n"] += 1
+        direction = e.get("verdict", "")
+        if direction in ("bullish", "bearish", "neutral"):
+            s[direction] += 1
+        hv = (e.get("review") or {}).get("human_verdict")
+        if hv in ("correct", "wrong"):
+            s[hv] += 1
+        ref = _price_ref(e)
+        mc = ref.get("magnitude_check")
+        if ref.get("available") and ref.get("window_complete") and isinstance(mc, dict):
+            s["mag_n"] += 1
+            if mc.get("in_range"):
+                s["mag_in"] += 1
+        mcx = ref.get("magnitude_check_excess")
+        if ref.get("available") and ref.get("window_complete") and isinstance(mcx, dict):
+            s["mag_x_n"] += 1
+            if mcx.get("in_range"):
+                s["mag_x_in"] += 1
+        tv = ref.get("trend_view_check")
+        if isinstance(tv, dict) and tv.get("outcome") in ("correct", "wrong"):
+            s["tv_n"] += 1
+            if tv["outcome"] == "correct":
+                s["tv_correct"] += 1
+    rows = []
+    for key in order:
+        s = buckets[key]
+        denom = s["correct"] + s["wrong"]
+        rows.append({
+            "key": key,
+            "n": s["n"],
+            "bullish": s["bullish"],
+            "bearish": s["bearish"],
+            "neutral": s["neutral"],
+            "bullish_ratio": round(s["bullish"] / s["n"], 4) if s["n"] else None,
+            "reviewed": denom,
+            "hit_rate": round(s["correct"] / denom, 4) if denom else None,
+            "mag_n": s["mag_n"],
+            "in_range_rate": round(s["mag_in"] / s["mag_n"], 4) if s["mag_n"] else None,
+            "excess_n": s["mag_x_n"],
+            "excess_in_range_rate": round(s["mag_x_in"] / s["mag_x_n"], 4) if s["mag_x_n"] else None,
+            "tv_n": s["tv_n"],
+            "tv_hit_rate": round(s["tv_correct"] / s["tv_n"], 4) if s["tv_n"] else None,
         })
     return {"rows": rows}
 
@@ -1024,6 +1132,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
            assessment: str = "", confidence: str = "", analysis_path: str = "",
            entities: dict = None, materiality: dict = None,
            judgment_trace: dict = None, source_region: str = "domestic",
+           market_regime: str = "",
            path: str = VERDICT_LEDGER_PATH) -> dict:
     """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
 
@@ -1037,6 +1146,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     structured = structured or {}
     # 新闻来源地域归一：只认 domestic/international，其余（含旧条目空值）归 unlabeled
     region = source_region if source_region in ("domestic", "international") else "unlabeled"
+    # 建档时行情分档归一：只认 up/range/down，其余（含旧调用缺省）归 unknown
+    regime = market_regime if market_regime in ("up", "range", "down") else "unknown"
     verification = structured.get("verification")
     if not isinstance(verification, dict) or not verification:
         verification = _default_verification()
@@ -1104,6 +1215,10 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "judgment_trace": judgment_trace or None,
         # 新闻来源地域（2026-12）：国内/国际，供分地域战绩对比量化国内利好偏向
         "source_region": region,
+        # 建档时行情分档（2026-12-14）：up/range/down/unknown，供下跌仓位封顶与分行情战绩
+        "market_regime": regime,
+        # 单边上涨市的回调vs反转判别（LLM 输出软校验）；其他行情 null
+        "trend_view": structured.get("trend_view"),
         # 图谱页签用的结构化底料（additive）：原文信号 + 四维影响。
         # 缺失/降级时落空容器，前端据此诚实降级为「事件 → 指数」两层，不补造节点。
         "key_signals": structured.get("key_signals") or [],
@@ -1144,6 +1259,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "materiality": entry["materiality"],
                 "judgment_trace": entry["judgment_trace"],
                 "source_region": entry["source_region"],
+                "market_regime": entry["market_regime"],
+                "trend_view": entry["trend_view"],
                 "key_signals": entry["key_signals"],
                 "impact": entry["impact"],
                 "next_node": entry["next_node"],

@@ -115,7 +115,8 @@ def analyze_news_text(
     from financial_rag.services import market
     turnover_state = market.market_turnover_state()
     external_state = market.external_lead_state()
-    market_context = _build_market_context(turnover_state, external_state)
+    regime_state = market.market_regime()
+    market_context = _build_market_context(turnover_state, external_state, regime_state)
     logger.info(f"[analyze_news] 市场环境: 成交额={turnover_state.get('latest_amount')}亿 "
                 f"{turnover_state.get('trend', 'N/A')} (source={turnover_state.get('data_source')})")
 
@@ -187,6 +188,8 @@ def analyze_news_text(
         "analysis_path": analysis_path,
         "assessment_stats": assessment_stats,
         "materiality": judged["materiality"],
+        # 建档时行情分档（2026-12-14）：随台账落盘，供下跌仓位封顶与分行情战绩统计
+        "market_regime": regime_state.get("regime", "unknown"),
         "star50_impact": judged["star50_impact"],
         "judgment_trace": judged["judgment_trace"],
         "next_node": structured.get("next_node"),
