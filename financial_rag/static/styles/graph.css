@@ -352,6 +352,91 @@
 .gp-note.warn { color: var(--warn); border-color: rgba(227,179,65,.22); border-left-color: var(--warn); background: rgba(227,179,65,.06); }
 .gp-note.info { color: var(--text3); border-left-color: var(--border-hover); }
 
+/* ── 多条对比：条目多选 chips / 悬浮逐带读数 / 对齐对比表 ── */
+.gp-mini {
+  height: 18px; padding: 0 7px; margin-left: 2px;
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: 999px; color: var(--text3);
+  font-size: 10px; font-family: inherit; cursor: pointer;
+  transition: color var(--transition), border-color var(--transition);
+}
+.gp-mini:hover { color: var(--gp-cyan); border-color: rgba(56,189,248,.45); }
+.gp-mini:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.gp-cmp-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.gp-cmp-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 100%; padding: 3px 9px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; color: var(--text3);
+  font-size: var(--fs-1); font-family: inherit; cursor: pointer; text-align: left;
+  transition: color var(--transition), border-color var(--transition), background var(--transition);
+}
+.gp-cmp-chip i { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.gp-cmp-chip:hover { border-color: var(--border-hover); color: var(--text2); }
+.gp-cmp-chip.on { background: var(--surface2); font-weight: 600; }
+.gp-cmp-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 对比开关用锚点紫，与单条模式的青蓝开关区分；单条专属开关在对比下置灰 */
+.gp-sw-cmp.on { border-color: rgba(167,139,250,.50); background: rgba(167,139,250,.12); }
+.gp-sw-cmp.on i { background: var(--gp-violet); box-shadow: 0 0 7px rgba(167,139,250,.85); }
+.gp-sw:disabled { opacity: .38; cursor: not-allowed; }
+.gp-sw:disabled:hover { color: var(--text3); border-color: var(--border); }
+
+/* 悬浮读数：对比模式列该日落在各条带里/外 */
+.gp-tip-cmp { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 3px; }
+.gp-tip-cmp-row { display: flex; align-items: baseline; gap: 5px; font-size: 10px; }
+.gp-tip-cmp-row i { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; align-self: center; }
+.gp-tip-cmp-row b { color: var(--text); font-weight: 600; max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-tip-cmp-row span { color: var(--text2); font-variant-numeric: tabular-nums; margin-left: auto; }
+.gp-tip-cmp-row em { font-style: normal; font-weight: 600; flex-shrink: 0; }
+.gp-tip-cmp-row em.in { color: var(--ok); }
+.gp-tip-cmp-row em.out { color: var(--warn); }
+
+/* 对比表：列对齐才比得出来，窄屏横向滚动不挤成两行 */
+.gp-cmp {
+  margin-bottom: var(--sp-3);
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); overflow: hidden;
+}
+.gp-cmp-head {
+  display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap;
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--border); background: var(--surface2);
+}
+.gp-cmp-head b { font-size: var(--fs-3); color: var(--text); white-space: nowrap; }
+.gp-cmp-head span { flex: 1 1 320px; min-width: 0; font-size: var(--fs-1); color: var(--text3); line-height: 1.7; }
+.gp-cmp-head span b { font-size: inherit; color: var(--text2); }
+.gp-cmp-scroll { overflow-x: auto; }
+.gp-cmp-table { width: 100%; border-collapse: collapse; font-size: var(--fs-1); }
+.gp-cmp-table th {
+  padding: 7px var(--sp-3); text-align: left; white-space: nowrap;
+  font-weight: 600; color: var(--text3); letter-spacing: .3px;
+  border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.gp-cmp-table td {
+  padding: 8px var(--sp-3); vertical-align: middle; white-space: nowrap;
+  border-bottom: 1px solid rgba(37,42,54,.7);
+  color: var(--text); font-variant-numeric: tabular-nums;
+}
+.gp-cmp-table tbody tr:last-child td { border-bottom: none; }
+.gp-cmp-table tbody tr:hover td { background: var(--surface2); }
+.gp-cmp-table small { color: var(--text3); font-size: 10px; font-weight: 400; }
+.gp-cmp-topic { display: flex; align-items: flex-start; gap: 7px; min-width: 210px; max-width: 300px; white-space: normal; }
+.gp-cmp-topic i { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; margin-top: 4px; }
+.gp-cmp-topic b { display: block; color: var(--text); font-weight: 600; line-height: 1.5; word-break: break-word; }
+.gp-cmp-topic small { display: block; }
+.gp-cmp-cal { display: inline-block; margin-left: 5px; padding: 0 5px; border-radius: 999px; background: var(--surface3); }
+.gp-cmp-band { font-weight: 700; }
+.gp-cmp-state {
+  display: inline-block; padding: 1px 7px; border-radius: 999px;
+  font-size: 10px; font-weight: 600; border: 1px solid currentColor;
+}
+.gp-cmp-state.in { color: var(--ok); background: rgba(95,191,127,.10); }
+.gp-cmp-state.out { color: var(--warn); background: rgba(227,179,65,.10); }
+.gp-cmp-state.na { color: var(--text3); background: var(--surface2); }
+.gp-cmp-empty { padding: var(--sp-4); color: var(--text3); font-size: var(--fs-2); line-height: 1.7; }
+
 /* ── 响应式 ── */
 @media (max-width: 900px) {
   .gp-head { flex-direction: column; }
@@ -360,10 +445,12 @@
   .gp-cards { grid-template-columns: 1fr; }
   .gp-readout { flex-wrap: wrap; }
   .gp-ro-act { flex-direction: row; }
+  .gp-cmp-head { flex-direction: column; gap: var(--sp-2); }
+  .gp-cmp-topic { min-width: 170px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .gp-src.mock .gp-src-dot { animation: none; }
-  .gp-sw, .gp-sw i, .gp-chain, .gp-flag rect,
+  .gp-sw, .gp-sw i, .gp-chain, .gp-flag rect, .gp-mini, .gp-cmp-chip,
   .gp-ctl input[type="range"]::-webkit-slider-thumb { transition: none; }
 }

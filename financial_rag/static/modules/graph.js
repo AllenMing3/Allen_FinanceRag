@@ -114,6 +114,67 @@ function addHorizon(startT, days, type, cal) {
   return { t, estimate: true };
 }
 
+// ── 锚点/目标口径：抽成纯函数，单条与多条对比共用同一套算法（不另立口径）──
+// 锚点优先用台账已落盘的行情快照（复盘同口径），否则取建档日前最近收盘。
+function anchorOf(e, rows) {
+  if (!e) return null;
+  const created = toUTC(e.created_at);
+  if (created === null) return null;
+  const ref0 = e.ferment_price_ref || e.price_ref;
+  if (ref0 && ref0.available && num(ref0.base_close) !== null && toUTC(ref0.base_date) !== null) {
+    return { t: toUTC(ref0.base_date), close: num(ref0.base_close), date: ref0.base_date, from: '台账快照' };
+  }
+  const before = rows.filter((r) => r.t <= created);
+  if (before.length) {
+    const r = before[before.length - 1];
+    const lag = Math.round((created - r.t) / DAY);
+    return {
+      t: created, close: r.close, date: fromUTC(created), from: lag ? `取建档前 ${lag} 天收盘` : '建档日收盘',
+      closeDate: r.date,
+    };
+  }
+  const after = rows.filter((r) => r.t > created);
+  if (after.length) {
+    return { t: created, close: after[0].close, date: fromUTC(created), from: '建档后首个收盘（建档前无行情）', closeDate: after[0].date };
+  }
+  return { t: created, close: null, date: fromUTC(created), from: '无行情数据' };
+}
+
+// 幅度区间 → 点位带；结算日优先终局窗，旧口径回落观察窗并标明。
+// 区间缺失/非法一律 honest 缺席（loP/hiP = null），不让 NaN 流进 SVG。
+function targetOf(e, a) {
+  if (!e || !a) return null;
+  const imp = e.star50_impact || {};
+  const mag = star50Magnitude(imp);
+  const raw = Array.isArray(imp.magnitude_pct) ? imp.magnitude_pct.map(num) : [];
+  let lo = raw[0], hi = raw[1];
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+    return { mag, lo: null, hi: null, dueT: null, kind: '', reason: '未给合法幅度区间（未达重大门槛或降级）' };
+  }
+  if (imp.direction === 'bearish' && lo > 0 && hi > 0) { lo = -lo; hi = -hi; }
+  if (lo > hi) { const t = lo; lo = hi; hi = t; }
+  const terminal = toUTC(e.terminal_due_at || e.ferment_due_at);
+  const obs = toUTC(e.due_at);
+  const dueT = terminal !== null ? terminal : obs;
+  const kind = terminal !== null ? 'terminal' : (obs !== null ? 'observation' : '');
+  const reason = terminal !== null ? '' : (obs !== null ? '旧短期口径条目：无终局结算窗，带只延伸到观察窗截止' : '无结算窗日期');
+  if (a.close === null) return { mag, lo, hi, dueT, kind, reason: '无锚点收盘点位，无法换算目标点位', loP: null, hiP: null };
+  return {
+    mag, lo, hi, dueT, kind, reason,
+    loP: a.close * (1 + lo / 100), hiP: a.close * (1 + hi / 100),
+  };
+}
+
+// 对比色板：避开真实走向的青蓝与锚点紫，每条一个色相，图例/带/表格同色对应
+const CMP_COLORS = ['#f5a524', '#f472b6', '#a3e635', '#2dd4bf', '#fb923c', '#c084fc', '#fb7185', '#60a5fa'];
+
+const regionOf = (e) => {
+  const r = e && (e.source_region || (e.materiality || {}).source_region);
+  return r === 'international' ? '国际' : r === 'domestic' ? '国内' : '—';
+};
+// 图内短标签：同一公司可能利好利空各一条，光看名字分不出来，带上地域+方向
+const cmpTag = (r) => `${r.label} · ${r.region === '—' ? '' : r.region}${VERDICT[r.dir] || '—'}`;
+
 export const GraphPanel = {
   setup() {
     const entries = ref([]);
@@ -127,12 +188,14 @@ export const GraphPanel = {
     const canvasEl = ref(null);
     const pinned = ref(null);          // {kind:'flag'|'point', id}
     const hover = ref(null);           // 同上，鼠标悬停
-    const tip = reactive({ show: false, left: 0, top: 0, date: '', close: null, pts: null, pct: null, band: '', extra: '' });
+    const tip = reactive({ show: false, left: 0, top: 0, date: '', close: null, pts: null, pct: null, band: '', extra: '', cmp: [] });
 
     const view = reactive({
       span: 60, center: 0, yMode: 'auto', lineWidth: 2.4,
       smooth: true, grid: true, band: true, miles: true, labels: false, trades: true,
+      compare: false,
     });
+    const compareIds = ref([]);        // 对比模式下参与同屏的条目（顺序即配色顺序）
 
     const entry = computed(() => entries.value.find((e) => e.id === selectedId.value) || null);
     const cal = computed(() => (market.value && market.value.calendar) || null);
@@ -146,58 +209,61 @@ export const GraphPanel = {
       .filter((r) => r.t !== null && r.close !== null)
       .sort((a, b) => a.t - b.t));
 
-    // ── 锚点：优先用台账已落盘的行情快照（复盘同口径），否则取建档日前最近收盘 ──
-    const anchor = computed(() => {
-      const e = entry.value;
-      if (!e) return null;
-      const created = toUTC(e.created_at);
-      if (created === null) return null;
-      const ref0 = e.ferment_price_ref || e.price_ref;
-      if (ref0 && ref0.available && num(ref0.base_close) !== null && toUTC(ref0.base_date) !== null) {
-        return { t: toUTC(ref0.base_date), close: num(ref0.base_close), date: ref0.base_date, from: '台账快照' };
-      }
-      const before = series.value.filter((r) => r.t <= created);
-      if (before.length) {
-        const r = before[before.length - 1];
-        const lag = Math.round((created - r.t) / DAY);
-        return {
-          t: created, close: r.close, date: fromUTC(created), from: lag ? `取建档前 ${lag} 天收盘` : '建档日收盘',
-          closeDate: r.date,
-        };
-      }
-      const after = series.value.filter((r) => r.t > created);
-      if (after.length) {
-        return { t: created, close: after[0].close, date: fromUTC(created), from: '建档后首个收盘（建档前无行情）', closeDate: after[0].date };
-      }
-      return { t: created, close: null, date: fromUTC(created), from: '无行情数据' };
-    });
+    const anchor = computed(() => anchorOf(entry.value, series.value));
+    const target = computed(() => targetOf(entry.value, anchor.value));
 
-    // ── 目标：幅度区间 → 点位带；结算日优先终局窗，旧口径回落观察窗并标明 ──
-    const target = computed(() => {
-      const e = entry.value, a = anchor.value;
-      if (!e || !a) return null;
-      const imp = e.star50_impact || {};
-      const mag = star50Magnitude(imp);
-      const raw = Array.isArray(imp.magnitude_pct) ? imp.magnitude_pct.map(num) : [];
-      let lo = raw[0], hi = raw[1];
-      if (lo === null || hi === null) return { mag, lo: null, hi: null, dueT: null, kind: '', reason: '未给合法幅度区间（未达重大门槛或降级）' };
-      if (imp.direction === 'bearish' && lo > 0 && hi > 0) { lo = -lo; hi = -hi; }
-      if (lo > hi) { const t = lo; lo = hi; hi = t; }
-      const terminal = toUTC(e.terminal_due_at || e.ferment_due_at);
-      const obs = toUTC(e.due_at);
-      const dueT = terminal !== null ? terminal : obs;
-      const kind = terminal !== null ? 'terminal' : (obs !== null ? 'observation' : '');
-      const reason = terminal !== null ? '' : (obs !== null ? '旧短期口径条目：无终局结算窗，带只延伸到观察窗截止' : '无结算窗日期');
-      if (a.close === null) return { mag, lo, hi, dueT, kind, reason: '无锚点收盘点位，无法换算目标点位', loP: null, hiP: null };
-      return {
-        mag, lo, hi, dueT, kind, reason,
-        loP: a.close * (1 + lo / 100), hiP: a.close * (1 + hi / 100),
-      };
+    // ── 多条对比：指数只有一条真实走向，目标带每条一个（各自锚点 → 各自结算日）──
+    const compareRows = computed(() => {
+      if (!view.compare) return [];
+      const out = [];
+      for (const id of compareIds.value) {
+        const e = entries.value.find((x) => x.id === id);
+        if (!e) continue;
+        const a = anchorOf(e, series.value);
+        const tg = targetOf(e, a);
+        const post = a ? series.value.filter((r) => r.t >= a.t) : [];
+        const last = post.length ? post[post.length - 1] : null;
+        const hasBand = !!(tg && a && a.close !== null && Number.isFinite(tg.loP)
+          && Number.isFinite(tg.hiP) && tg.dueT !== null && tg.dueT > a.t);
+        let state = '无目标带', stateTone = 'na';
+        if (hasBand) {
+          // 建档当日最新收盘就是锚点本身，一天没过——不能说「已超/已破」让人误以为判断已失败
+          if (!last) state = '建档后无行情';
+          else if (!(last.t > a.t)) state = '建档当日 · 待发酵';
+          else if (last.close > tg.hiP) { state = '高于目标带'; stateTone = 'out'; }
+          else if (last.close < tg.loP) { state = '低于目标带'; stateTone = 'out'; }
+          else { state = '仍在带内'; stateTone = 'in'; }
+        }
+        out.push({
+          id, e, a, tg, hasBand, state, stateTone, last,
+          color: CMP_COLORS[out.length % CMP_COLORS.length],
+          label: clip(e.topic || e.news_excerpt || e.id, 16),
+          dir: (e.star50_impact || {}).direction || e.verdict,
+          region: regionOf(e),
+          deltaPct: (a && a.close !== null && last) ? (last.close - a.close) / a.close * 100 : null,
+        });
+      }
+      return out;
     });
+    // 锚点去重：同一天建的多条共用一个锚点标记，不叠成一团彩点
+    const compareAnchors = computed(() => {
+      const seen = new Map();
+      for (const r of compareRows.value) {
+        if (!r.a || r.a.close === null) continue;
+        const k = `${r.a.t}|${r.a.close}`;
+        if (!seen.has(k)) seen.set(k, { t: r.a.t, close: r.a.close, date: r.a.date, n: 0 });
+        seen.get(k).n++;
+      }
+      return [...seen.values()].map((a) => ({ ...a, x: X(a.t), y: Y(a.close) }));
+    });
+    const compareMixed = computed(() => new Set(compareRows.value.map((r) => r.e.caliber || 'reaction_v1')).size > 1);
+    const compareAnchorMixed = computed(() => new Set(compareRows.value.map((r) => (r.a ? r.a.date : ''))).size > 1);
+    const colorOf = (id) => { const r = compareRows.value.find((x) => x.id === id); return r ? r.color : '#6a7488'; };
 
     // ── 买卖点推荐（2026-12 用户拍板）：建档锚点进、区间远端出；纯规则推导，
     // 推荐可能错——落盘就是为了统计胜率；中性/无幅度诚实缺席 ──
     const trade = computed(() => {
+      if (view.compare) return null;   // 买卖点是单条口径，对比模式下不画（见下表）
       const e = entry.value, a = anchor.value, tg = target.value;
       if (!e || !a || a.close === null || !tg || tg.loP === null || tg.loP === undefined) return null;
       const dir = (e.star50_impact || {}).direction || e.verdict;
@@ -247,6 +313,7 @@ export const GraphPanel = {
       return `历史命中 ${(s.in_range_rate * 100).toFixed(0)}%·n=${s.n}`;
     };
     const milestones = computed(() => {
+      if (view.compare) return [];   // 对比模式只画带与锚点，逐条里程碑/判据回单条模式看
       const e = entry.value;
       if (!e) return [];
       const out = [];
@@ -303,18 +370,32 @@ export const GraphPanel = {
       return out.sort((a, b) => a.t - b.t);
     });
 
-    // ── 视野：默认覆盖锚点→结算日与全部点位；滑杆/滚轮/拖拽实时改 ──
+    // ── 视野：默认覆盖锚点→结算日与全部点位；超上限时优先保住锚点→结算日 ──
     const autoDomain = computed(() => {
       const a = anchor.value, tg = target.value;
-      const ts = [];
-      if (a) ts.push(a.t);
-      if (tg && tg.dueT !== null) ts.push(tg.dueT);
+      const fts = [];   // 真正要看的窗口：锚点→结算日
+      if (view.compare) {
+        for (const r of compareRows.value) {
+          if (r.a) fts.push(r.a.t);
+          if (r.tg && r.tg.dueT !== null) fts.push(r.tg.dueT);
+        }
+      } else {
+        if (a) fts.push(a.t);
+        if (tg && tg.dueT !== null) fts.push(tg.dueT);
+      }
+      const ts = fts.slice();
       for (const m of milestones.value) ts.push(m.t);
       for (const r of series.value) ts.push(r.t);
       ts.push(todayT.value);
       const lo = Math.min(...ts), hi = Math.max(...ts);
       const span = Math.max(14, Math.ceil((hi - lo) / DAY) + 7);
-      return { t0: lo - 3 * DAY, t1: lo - 3 * DAY + span * DAY, span, center: lo - 3 * DAY + span * DAY / 2 };
+      const flo = fts.length ? Math.min(...fts) : lo;
+      const fhi = fts.length ? Math.max(...fts) : hi;
+      const fspan = Math.max(30, Math.ceil((fhi - flo) / DAY) + 14);
+      return {
+        t0: lo - 3 * DAY, t1: lo - 3 * DAY + span * DAY, span, center: lo - 3 * DAY + span * DAY / 2,
+        focusSpan: fspan, focusCenter: flo - 7 * DAY + fspan * DAY / 2,
+      };
     });
     const domain = computed(() => {
       const half = Math.max(7, view.span) * DAY / 2;
@@ -329,12 +410,21 @@ export const GraphPanel = {
       const a = anchor.value, tg = target.value;
       const useBand = view.band && tg && tg.loP !== null && tg.loP !== undefined;
       if (view.yMode !== 'actual') {
-        if (a && a.close !== null) vals.push(a.close);
-        if (useBand) vals.push(tg.loP, tg.hiP);
-        if (view.trades && trade.value) vals.push(trade.value.entryP, trade.value.targetP);
+        if (view.compare) {
+          for (const r of compareRows.value) {
+            if (r.a && r.a.close !== null) vals.push(r.a.close);
+            if (view.band && r.hasBand) vals.push(r.tg.loP, r.tg.hiP);
+          }
+        } else {
+          if (a && a.close !== null) vals.push(a.close);
+          if (useBand) vals.push(tg.loP, tg.hiP);
+          if (view.trades && trade.value) vals.push(trade.value.entryP, trade.value.targetP);
+        }
       }
+      const cmpT = view.compare && compareRows.value.length
+        ? Math.min(...compareRows.value.map((r) => (r.a ? r.a.t : Infinity))) : null;
       const pool = view.yMode === 'tight'
-        ? series.value.filter((r) => a && r.t >= a.t)
+        ? series.value.filter((r) => (view.compare ? cmpT !== null && r.t >= cmpT : a && r.t >= a.t))
         : visible.value;
       for (const r of (pool.length ? pool : visible.value)) vals.push(r.close);
       if (!vals.length && a && a.close !== null) vals.push(a.close);
@@ -366,11 +456,19 @@ export const GraphPanel = {
       return out;
     });
 
+    // 建档前/后的分界：单条用该条锚点，对比用最早那条锚点（真实走向只有一条）
+    const postT = computed(() => {
+      if (view.compare) {
+        const ts = compareRows.value.map((r) => (r.a ? r.a.t : null)).filter((t) => t !== null);
+        return ts.length ? Math.min(...ts) : null;
+      }
+      return anchor.value ? anchor.value.t : null;
+    });
     // 折线：建档前=背景（暗），建档后=真实走向（亮）
-    const pts = computed(() => visible.value.map((r) => ({ ...r, x: X(r.t), y: Y(r.close), post: anchor.value ? r.t >= anchor.value.t : false })));
+    const pts = computed(() => visible.value.map((r) => ({ ...r, x: X(r.t), y: Y(r.close), post: postT.value !== null ? r.t >= postT.value : false })));
     const pathPre = computed(() => linePath(pts.value.filter((p) => !p.post), view.smooth));
     const pathPost = computed(() => {
-      const a = anchor.value;
+      const a = view.compare ? null : anchor.value;   // 对比模式锚点不唯一，不强行接笔
       const post = pts.value.filter((p) => p.post);
       if (!post.length) return '';
       // 从锚点起笔（锚点日常无行情，用锚点收盘接上，保证线与锚点相连而非凭空开始）
@@ -381,7 +479,7 @@ export const GraphPanel = {
       const d = pathPost.value;
       if (!d) return '';
       const post = pts.value.filter((p) => p.post);
-      const a = anchor.value;
+      const a = view.compare ? null : anchor.value;
       const x0 = a && a.close !== null && post.length && post[0].t > a.t ? X(a.t) : (post[0] ? post[0].x : P.x0);
       const xn = post.length ? post[post.length - 1].x : x0;
       return `${d} L${xn.toFixed(1)},${P.y1} L${x0.toFixed(1)},${P.y1} Z`;
@@ -389,8 +487,7 @@ export const GraphPanel = {
 
     // 最新一个建档后交易日：直接标在图上，不用悬停就能读到「真实走向」的终点
     const lastPost = computed(() => {
-      const a = anchor.value;
-      if (!a) return null;
+      if (postT.value === null) return null;
       const post = pts.value.filter((p) => p.post);
       if (!post.length) return null;
       const p = post[post.length - 1];
@@ -407,6 +504,29 @@ export const GraphPanel = {
       if (xb - xa < 2) return null;
       const yh = Y(tg.hiP), yl = Y(tg.loP);
       return { xa, xb, yh, yl, poly: `${xa},${yh} ${xb},${yh} ${xb},${yl} ${xa},${yl}`, hiP: tg.hiP, loP: tg.loP, dueT: tg.dueT, kind: tg.kind };
+    });
+
+    // 对比带几何：每条用自己的锚点→自己的结算日，颜色区分；标签按 y 拉开避让
+    const compareBands = computed(() => {
+      if (!view.compare || !view.band) return [];
+      const out = [];
+      for (const r of compareRows.value) {
+        if (!r.hasBand) continue;
+        const xa = Math.max(P.x0, Math.min(P.x1, X(r.a.t)));
+        const xb = Math.max(P.x0, Math.min(P.x1, X(r.tg.dueT)));
+        if (xb - xa < 2) continue;
+        const yh = Y(r.tg.hiP), yl = Y(r.tg.loP);
+        out.push({ ...r, xa, xb, yh, yl, poly: `${xa},${yh} ${xb},${yh} ${xb},${yl} ${xa},${yl}`,
+          labelY: Math.max(P.y0 + 12, Math.min(P.y1 - 6, (yh + yl) / 2)) });
+      }
+      // 利空带常彼此重叠，文字不拉开就糊成一团
+      const ls = out.slice().sort((p, q) => p.labelY - q.labelY);
+      for (let i = 1; i < ls.length; i++) {
+        if (ls[i].labelY - ls[i - 1].labelY < 15) ls[i].labelY = ls[i - 1].labelY + 15;
+      }
+      const over = ls.length ? ls[ls.length - 1].labelY - (P.y1 - 6) : 0;
+      if (over > 0) for (const l of ls) l.labelY -= over;
+      return out;
     });
 
     // 买卖点几何：进场三角标在锚点，目标虚线延伸到结算日；hit 时标实际触及日
@@ -435,10 +555,12 @@ export const GraphPanel = {
     const regions = computed(() => {
       const e = entry.value, a = anchor.value;
       const out = { obs: null, pending: null, todayX: null, termX: null, future: null };
-      if (!e || !a) return out;
+      if (!view.compare && (!e || !a)) return out;
       const clampX = (t) => Math.max(P.x0, Math.min(P.x1, X(t)));
-      const obs = toUTC(e.due_at), term = toUTC(e.terminal_due_at || e.ferment_due_at);
-      if (obs !== null && term !== null && obs > a.t && obs < term) {
+      const obs = e ? toUTC(e.due_at) : null;
+      const term = e ? toUTC(e.terminal_due_at || e.ferment_due_at) : null;
+      // 观察窗/结算线是单条口径，对比模式下不画（每条带自己的右端即其结算日）
+      if (!view.compare && a && obs !== null && term !== null && obs > a.t && obs < term) {
         const x1 = clampX(a.t), x2 = clampX(obs);
         if (x2 - x1 > 2) out.obs = { x: x1, w: x2 - x1, label: '过程观察窗 · 不计对错' };
       }
@@ -448,7 +570,7 @@ export const GraphPanel = {
         if (x2 - x1 > 2) out.pending = { x: x1, w: x2 - x1, label: `行情待登记 · ${md(last)} → ${md(todayT.value)}` };
       }
       if (inX(todayT.value)) out.todayX = X(todayT.value);
-      if (term !== null && inX(term)) out.termX = X(term);
+      if (!view.compare && term !== null && inX(term)) out.termX = X(term);
       if (todayT.value < domain.value.t1) {
         const x1 = clampX(todayT.value);
         if (P.x1 - x1 > 2) out.future = { x: x1, w: P.x1 - x1 };
@@ -490,8 +612,9 @@ export const GraphPanel = {
         out.deltaPts = last.close - a.close;
         out.deltaPct = out.deltaPts / a.close * 100;
         if (tg && tg.loP !== null && tg.loP !== undefined) {
-          if (last.close > tg.hiP) { out.position = `已超目标上沿 ${signed(last.close - tg.hiP)} 点`; out.positionTone = 'up'; }
-          else if (last.close < tg.loP) { out.position = `已跌破目标下沿 ${signed(last.close - tg.loP)} 点`; out.positionTone = 'down'; }
+          if (!(last.t > a.t)) { out.position = '建档当日 · 尚未发酵（最新收盘即锚点）'; out.positionTone = 'flat'; }
+          else if (last.close > tg.hiP) { out.position = `高于目标带上沿 ${signed(last.close - tg.hiP)} 点`; out.positionTone = 'up'; }
+          else if (last.close < tg.loP) { out.position = `低于目标带下沿 ${signed(last.close - tg.loP)} 点`; out.positionTone = 'down'; }
           else { out.position = '仍在目标带内'; out.positionTone = 'flat'; }
         } else out.position = '无目标带可对照';
       } else if (a && a.close !== null) {
@@ -503,6 +626,15 @@ export const GraphPanel = {
     const notes = computed(() => {
       const out = [];
       const e = entry.value, tg = target.value, a = anchor.value;
+      if (view.compare) {
+        if (!compareRows.value.length) out.push({ tone: 'warn', text: '对比模式已开，但没选任何条目。用上方条目开关挑几条，或点「同一天」一键选中最新建档日那批。' });
+        if (compareMixed.value) out.push({ tone: 'warn', text: '选中的条目口径不同（终局累计 vs 旧短期反应）：幅度与目标带不可直接比大小，统计也按口径分列不混算。' });
+        if (compareAnchorMixed.value) out.push({ tone: 'warn', text: '各条建档日不同 → 锚点收盘不同：目标带的绝对点位高低不可直接比，要比就比「相对锚点 %」列。' });
+        out.push({ tone: 'info', text: '指数只有一条真实走向（青蓝线）；每条彩色带是「该条建档锚点 × 该条预期幅度」推到该条结算日的目标区间，不是走势预测线。带重叠只代表预期区间重叠，不代表判断一致。' });
+        if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），对照仅供界面验证。到「数据层 · 行情每日登记」补真实收盘。' });
+        out.push({ tone: 'info', text: '幅度区间为经验基线推算（非实测）；涨跌不等于判断对错，裁决权在人。逐条判据/里程碑/买卖点请关掉对比开关回单条模式看。' });
+        return out;
+      }
       if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），走势与目标带对照仅供界面验证，不可当实证。到「数据层 · 行情每日登记」补真实收盘。' });
       if (tg && tg.reason) out.push({ tone: 'warn', text: tg.reason });
       if (a && a.close === null) out.push({ tone: 'warn', text: '该条研判取不到锚点收盘点位，目标带与累计变化缺席（不编造点位）。' });
@@ -523,6 +655,9 @@ export const GraphPanel = {
       }
       const p = series.value.find((r) => r.date === sel.id);
       if (!p) return null;
+      if (view.compare) {
+        return { kind: '交易日', title: p.date, date: p.date, color: C.post, sub: '指数收盘点位（对比模式：各条目标带见下表）', rows: { 收盘点位: price(p.close) } };
+      }
       const a = anchor.value;
       const rows = { 收盘点位: price(p.close) };
       if (p.high !== null && p.low !== null && (p.high !== p.close || p.low !== p.close)) { rows['当日区间'] = `${price(p.low)} ~ ${price(p.high)}`; }
@@ -573,8 +708,11 @@ export const GraphPanel = {
     function select(id) { selectedId.value = id; pinned.value = null; hover.value = null; resetView(); }
     function resetView() {
       const a = autoDomain.value;
-      view.span = Math.min(240, Math.max(14, a.span));
-      view.center = a.center;
+      // 全量跨度超上限时不能沿用全量中心：一年行情 + 240 天上限会把锚点/目标带甩出视野。
+      // 改为对齐「锚点→结算日」这段真正要看的窗口，其余历史用滑杆/滚轮拉出来。
+      const over = a.span > 240;
+      view.span = Math.min(240, Math.max(14, over ? a.focusSpan : a.span));
+      view.center = over ? a.focusCenter : a.center;
       view.yMode = 'auto';
       pinned.value = null;
       tip.show = false;
@@ -582,10 +720,38 @@ export const GraphPanel = {
     function resetAll() {
       view.lineWidth = 2.4; view.smooth = true; view.grid = true;
       view.band = true; view.miles = true; view.labels = false; view.trades = true;
+      view.compare = false; compareIds.value = [];
       resetView();
       toast('已重置视图与显示选项', 'info', 1800);
     }
     function toggle(k) { view[k] = !view[k]; }
+
+    // ── 对比模式：默认选中最新建档日那批（「当天国内国际利好利空各一条」就是这个场景）──
+    function sameDayIds() {
+      const day = (e) => (e.created_at || '').slice(0, 10);
+      const newest = entries.value.map(day).filter(Boolean).sort().pop();
+      const ids = entries.value.filter((e) => day(e) === newest).map((e) => e.id);
+      return ids.length ? ids : entries.value.map((e) => e.id);
+    }
+    function toggleCompare() {
+      view.compare = !view.compare;
+      if (view.compare && !compareIds.value.length) compareIds.value = sameDayIds();
+      pinned.value = null; hover.value = null; tip.show = false;
+      resetView();
+    }
+    function toggleCompareId(id) {
+      const i = compareIds.value.indexOf(id);
+      if (i >= 0) compareIds.value.splice(i, 1); else compareIds.value.push(id);
+      pinned.value = null;
+    }
+    function comparePick(mode) {
+      compareIds.value = mode === 'all' ? entries.value.map((e) => e.id)
+        : mode === 'day' ? sameDayIds() : [];
+      pinned.value = null;
+      resetView();
+    }
+    // 从对比回到单条（看该条的里程碑/判据/买卖点）
+    function soloEntry(id) { view.compare = false; select(id); }
     function onSpan(v) { view.span = Math.max(14, Math.min(240, Number(v) || 60)); }
 
     // ── 交互：滚轮缩放（以光标为锚）/ 拖拽平移 / 悬停十字线 / 点击固定 ──
@@ -638,13 +804,23 @@ export const GraphPanel = {
       const scale = r.width / VBW;
       tip.show = true;
       tip.left = Math.max(8, Math.min(r.width - 232, (near ? near.x : sx) * scale + 14));
-      tip.top = Math.max(8, Math.min(r.height - 132, (near ? near.y : (P.y0 + P.y1) / 2) * scale - 20));
+      tip.top = Math.max(8, Math.min(r.height - (view.compare ? 214 : 132), (near ? near.y : (P.y0 + P.y1) / 2) * scale - 20));
       tip.date = near ? near.date : fromUTC(t);
       tip.close = near ? near.close : null;
-      tip.pts = near && a && a.close !== null ? near.close - a.close : null;
-      tip.pct = near && a && a.close !== null ? (near.close - a.close) / a.close * 100 : null;
-      tip.band = tg && tg.loP !== null && tg.loP !== undefined ? `${price(tg.loP)} ~ ${price(tg.hiP)}` : '';
-      tip.extra = near ? (a && near.t >= a.t ? '建档后 · 真实走向' : '建档前 · 背景') : '该日无行情登记';
+      if (view.compare) {
+        // 对比模式：不拿单条锚点冒充全局，直接列该日落在哪些带里/外
+        tip.pts = null; tip.pct = null; tip.band = '';
+        tip.cmp = near ? compareBands.value.filter((b) => near.x >= b.xa - 1 && near.x <= b.xb + 1)
+          .map((b) => ({ label: cmpTag(b), color: b.color, range: `${price(b.tg.loP)} ~ ${price(b.tg.hiP)}`,
+            state: near.t <= b.a.t ? '建档日' : near.close > b.tg.hiP ? '高于带' : near.close < b.tg.loP ? '低于带' : '带内' })) : [];
+        tip.extra = near ? '对比模式 · 该日与各条目标带' : '该日无行情登记';
+      } else {
+        tip.cmp = [];
+        tip.pts = near && a && a.close !== null ? near.close - a.close : null;
+        tip.pct = near && a && a.close !== null ? (near.close - a.close) / a.close * 100 : null;
+        tip.band = tg && tg.loP !== null && tg.loP !== undefined ? `${price(tg.loP)} ~ ${price(tg.hiP)}` : '';
+        tip.extra = near ? (a && near.t >= a.t ? '建档后 · 真实走向' : '建档前 · 背景') : '该日无行情登记';
+      }
       hover.value = near ? { kind: 'point', id: near.date } : null;
       crossX.value = near ? near.x : sx;
       crossY.value = near ? near.y : null;
@@ -711,9 +887,11 @@ export const GraphPanel = {
         t.textContent = text;
         return t;
       };
-      clone.appendChild(mk(VBH + 26, `研判时间线 · ${e.topic || clip(e.news_excerpt, 40) || e.id || ''}`, C.text, 15, '600'));
+      clone.appendChild(mk(VBH + 26, view.compare
+        ? `研判时间线 · 对比 ${compareRows.value.length} 条目标带`
+        : `研判时间线 · ${e.topic || clip(e.news_excerpt, 40) || e.id || ''}`, C.text, 15, '600'));
       clone.appendChild(mk(VBH + 48,
-        `${fromUTC(domain.value.t0)} → ${fromUTC(domain.value.t1)} · 锚点 ${stats.value.anchorDate} ${price(stats.value.anchorClose)} · `
+        `${fromUTC(domain.value.t0)} → ${fromUTC(domain.value.t1)} · 锚点 ${view.compare ? compareAnchors.value.map((x) => `${x.date} ${price(x.close)}`).join(' / ') : `${stats.value.anchorDate} ${price(stats.value.anchorClose)}`} · `
         + `数据源 ${source.value === 'user_feed' ? '用户每日 feed' : source.value === 'mock' ? 'MOCK 演示' : '无'} · 导出 ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`,
         C.text3, 11));
       return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone);
@@ -770,6 +948,8 @@ export const GraphPanel = {
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
       series, anchor, target, milestones, flags, pts, pathPre, pathPost, pathArea, band, regions,
+      compareIds, compareRows, compareBands, compareAnchors, compareMixed, compareAnchorMixed,
+      toggleCompare, toggleCompareId, comparePick, soloEntry, CMP_COLORS, colorOf, regionOf, cmpTag,
       trade, tradeMarks, tradeOutcomeText, tradeWinRate,
       domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
       crossX, crossY, source, isMock, todayT, lastPost,
@@ -784,7 +964,7 @@ export const GraphPanel = {
     <div class="panel-header gp-head">
       <div class="gp-head-txt">
         <h2>研判时间线 <span class="gp-kicker">指数点位 · 目标带 · 里程碑</span></h2>
-        <p>这条研判之后，科创50 实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据；不画当日涨跌幅。</p>
+        <p>这条研判之后，科创50 实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据；不画当日涨跌幅。开「多条对比」可把几个目标带摆到同一张图上比。</p>
       </div>
       <div class="gp-head-act">
         <span class="gp-src" :class="isMock ? 'mock' : (source === 'user_feed' ? 'real' : 'none')">
@@ -802,12 +982,27 @@ export const GraphPanel = {
       <!-- 常驻控制区：所有开关/滑杆即时生效 -->
       <div class="gp-controls">
         <div class="gp-ctl-row">
-          <label class="gp-ctl gp-ctl-entry">
+          <label class="gp-ctl gp-ctl-entry" v-if="!view.compare">
             <span class="gp-ctl-k">研判条目</span>
             <select class="input" :value="selectedId" @change="select($event.target.value)">
               <option v-for="e in entries" :key="e.id" :value="e.id">{{ optionLabel(e) }}</option>
             </select>
           </label>
+          <div class="gp-ctl gp-ctl-entry" v-else>
+            <span class="gp-ctl-k">对比条目 <b>{{ compareIds.length }} / {{ entries.length }}</b>
+              <button class="gp-mini" @click="comparePick('day')">同一天</button>
+              <button class="gp-mini" @click="comparePick('all')">全选</button>
+              <button class="gp-mini" @click="comparePick('none')">清空</button>
+            </span>
+            <div class="gp-cmp-chips">
+              <button v-for="e in entries" :key="e.id" class="gp-cmp-chip"
+                      :class="{ on: compareIds.includes(e.id) }"
+                      :style="compareIds.includes(e.id) ? { borderColor: colorOf(e.id), color: colorOf(e.id) } : null"
+                      :aria-pressed="compareIds.includes(e.id)" @click="toggleCompareId(e.id)">
+                <i :style="{ background: compareIds.includes(e.id) ? colorOf(e.id) : 'var(--border-hover)' }"></i>{{ optionLabel(e) }}
+              </button>
+            </div>
+          </div>
           <label class="gp-ctl">
             <span class="gp-ctl-k">视野跨度 <b>{{ Math.round(view.span) }} 天</b></span>
             <input type="range" min="14" max="240" step="1" :value="view.span" @input="onSpan($event.target.value)">
@@ -826,9 +1021,11 @@ export const GraphPanel = {
           </label>
         </div>
         <div class="gp-ctl-row">
+          <button class="gp-sw gp-sw-cmp" :class="{ on: view.compare }" :aria-pressed="view.compare" @click="toggleCompare"><i></i>多条对比</button>
+          <span class="gp-ctl-sep"></span>
           <button class="gp-sw" :class="{ on: view.band }" :aria-pressed="view.band" @click="toggle('band')"><i></i>目标带</button>
-          <button class="gp-sw" :class="{ on: view.trades }" :aria-pressed="view.trades" @click="toggle('trades')"><i></i>买卖点</button>
-          <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" @click="toggle('miles')"><i></i>里程碑</button>
+          <button class="gp-sw" :class="{ on: view.trades }" :aria-pressed="view.trades" :disabled="view.compare" :title="view.compare ? '买卖点是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('trades')"><i></i>买卖点</button>
+          <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" :disabled="view.compare" :title="view.compare ? '里程碑是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('miles')"><i></i>里程碑</button>
           <button class="gp-sw" :class="{ on: view.grid }" :aria-pressed="view.grid" @click="toggle('grid')"><i></i>网格</button>
           <button class="gp-sw" :class="{ on: view.smooth }" :aria-pressed="view.smooth" @click="toggle('smooth')"><i></i>平滑曲线</button>
           <button class="gp-sw" :class="{ on: view.labels }" :aria-pressed="view.labels" @click="toggle('labels')"><i></i>点位标签</button>
@@ -902,12 +1099,29 @@ export const GraphPanel = {
             <text :x="P.x1" :y="P.y1 + 40" :fill="C.text3" font-size="10" text-anchor="end">{{ fromUTC(domain.t0) }} → {{ fromUTC(domain.t1) }}</text>
 
             <!-- 目标点位带 -->
-            <g v-if="band">
+            <g v-if="band && !view.compare">
               <polygon :points="band.poly" fill="url(#gpBand)"></polygon>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yh" :y2="band.yh" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yl" :y2="band.yl" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
               <text v-if="!(tradeMarks && tradeMarks.buySide)" :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">目标上沿 {{ price(band.hiP) }}</text>
               <text v-if="!(tradeMarks && !tradeMarks.buySide)" :x="band.xb - 6" :y="band.yl + 15" :fill="C.band" font-size="11" text-anchor="end">目标下沿 {{ price(band.loP) }}</text>
+            </g>
+
+            <!-- 多条对比：每条一个目标带（各自锚点→各自结算日），真实走向仍只有一条 -->
+            <g v-if="view.compare">
+              <g v-for="b in compareBands" :key="'cb' + b.id">
+                <polygon :points="b.poly" :fill="b.color" fill-opacity=".10"></polygon>
+                <line :x1="b.xa" :x2="b.xb" :y1="b.yh" :y2="b.yh" :stroke="b.color" stroke-width="1.4" stroke-dasharray="6 4" opacity=".85"></line>
+                <line :x1="b.xa" :x2="b.xb" :y1="b.yl" :y2="b.yl" :stroke="b.color" stroke-width="1.4" stroke-dasharray="6 4" opacity=".85"></line>
+                <line :x1="b.xb" :x2="b.xb" :y1="b.yh" :y2="b.yl" :stroke="b.color" stroke-width="1.6" opacity=".7"></line>
+                <text :x="b.xb - 8" :y="b.labelY - 3" :fill="b.color" font-size="11" font-weight="600" text-anchor="end">{{ cmpTag(b) }}</text>
+                <text :x="b.xb - 8" :y="b.labelY + 10" :fill="b.color" font-size="10" text-anchor="end" opacity=".85">{{ price(b.tg.loP) }} ~ {{ price(b.tg.hiP) }} · 结算 {{ md(b.tg.dueT) }}</text>
+              </g>
+              <g v-for="a in compareAnchors" :key="'ca' + a.t + '-' + a.close">
+                <line :x1="a.x" :x2="a.x" :y1="P.y0" :y2="P.y1" :stroke="C.anchor" stroke-width="1.2" stroke-dasharray="4 4" opacity=".7"></line>
+                <circle :cx="a.x" :cy="a.y" r="6" :fill="C.bg" :stroke="C.anchor" stroke-width="2.4"></circle>
+                <text :x="a.x + 8" :y="P.y0 + 16" :fill="C.anchor" font-size="11" font-weight="600">建档 {{ md(a.t) }} · {{ price(a.close) }}<tspan v-if="a.n > 1" :fill="C.text3"> ×{{ a.n }} 条共用</tspan></text>
+              </g>
             </g>
 
             <!-- 真实走向 -->
@@ -925,7 +1139,7 @@ export const GraphPanel = {
             </g>
 
             <!-- 锚点 / 结算日 / 今日 -->
-            <g v-if="anchor && anchor.close !== null">
+            <g v-if="!view.compare && anchor && anchor.close !== null">
               <line :x1="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :x2="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)"
                     :y1="P.y0" :y2="P.y1" :stroke="C.anchor" stroke-width="1.2" stroke-dasharray="4 4" opacity=".75"></line>
               <circle :cx="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :cy="P.y1 - (anchor.close - yDomain.v0) / (yDomain.v1 - yDomain.v0) * (P.y1 - P.y0)"
@@ -976,6 +1190,11 @@ export const GraphPanel = {
             <div class="gp-tip-v" v-if="tip.close !== null">{{ price(tip.close) }}<small>点位</small></div>
             <div class="gp-tip-r" v-if="tip.pts !== null">相对锚点 <b :class="tip.pts > 0 ? 'up' : tip.pts < 0 ? 'down' : ''">{{ signed(tip.pts) }} 点 / {{ signed(tip.pct) }}%</b></div>
             <div class="gp-tip-b" v-if="tip.band">目标带 {{ tip.band }}</div>
+            <div class="gp-tip-cmp" v-if="tip.cmp.length">
+              <div v-for="c in tip.cmp" :key="c.color" class="gp-tip-cmp-row">
+                <i :style="{ background: c.color }"></i><b>{{ c.label }}</b><span>{{ c.range }}</span><em :class="c.state === '带内' ? 'in' : c.state === '建档日' ? '' : 'out'">{{ c.state }}</em>
+              </div>
+            </div>
           </div>
           <div class="gp-canvas-hint">滚轮缩放 · 拖拽平移 · 悬停看点位 · 点旗标/点固定详情 · ←→ 平移 · +− 缩放 · 0 重置</div>
         </div>
@@ -1003,7 +1222,42 @@ export const GraphPanel = {
         </div>
       </div>
 
-      <div class="gp-cards">
+      <!-- 对比表：同一指数一条真实走向，逐条锚点/目标带/结算日/当前位置对齐比 -->
+      <div class="gp-cmp" v-if="view.compare">
+        <div class="gp-cmp-head">
+          <b>同屏对比 {{ compareRows.length }} 条</b>
+          <span>指数只有一条真实走向；每条带从<b>各自建档锚点</b>起算、到<b>各自结算日</b>结束。锚点不同则绝对点位不可直接比高低，看「相对锚点」列。</span>
+        </div>
+        <div class="gp-cmp-scroll" v-if="compareRows.length">
+          <table class="gp-cmp-table">
+            <thead>
+              <tr><th>条目</th><th>判定</th><th>锚点收盘</th><th>预期幅度</th><th>目标点位带</th><th>结算日</th><th>最新收盘</th><th>相对锚点</th><th>当前位置</th><th></th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in compareRows" :key="r.id">
+                <td>
+                  <div class="gp-cmp-topic">
+                    <i :style="{ background: r.color }"></i>
+                    <div><b>{{ r.e.topic || clip(r.e.news_excerpt, 26) }}</b><small>{{ (r.e.created_at || '').slice(0, 10) }} · {{ regionOf(r.e) }} · {{ r.e.materiality && r.e.materiality.event_label ? r.e.materiality.event_label : '—' }}</small></div>
+                  </div>
+                </td>
+                <td><span class="gp-vbadge" :class="verdictTone(r.e.verdict)">{{ VERDICT[r.e.verdict] || '—' }}</span><small class="gp-cmp-cal">{{ r.e.caliber === 'terminal' ? '终局' : '旧短期' }}</small></td>
+                <td>{{ r.a && r.a.close !== null ? price(r.a.close) : '—' }}<small v-if="r.a"> · {{ r.a.date }}</small></td>
+                <td>{{ r.tg && r.tg.mag ? r.tg.mag.text : '未给幅度' }}</td>
+                <td class="gp-cmp-band" :style="{ color: r.color }">{{ r.hasBand ? price(r.tg.loP) + ' ~ ' + price(r.tg.hiP) : '—' }}</td>
+                <td>{{ r.tg && r.tg.dueT !== null ? fromUTC(r.tg.dueT) : '—' }}</td>
+                <td>{{ r.last ? price(r.last.close) : '—' }}<small v-if="r.last"> · {{ r.last.date }}</small></td>
+                <td :class="r.deltaPct === null ? '' : r.deltaPct > 0 ? 'gp-up' : r.deltaPct < 0 ? 'gp-down' : ''">{{ r.deltaPct === null ? '—' : signed(r.deltaPct) + '%' }}</td>
+                <td><span class="gp-cmp-state" :class="r.stateTone">{{ r.state }}</span></td>
+                <td><button class="btn btn-secondary btn-xs" @click="soloEntry(r.id)">单条</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="gp-cmp-empty" v-else>还没选条目 —— 用上方「对比条目」开关挑几条，或点「同一天」一键选中最新建档日那批。</p>
+      </div>
+
+      <div class="gp-cards" v-if="!view.compare">
         <div class="gp-card gp-verdict" v-if="entry">
           <div class="gp-card-k">研判结论</div>
           <div class="gp-vrow">
@@ -1070,15 +1324,23 @@ export const GraphPanel = {
       </div>
 
       <div class="gp-legend">
+        <template v-if="view.compare">
+          <span class="gp-lg" v-for="r in compareRows" :key="'lg' + r.id">
+            <i class="gp-lg-band" :style="{ background: r.color + '2e', borderTopColor: r.color, borderBottomColor: r.color }"></i>{{ cmpTag(r) }}
+          </span>
+          <span class="gp-ctl-sep"></span>
+        </template>
         <span class="gp-lg"><i class="gp-lg-line"></i>建档后真实走向</span>
         <span class="gp-lg"><i class="gp-lg-line dim"></i>建档前背景</span>
-        <span class="gp-lg"><i class="gp-lg-band"></i>目标点位带</span>
+        <span class="gp-lg" v-if="!view.compare"><i class="gp-lg-band"></i>目标点位带</span>
         <span class="gp-lg"><i class="gp-lg-dot anchor"></i>建档锚点</span>
-        <span class="gp-lg"><i class="gp-lg-dot node"></i>下一节点</span>
-        <span class="gp-lg"><i class="gp-lg-dot chain"></i>关联事件</span>
-        <span class="gp-lg"><i class="gp-lg-dot due"></i>结算/到期</span>
-        <span class="gp-lg"><i class="gp-lg-dot" style="background:#34d399"></i>买点（利好进场/利空回补）</span>
-        <span class="gp-lg"><i class="gp-lg-dot" style="background:#fb7185"></i>卖点（利空离场/利好止盈）</span>
+        <template v-if="!view.compare">
+          <span class="gp-lg"><i class="gp-lg-dot node"></i>下一节点</span>
+          <span class="gp-lg"><i class="gp-lg-dot chain"></i>关联事件</span>
+          <span class="gp-lg"><i class="gp-lg-dot due"></i>结算/到期</span>
+          <span class="gp-lg"><i class="gp-lg-dot" style="background:#34d399"></i>买点（利好进场/利空回补）</span>
+          <span class="gp-lg"><i class="gp-lg-dot" style="background:#fb7185"></i>卖点（利空离场/利好止盈）</span>
+        </template>
         <span class="gp-lg"><i class="gp-lg-hatch"></i>观察窗 / 待登记</span>
       </div>
 
