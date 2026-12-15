@@ -8,42 +8,53 @@
   overflow: hidden;
   margin-bottom: 18px;
 }
-.az-tabs {
+.az-console-head {
   display: flex;
-  border-bottom: 1px solid var(--border);
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
   background: var(--surface2);
+  border-bottom: 1px solid var(--border);
 }
-.az-tab {
-  padding: 12px 24px;
-  cursor: pointer;
+.az-console-icon { font-size: 18px; line-height: 1; flex: none; }
+.az-console-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
   font-size: var(--fs-3);
-  font-weight: 600;
-  color: var(--text2);
-  border-bottom: 2px solid transparent;
-  transition: all var(--transition);
-  user-select: none;
+  font-weight: 700;
+  color: var(--text);
 }
-.az-tab:hover { color: var(--text); }
-.az-tab.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-  background: var(--accent-soft);
-}
-.az-tab .az-tab-sub {
-  display: block;
-  font-size: var(--fs-1);
-  font-weight: 400;
-  color: var(--text3);
-  margin-top: 2px;
-}
-.az-tab.active .az-tab-sub { color: var(--text2); }
-.az-input-body { padding: 18px 20px; }
+.az-console-sub { font-size: var(--fs-1); font-weight: 400; color: var(--text3); }
+.az-input-body { padding: 16px 20px 18px; }
 .az-input-body textarea.input {
   width: 100%;
   min-height: 128px;
   font-size: var(--fs-3);
   line-height: 1.7;
 }
+.az-input-body textarea.az-news-input { margin-top: 14px; }
+.az-input-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: var(--fs-1);
+  color: var(--text3);
+}
+.az-input-clear {
+  border: none;
+  background: transparent;
+  padding: 1px 8px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-1);
+  color: var(--text3);
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.az-input-clear:hover { color: var(--danger); background: rgba(239,106,117,.1); }
 .az-run-row {
   display: flex;
   gap: 10px;
@@ -59,6 +70,85 @@
   margin-top: 10px;
 }
 .az-hint strong { color: var(--text2); font-weight: 600; }
+
+/* ── 今日热门四条：一键抓取 国内/国际 × 利好/利空 候选卡片 ── */
+.az-hot {
+  padding: 12px 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.az-hot-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.az-hot-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; font-size: var(--fs-2); }
+.az-hot-btn:disabled { opacity: .6; cursor: default; }
+.az-hot-meta { font-size: var(--fs-1); color: var(--text3); line-height: 1.6; flex: 1 1 240px; }
+.az-hot-err { margin-top: 8px; font-size: var(--fs-2); }
+.az-hot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.az-hot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 10px 12px 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-hover);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.az-hot-card.az-hot-bullish { border-left-color: var(--ok); }
+.az-hot-card.az-hot-bearish { border-left-color: var(--danger); }
+.az-hot-card:hover:not(:disabled) { border-color: var(--border-hover); background: var(--surface3); transform: translateY(-1px); }
+.az-hot-card.az-hot-bullish:hover:not(:disabled) { border-left-color: var(--ok); }
+.az-hot-card.az-hot-bearish:hover:not(:disabled) { border-left-color: var(--danger); }
+.az-hot-card.on {
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.az-hot-card.az-hot-empty { cursor: default; opacity: .62; border-left-color: var(--border); }
+.az-hot-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-1);
+  font-weight: 600;
+  color: var(--text2);
+}
+.az-hot-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.az-hot-dot.bullish { background: var(--ok); }
+.az-hot-dot.bearish { background: var(--danger); }
+.az-hot-heat {
+  margin-left: auto;
+  font-style: normal;
+  font-weight: 600;
+  color: var(--text2);
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+}
+.az-hot-card:hover:not(:disabled) .az-hot-heat { color: var(--text); }
+.az-hot-title {
+  font-size: var(--fs-3);
+  font-weight: 600;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.az-hot-sub { font-size: var(--fs-1); color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.az-hot-none { font-size: var(--fs-2); color: var(--text3); line-height: 1.6; }
 
 /* ── 结果区入口 ── */
 .az-result { margin-top: 4px; scroll-margin-top: 12px; }
@@ -282,45 +372,6 @@
   border-radius: var(--radius-sm);
   margin-bottom: 14px;
 }
-
-/* ── 话题调研：子话题 / 玩家 / 观点框 ── */
-.az-subtopics {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 10px;
-}
-.az-subtopic {
-  padding: 12px 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--border);
-  border-radius: var(--radius);
-}
-.az-subtopic-name { font-size: var(--fs-3); font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.az-subtopic-desc { font-size: var(--fs-1); color: var(--text2); line-height: 1.65; }
-.az-subtopic-evidence { font-size: var(--fs-1); color: var(--text3); margin-top: 5px; line-height: 1.5; }
-.az-player {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  margin-bottom: 6px;
-  font-size: var(--fs-2);
-}
-.az-player-name { font-weight: 600; min-width: 90px; }
-.az-player-role { flex: 1; color: var(--text2); font-size: var(--fs-1); }
-.az-callout {
-  padding: 12px 16px;
-  border-radius: var(--radius);
-  border: 1px solid;
-  margin-bottom: 12px;
-  font-size: var(--fs-2);
-  line-height: 1.7;
-}
-.az-callout-title { font-size: var(--fs-2); font-weight: 600; margin-bottom: 5px; }
 
 /* ── 操作节奏参考卡（关注窗口 / 兑现条件 / 离场条件） ── */
 .az-plan {

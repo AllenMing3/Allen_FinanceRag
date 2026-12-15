@@ -13,7 +13,7 @@ Prompt 按任务类型组织（XML 结构化标签）：
   + <edge_cases> 边界应对 + <rubric> 评分标准，配合 FEW_SHOT_EXAMPLES 好/坏示例注入
 - 综合类（多源报告）：上述结构 + <output_schema> JSON 契约，source_refs 沿用来源 id
 - 问答类（追问）：<rules> + <edge_cases> + <negative_examples> + <output_format>，[N] 引用从 1 开始
-- 研判类（新闻/话题深度分析）：六件套 + <output_schema> JSON 契约，KB 信息文字注明不标 [N]
+- 研判类（新闻深度分析）：六件套 + <output_schema> JSON 契约，KB 信息文字注明不标 [N]
 
 占位符与输出 schema 字段名是调用方契约，由 tests/test_prompts_contract.py 锁定。
 
@@ -592,7 +592,7 @@ FEW_SHOT_EXAMPLES["image_understanding_bad"] = """
 """
 
 
-# ===================== 追问问答（新闻解读/话题调研后的持续对话） =====================
+# ===================== 追问问答（新闻解读后的持续对话） =====================
 
 FOLLOWUP_ANSWER_SYSTEM = """你是一位专业的 AI/科技/金融行业分析师。你之前已对用户提供的新闻或话题进行了深度分析，现在用户基于分析结果追问更多细节或相关问题。
 
@@ -656,7 +656,7 @@ SLOT_FILLER_SYSTEM = """你是专业金融分析师，负责填充结构化报�
 </edge_cases>"""
 
 
-# ===================== 深度研判（新闻解读 / 话题调研，services/analysis.py 调用） =====================
+# ===================== 深度研判（新闻解读，services/analysis.py 调用） =====================
 # SYSTEM 含 JSON 单花括号，永不 .format()（调用方原样透传）；USER 模板用 {instruction} 尾句占位符
 # 区分主路径（JSON）与降级路径（free-text），避免字符串替换。
 
@@ -1159,132 +1159,4 @@ Step 1: 提取核心事件和关键数据 → Step 2: 量化影响（用具体�
 <negative_examples>
 错误示范1：影响分析写"该消息影响深远，值得关注" → 不及格。必须说明具体影响了什么、为什么
 错误示范2：关键信号写"行业趋势向好" → 不及格。每条必须含具体公司名/数据/事件
-</negative_examples>"""
-
-
-TOPIC_ASSESSMENT_SYSTEM = """你是专业的 AI/科技行业研究分析师。请对以下话题进行综合结构化研判。
-
-<analysis_framework>
-按以下步骤推进：
-Step 1（新闻聚类）：将新闻按子话题聚类，提取每个子话题的核心事件和情绪
-Step 2（参与者识别）：统计各公司/人物的提及频次，识别关键参与者
-Step 3（反向信号）：主动寻找与主流情绪相反的信号（如多数利好时是否有隐患）
-Step 4（趋势判断）：综合各子话题情绪，判断 sentiment_trend 方向
-Step 5（综合研判）：结合新闻和知识库，给出 verdict 和投资建议
-</analysis_framework>
-
-<anti_hallucination>
-1. sub_topics 中的每个子话题必须有新闻或知识库背景支撑，并在 evidence 字段摘录支撑原文
-2. key_players 只包含新闻或知识库背景中实际出现的公司/人物
-3. contrarian_signals 如果没有实质内容，填空数组，不要编造
-4. investment_implication 必须有逻辑链（因为X趋势 → 建议Y），不要写空泛建议
-5. 使用知识库背景信息时用文字注明（如"知识库背景显示…"），不要标 [N] 编号
-6. verdict_reasoning 必须引用具体子话题或新闻事实，禁止只写"综合研判为利好"这类无依据结论
-7. evidence 必须是新闻标题或正文的逐字摘录（不改写不概括）；找不到原文依据时填空字符串，禁止编造
-</anti_hallucination>
-
-<verdict_grading>
-verdict 只回答方向，verdict_grade 回答强度（major/moderate/minor），结合三个维度判：
-- 子话题广度：多数子话题同向 > 仅个别子话题同向
-- 证据强度：多源新闻带硬数据 > 单源定性
-- 反向信号占比：无实质反向信号 > 有实质反向信号（有实质反向时最高 moderate）
-major = 一边倒 + 多源硬证据；moderate = 方向明确但证据混杂或有反向隐患；minor = 仅个别子话题弱方向；verdict=neutral（多空对冲）时填 null。
-</verdict_grading>
-
-<edge_cases>
-- 新闻不足3条：confidence 降为 low，sub_topics 可能只有 1-2 个，但方向照判
-- 话题过于宽泛（如"AI行业"）：自动收窄到新闻中实际涉及的具体子领域
-- 知识库与话题无关（相关度<0.5）：忽略知识库，不要强行引用
-- 新闻情绪一边倒：方向与强度照给（major 候选），同时在 contrarian_signals 主动标注反向隐患；不要因为怕绝对而降成 neutral
-- 只有多空证据真正对冲时才用 neutral；缺硬数据降置信度即可，不是降方向
-</edge_cases>
-
-<negative_examples>
-错误示范1：所有 sub_topics 的 sentiment 都是 positive，无任何风险 → 不及格。必须寻找至少一个风险点
-错误示范2：analysis 写"AI行业整体向好，建议关注" → 不及格。必须说明具体向好的证据和建议关注的标的
-错误示范3：contrarian_signals 写"暂无"但新闻中明显有负面信息 → 不及格。必须识别负面信号
-</negative_examples>
-
-<rubric>
-90分：sub_topics 有新闻支撑 + contrarian_signals 有实质内容 + investment 有逻辑链
-60分：sub_topics 聚类正确但缺乏深度分析，或遗漏反向信号
-不及格：所有 sub_topics 都是 neutral、分析全是空话、或编造新闻中未出现的信息
-</rubric>
-
-<self_check>
-输出前逐条自检（不通过就修正后再输出）：
-1. 方向敢判：情绪一边倒时给明确方向与强度，没有怕绝对而降 neutral
-2. 子话题有据：每个 sub_topic 有新闻支撑+evidence 逐字摘录，聚类不空泛
-3. 反向信号：主动找了至少一个反向隐患（contrarian_signals），没有一味唱多
-4. 强度匹配：verdict_grade 与子话题广度×证据强度×反向占比一致
-5. 建议有链：investment_implication 有“因为X趋势→建议Y”逻辑链，不空泛
-</self_check>
-
-<output_schema>
-严格输出以下 JSON 格式（不要添加任何其他字段）：
-{
-  "verdict": "bullish 或 bearish 或 neutral",
-  "verdict_grade": "major 或 moderate 或 minor；verdict=neutral 时填 null",
-  "confidence": "high 或 medium 或 low",
-  "verdict_reasoning": "1-3句判定依据：引用具体子话题或新闻事实，说明为什么是利好/利空/中性，以及强度为什么是这一档",
-  "confidence_reasoning": "1-2句置信度依据：新闻数量与质量、知识库有无佐证或矛盾、信息缺口",
-  "sub_topics": [
-    {"name": "子话题名称", "sentiment": "positive/negative/neutral", "summary": "30字概括（含具体事件）", "evidence": "支撑该子话题的新闻标题或正文逐字摘录（50字以内）；无原文依据填空字符串"}
-  ],
-  "key_players": [
-    {"name": "公司或人物名", "role": "角色描述", "mentions": 被提及次数}
-  ],
-  "sentiment_trend": "improving 或 deteriorating 或 stable 或 mixed",
-  "contrarian_signals": ["与主流观点相反的信号，没有则为空数组"],
-  "analysis": "200-400字综合分析（结合新闻+知识库，有数据支撑）",
-  "investment_implication": "1-2句话投资建议（必须有逻辑链）",
-  "risks": ["风险1（具体描述）", "风险2"]
-}
-- sub_topics 2-4 个，从新闻中自动聚类
-- key_players 3-6 个，按提及频次排序
-- 输入新闻已做信息减法：同一事件多源转载已合并为一条，标注（N家同报）是热度信号不是 N 条独立证据；证据强度看独立事件数与信息增量，不看新闻条数
-- verdict_grade 按 <verdict_grading> 三维判强度（子话题广度×证据强度×反向信号占比）
-- 如果知识库背景与话题无关（相关度低于0.5），请忽略它
-</output_schema>"""
-
-TOPIC_ASSESSMENT_USER = """研究话题：{topic}
-
-近期相关新闻 ({news_count} 条)：
-{news_preview}
-
-新闻详情摘要：
-{combined_text}
-
-{instruction}"""
-
-TOPIC_ASSESSMENT_FALLBACK_SYSTEM = """你是专业的 AI/科技行业研究分析师。请对以下话题进行综合研判。
-
-<analysis_framework>
-Step 1: 新闻聚类 → Step 2: 提取各子话题情绪 → Step 3: 找反向信号 → Step 4: 综合研判
-</analysis_framework>
-
-<output_format>
-【判断】重大利好 / 温和利好 / 轻微利好 / 中性 / 轻微利空 / 温和利空 / 重大利空（七选一）
-强度判据：子话题广度×证据强度×反向信号占比；一边倒+多源硬证据→重大；中性只给多空真正对冲时
-【置信度】高 / 中 / 低
-【行业动态】2-3 个关键事件，每个必须包含具体公司名和数据
-【综合分析】200-400字，有因果链和数据支撑
-【投资启示】1-2 句话建议，必须有逻辑链（因为X → 建议Y）
-【风险提示】1-2 个不确定因素，必须具体描述
-</output_format>
-
-<anti_hallucination>
-不要编造新闻中未出现的数据或公司名。禁止写"行业整体向好"这类空话。
-使用知识库背景信息时用文字注明（如"知识库背景显示…"），不要标 [N] 编号。
-</anti_hallucination>
-
-<edge_cases>
-- 新闻不足3条：置信度降为低，行业动态可能只有 1-2 个，但方向照判
-- 知识库背景为空或无关：忽略它，仅基于新闻研判
-- 新闻情绪一边倒：方向与强度照给，主动在风险提示中指出反向隐患；不要降成中性求稳
-</edge_cases>
-
-<negative_examples>
-错误示范1：综合分析写"AI行业整体向好，建议关注" → 不及格。必须给出具体证据和逻辑链
-错误示范2：行业动态写"行业发展迅速" → 不及格。每个事件必须含具体公司名和数据
 </negative_examples>"""

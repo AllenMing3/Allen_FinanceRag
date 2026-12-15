@@ -1,7 +1,7 @@
 """
 ConversationManager — 多轮对话会话管理（案件档案存储层）
 
-为新闻解读和话题调研提供 follow-up 追问的档案与历史管理:
+为新闻解读提供 follow-up 追问的档案与历史管理:
 - Session CRUD (创建/读取/列出/删除)
 - 消息历史管理 + 历史压缩
 - JSON 文件持久化（state 层：可删、不入库）

@@ -1,13 +1,12 @@
 """
 Financial RAG — LLM Assessment Engine
 
-新闻/话题研判的 LLM 评判引擎（从 services/analysis.py 拆出）。
-两条通路共享同一套脚手架：call_json 两轮重试（重试禁缓存）→ 输出契约校验
-→ free-text 降级 → 消耗诊断 stats，差异仅在 prompt 组 / 校验口径 / 降级解析器。
+新闻研判的 LLM 评判引擎（从 services/analysis.py 拆出）。
+脚手架：call_json 两轮重试（重试禁缓存）→ 输出契约校验
+→ free-text 降级 → 消耗诊断 stats。
 
 Functions:
     _llm_news_assessment  — 新闻研判（kind=news）
-    _llm_topic_assessment — 话题研判（kind=topic）
 
 Returns: (assessment, structured, confidence, path, stats) — path 透出生成路径
 (llm_json / llm_freetext / llm_failed)，stats 为消耗诊断 (elapsed_ms/tokens/
@@ -20,7 +19,7 @@ from financial_rag.services.analysis_contract import _validate_assessment, _repa
 from financial_rag.services.assessment_fallback import (
     _PROMPT_TEXT_LIMIT, _truncate_for_prompt,
     _parse_verdict, _parse_verdict_grade, _extract_confidence,
-    _text_to_structured_news, _text_to_structured_topic,
+    _text_to_structured_news,
 )
 
 logger = logging.getLogger(__name__)
@@ -194,34 +193,4 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         json_instruction="请输出 JSON 分析结果。", fallback_instruction="请给出你的分析。",
         json_max_tokens=2000, fallback_max_tokens=800,
         parse_freetext=_text_to_structured_news, input_text_len=len(text),
-    )
-
-
-def _llm_topic_assessment(llm, topic: str, items: list, combined_text: str) -> tuple:
-    """LLM-powered topic research assessment with structured JSON output — via LLMCaller.
-
-    Returns: (assessment, structured, confidence, path, stats) — 同 _llm_news_assessment。
-    """
-    from financial_rag.prompts import (
-        TOPIC_ASSESSMENT_SYSTEM, TOPIC_ASSESSMENT_USER, TOPIC_ASSESSMENT_FALLBACK_SYSTEM,
-    )
-
-    news_preview = "\n".join(
-        f"  - [{item.get('source', '')}] {item.get('title', '')}"
-        + (f"（{item['coverage_count']}家同报）" if item.get("coverage_count", 1) > 1 else "")
-        for item in items[:20]
-    ) or "  (未获取到相关新闻)"
-
-    user_kwargs = dict(
-        topic=topic, news_count=len(items), news_preview=news_preview,
-        combined_text=_truncate_for_prompt(combined_text),
-    )
-    return _run_llm_assessment(
-        llm, kind="topic", user_kwargs=user_kwargs, source_text=user_kwargs["combined_text"],
-        system=TOPIC_ASSESSMENT_SYSTEM, user_template=TOPIC_ASSESSMENT_USER,
-        fallback_system=TOPIC_ASSESSMENT_FALLBACK_SYSTEM,
-        json_instruction="请输出 JSON 研判结果。", fallback_instruction="请给出综合研判。",
-        json_max_tokens=2000, fallback_max_tokens=1000,
-        parse_freetext=lambda content, v, c, g="": _text_to_structured_topic(content, v, c, items, grade=g),
-        input_text_len=len(combined_text),
     )

@@ -1,12 +1,11 @@
 """
 Financial RAG — Analysis Service
 
-Pure business logic for news analysis and topic research.
+Pure business logic for news analysis.
 No HTTP, no FastAPI — just functions that take dependencies and return dicts.
 
 Functions:
     analyze_news_text  — paste news → extract + LLM verdict
-    analyze_topic_research — search topic → fetch news + LLM verdict
 
 分层结构（2026-12 拆分，本文件只保留编排入口）:
     assessment.py          — LLM 评判引擎（JSON 主路径 + free-text 降级）
@@ -17,9 +16,7 @@ Functions:
 """
 import logging
 
-from financial_rag.services.assessment import (
-    _llm_news_assessment, _llm_topic_assessment,
-)
+from financial_rag.services.assessment import _llm_news_assessment
 from financial_rag.services.assessment_fallback import _heuristic_assessment
 from financial_rag.services.analysis_contract import _fallback_next_node
 from financial_rag.services.analysis_context import (
@@ -226,134 +223,15 @@ def analyze_news_text(
 
 
 # ---------------------------------------------------------------------------
-# Topic research (user inputs topic → fetch news + KB + comprehensive verdict)
-# ---------------------------------------------------------------------------
-
-def analyze_topic_research(
-    topic: str,
-    *,
-    max_news: int = 20,
-    llm=None,
-    retriever=None,
-    kb_built: bool = False,
-) -> dict:
-    """Topic research: fetch news + LLM comprehensive assessment.
-
-    Args:
-        topic: research topic (e.g. "英伟达 Blackwell")
-        max_news: max news items to fetch
-        llm: DashScope LLM instance (None → basic summary)
-        retriever: 保留兼容（KB 检索已摘除，不再使用）
-        kb_built: 保留兼容（KB 检索已摘除，不再使用）
-
-    Returns:
-        dict with assessment, analysis, topic, news_count, news
-    """
-    # 1. Fetch news (mock-aware)
-    logger.info(f"[analyze_topic] 开始: topic={topic!r}, max_news={max_news}, kb_built={kb_built}, llm={'yes' if llm else 'no'}")
-    import time as _time
-    t0 = _time.time()
-    from financial_rag.config import is_mock_enabled
-    if is_mock_enabled():
-        from financial_rag.datasources.mock_data import mock_search_news
-        mock_result = mock_search_news(topic, max_news=max_news)
-        items = mock_result.get("items", [])
-        logger.info(f"[Mock] Topic '{topic}': {len(items)} mock news items")
-    else:
-        from financial_rag.tools.data.news_tools import run_news_pipeline
-        logger.info(f"[analyze_topic] 步骤 1/4: 抓取新闻中...")
-        data = run_news_pipeline(llm=llm, query=topic, summarize=False, max_news=max_news)
-        items = data.get("items", [])
-    logger.info(f"[analyze_topic] 步骤 1/4 完成: {len(items)} 条新闻 ({(_time.time()-t0)*1000:.0f}ms)")
-
-    # 1b. 信息减法层：批内转载合并 + 台账旧闻剔除（shingle 包含度，与台账同口径）
-    #     转载热度 ≠ 证据强度；保 6000 字预算给独立增量信息
-    from financial_rag.services import verdict as _verdict
-    from financial_rag.services.info_filter import filter_news_batch
-    known = [e.get("news_shingles") or [] for e in _verdict.list_entries(limit=10000)]
-    kept, filter_stats = filter_news_batch(items, known)
-    logger.info(f"[analyze_topic] 信息减法: {filter_stats['raw']}条 → 保留{filter_stats['kept']} "
-                f"(合并转载{filter_stats['merged']} / 剔除旧闻{filter_stats['stale']})")
-
-    # 2. Combine news content（减法后的代表；合并条目标注同报热度）
-    parts = []
-    for item in kept:
-        if not (item.get("title") or item.get("content")):
-            continue
-        cov = item.get("coverage_count", 1)
-        title = item.get("title", "") + (f"（{cov}家媒体同报）" if cov > 1 else "")
-        parts.append(f"{title}: {item.get('content', '')}")
-    # 截断单一真相源：不在此预切，统一由 _truncate_for_prompt（_PROMPT_TEXT_LIMIT）截断+标记
-    combined_text = "\n\n".join(parts)
-
-    # 3. KB 检索已摘除（2026-12 减负，与新闻通路同口径）
-
-    # 4. LLM assessment or fallback
-    logger.info(f"[analyze_topic] 步骤 3/4: LLM 研判...")
-    t2 = _time.time()
-    if llm:
-        assessment, structured, confidence, analysis_path, assessment_stats = _llm_topic_assessment(llm, topic, kept, combined_text)
-    else:
-        assessment = "neutral"
-        confidence = ""
-        analysis_path = "no_llm"
-        assessment_stats = {
-            "path": "no_llm", "elapsed_ms": round((_time.time() - t2) * 1000, 1),
-            "attempts": 0, "tokens": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
-            "finish_reason": "", "truncated": False, "cache_hit": False, "model": "",
-            "validation_warnings": [], "input_truncated": False,
-        }
-        structured = {
-            "verdict": "neutral",
-            "confidence": "low",
-            "sub_topics": [],
-            "key_players": [],
-            "sentiment_trend": "mixed",
-            "contrarian_signals": [],
-            "analysis": f"话题: {topic}\n获取新闻: {len(items)} 条\n\n配置 DASHSCOPE_API_KEY 可获得 LLM 智能研判。",
-            "investment_implication": "配置 API Key 获取投资建议",
-            "risks": ["无 LLM 时分析深度有限"],
-        }
-
-    analysis_text = structured.get("analysis", "") if isinstance(structured, dict) else str(structured)
-    logger.info(f"[analyze_topic] 步骤 3/4 完成: assessment={assessment}, confidence={confidence} ({(_time.time()-t2)*1000:.0f}ms)")
-    logger.info(f"[analyze_topic] 完成: assessment={assessment}, news_count={len(items)}, 总耗时 {(_time.time()-t0)*1000:.0f}ms")
-    return {
-        "assessment": assessment,
-        "analysis": analysis_text,
-        "structured": structured if isinstance(structured, dict) else {},
-        "confidence": confidence,
-        "topic": topic,
-        "news_count": len(items),
-        "news_kept": len(kept),
-        "info_filter_stats": filter_stats,
-        "news": [
-            {
-                "title": item.get("title", ""),
-                "source": item.get("source", ""),
-                "publish_time": item.get("publish_time", ""),
-                "content": item.get("content", "")[:200],
-                "coverage_count": item.get("coverage_count", 1),
-            }
-            for item in kept[:10]
-        ],
-        "analysis_path": analysis_path,
-        "assessment_stats": assessment_stats,
-    }
-
-
-# ---------------------------------------------------------------------------
 # Backward-compatible re-exports（拆分前的模块面，既有 import 路径不变）
 # ---------------------------------------------------------------------------
 
-from financial_rag.services.assessment import (  # noqa: F401, E402
-    _llm_news_assessment, _llm_topic_assessment,
-)
+from financial_rag.services.assessment import _llm_news_assessment  # noqa: F401, E402
 from financial_rag.services.assessment_fallback import (  # noqa: F401, E402
     _POSITIVE_KW, _NEGATIVE_KW, _POSITIVE_RE, _NEGATIVE_RE,
     _PROMPT_TEXT_LIMIT, _TRUNCATION_MARKER, _truncate_for_prompt,
     _parse_verdict, _parse_verdict_grade, _extract_confidence,
-    _text_to_structured_news, _text_to_structured_topic,
+    _text_to_structured_news,
     _heuristic_assessment,
 )
 from financial_rag.services.analysis_contract import (  # noqa: F401, E402

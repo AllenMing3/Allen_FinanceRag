@@ -9,7 +9,6 @@ Functions:
     _parse_verdict_grade      — free-text 提取强度分层 major/moderate/minor
     _extract_confidence       — free-text 提取置信度
     _text_to_structured_news  — 新闻 free-text → 结构化（降级解析器）
-    _text_to_structured_topic — 话题 free-text → 结构化（降级解析器）
     _heuristic_assessment     — 无 LLM 时的规则研判
     _truncate_for_prompt      — 注入 LLM 的文本截断（显式标记）
 """
@@ -133,51 +132,6 @@ def _text_to_structured_news(text: str, verdict: str, confidence: str, grade: st
         # 降级路径不解析验证窗口，只给诚实默认（criteria 空，不编造）
         "verification": _default_verification(),
         # 强度分层：解析出才填，不伪造
-        **({"verdict_grade": grade} if grade else {}),
-    }
-
-
-def _text_to_structured_topic(text: str, verdict: str, confidence: str, items: list, grade: str = "") -> dict:
-    """Convert free-text LLM response to structured dict (fallback parser)."""
-    import re as _re
-
-    # Extract key events（sentiment 未解析出就不填，不造假值）
-    events = []
-    event_match = _re.search(r'【行业动态】(.*?)(?=【|$)', text, _re.DOTALL)
-    if event_match:
-        for line in event_match.group(1).strip().split('\n'):
-            line = line.strip().lstrip('-•·')
-            if line.strip():
-                events.append({"name": line.strip()[:50], "summary": line.strip()[:80]})
-
-    # Extract risks（无则空数组，不填套话）
-    risks = []
-    risk_match = _re.search(r'【风险提示】(.*?)(?=【|$)', text, _re.DOTALL)
-    if risk_match:
-        for line in risk_match.group(1).strip().split('\n'):
-            line = line.strip().lstrip('-•·')
-            if line.strip():
-                risks.append(line.strip()[:80])
-
-    # Extract investment implication（无则空，不填误导文案）
-    invest_match = _re.search(r'【投资启示】(.*?)(?=【|$)', text, _re.DOTALL)
-    investment = invest_match.group(1).strip() if invest_match else ""
-
-    # Extract analysis
-    analysis_match = _re.search(r'【综合分析】(.*?)(?=【|$)', text, _re.DOTALL)
-    analysis_text = analysis_match.group(1).strip() if analysis_match else text
-
-    return {
-        "verdict": verdict,
-        "confidence": confidence,
-        "degraded": True,
-        "sub_topics": events[:4],
-        "key_players": [],
-        "sentiment_trend": "mixed",
-        "contrarian_signals": [],
-        "analysis": analysis_text,
-        "investment_implication": investment,
-        "risks": risks[:2],
         **({"verdict_grade": grade} if grade else {}),
     }
 

@@ -3,8 +3,8 @@ Analysis + news + metadata + kline endpoints
 
 Endpoints:
 - GET  /api/config
+- GET  /api/analyze/hot-quad
 - POST /api/analyze/news
-- POST /api/analyze/topic
 - POST /api/metadata/clear
 - GET  /api/metadata/status
 - POST /api/news
@@ -23,7 +23,7 @@ from financial_rag.api.app_state import (
     _save_meta, _append_news_archive,
 )
 from financial_rag.api.models import (
-    AnalyzeNewsRequest, AnalyzeTopicRequest, NewsRequest, KlineRequest,
+    AnalyzeNewsRequest, NewsRequest, KlineRequest,
 )
 from financial_rag.core.base import AgentContext
 from financial_rag.guard.service import ReliabilityService
@@ -55,7 +55,7 @@ def _build_full_analysis_text(result: dict) -> str:
 def _run_hallucination_check(result: dict, extra_sources: list = None):
     """Run reliability check (L1-L4 rule layers) on analysis result and inject 'hallucination' key.
 
-    Uses extra_sources (news text / topic text) as grounding material.
+    Uses extra_sources (news text) as grounding material.
     Builds comprehensive text from structured output so Guard checks match what user sees.
     统一走 ReliabilityService：空文本/空来源不再静默 return，恒注入显式 skipped 标记。
     """
@@ -104,9 +104,8 @@ def _attach_provenance(result: dict):
 
 def _finalize_analysis(result: dict, session_type: str, title: str,
                        extra_context: dict = None, kb_title: str = None):
-    """news/topic 端点共享后处理：会话创建 + 出处声明。
+    """分析结果后处理：会话创建 + 出处声明（研判建档留在 news 端点）。
 
-    差异部分（news 研判建档、topic 新闻 meta 保存）留在各端点。
     kb_title 保留兼容（KB 写回已摘除，不再使用）。
     """
     context = {
@@ -185,10 +184,6 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "historical_cases": data.get("historical_cases", []),
         # 事件链：在途前情列表；chain_relation 随 structured 透传
         "active_events": data.get("active_events", []),
-        # Topic-specific fields
-        "topic": data.get("topic"),
-        "news_count": data.get("news_count"),
-        "news": data.get("news"),
         # 行情分档/成交额快照（2026-12-15）：随 agent 链透传，供下跌警示/建档 regime/前端展示
         "market_regime": data.get("market_regime", ""),
         "market_turnover": data.get("market_turnover"),
@@ -245,6 +240,13 @@ async def api_config():
 
 # 重端点用同步 def：FastAPI 自动将其扔进线程池，避免阻塞事件循环。
 # 若用 async def + 同步重活，单个分析会冻结全站（含轻量端点与静态资源）。
+@router.get("/api/analyze/hot-quad")
+def api_analyze_hot_quad(refresh: int = 0):
+    """今日热门四条：国内/国际 × 利好/利空 各挑 1 条（直连新闻源，不调 LLM）"""
+    from financial_rag.services.hot_news import fetch_hot_quad
+    return fetch_hot_quad(refresh=bool(refresh))
+
+
 @router.post("/api/analyze/news")
 def api_analyze_news(req: AnalyzeNewsRequest):
     """Analyze pasted news text via Agent chain: AnalysisAgent → ScoringAgent"""
@@ -286,7 +288,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         _run_hallucination_check(result, extra_sources=[{"text": text}])
         logger.info(f"[API] /analyze/news [fallback]: assessment={result.get('assessment')}")
 
-    # --- Post-processing: session + KB save + provenance（与 topic 端点共享）---
+    # --- Post-processing: session + provenance ---
     session_topic = req.query or ""
     if not session_topic:
         companies = result.get("entities", {}).get("companies", [])
@@ -341,70 +343,6 @@ def api_analyze_news(req: AnalyzeNewsRequest):
                 logger.warning(f"[API] /analyze/news 研判建档失败: {rec.get('error')}")
     except Exception as e:
         logger.warning(f"[API] /analyze/news 研判建档异常: {e}")
-
-    return result
-
-
-@router.post("/api/analyze/topic")
-def api_analyze_topic(req: AnalyzeTopicRequest):
-    """Topic research via Agent chain: AnalysisAgent → ScoringAgent"""
-    _ensure_init()
-
-    topic = req.topic.strip()
-    if not topic:
-        raise HTTPException(400, "请输入研究话题")
-
-    logger.info(f"[API] /analyze/topic: topic={topic!r}, max_news={req.max_news}, kb_built={_state.get('kb_built', False)}")
-
-    # --- Try Agent chain (AnalysisAgent → ScoringAgent) ---
-    try:
-        result = _run_analysis_via_agent_chain(
-            intent="deep_topic",
-            raw_input=topic,
-            metadata={"topic": topic, "max_news": req.max_news},
-        )
-        if result:
-            logger.info(f"[API] /analyze/topic [agent chain]: assessment={result.get('assessment')}, "
-                        f"news_count={result.get('news_count')}")
-        else:
-            logger.warning("[API] /analyze/topic: agent chain returned no data, falling back")
-            result = None
-    except Exception as e:
-        logger.warning(f"[API] /analyze/topic: agent chain failed: {e}, falling back")
-        result = None
-
-    # --- Fallback: direct service call ---
-    if result is None:
-        from financial_rag.services.analysis import analyze_topic_research
-        result = analyze_topic_research(
-            topic, max_news=req.max_news,
-            llm=_state["llm"] if _state.get("has_key") else None,
-            retriever=_state.get("retriever"),
-            kb_built=_state.get("kb_built", False),
-        )
-        topic_news_text = "\n".join(
-            f"{n.get('title', '')} — {n.get('content', '')}"
-            for n in result.get("news", [])[:5]
-        )
-        _run_hallucination_check(result,
-                                   extra_sources=[{"text": topic_news_text}] if topic_news_text else [])
-        logger.info(f"[API] /analyze/topic [fallback]: assessment={result.get('assessment')}")
-
-    # --- Post-processing: session + KB save + provenance（与 news 端点共享）---
-    _finalize_analysis(result, "topic", topic, extra_context={"topic": topic})
-
-    # Store fetched news as metadata
-    from datetime import datetime
-    fetched_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    meta_items = [
-        {"keyword": topic, "title": n["title"], "source": n["source"],
-         "publish_time": n["publish_time"], "fetched_at": fetched_at}
-        for n in result.get("news", []) if n.get("title")
-    ]
-    if meta_items:
-        with _state_lock:
-            _state["meta_store"] = _state.get("meta_store", []) + meta_items
-            _save_meta(_state["meta_store"])
 
     return result
 

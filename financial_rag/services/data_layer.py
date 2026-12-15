@@ -137,7 +137,7 @@ FLOW_MAP = [
     {"id": "ingest_files", "name": "文件导入", "trigger": "数据管理 → 导入所选 / 上传",
      "writes_to": ["kb_docs", "bm25", "chroma", "embedding_cache", "kb_index"],
      "note": "ingest_router：清洗去重 → save_kb → 增量索引 → save_index"},
-    {"id": "ingest_news", "name": "新闻抓取", "trigger": "数据管理 → 抓取 / 深度调研自动抓取",
+    {"id": "ingest_news", "name": "新闻抓取", "trigger": "数据管理 → 抓取",
      "writes_to": ["news_metadata", "news_archive", "kb_docs"],
      "note": "analysis_router：标题存元数据，原始正文追加档案，优质正文另入 KB（连带索引）"},
     {"id": "save_analysis", "name": "分析结论入库", "trigger": "深度分析 → 保存到知识库",

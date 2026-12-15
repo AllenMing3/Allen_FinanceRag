@@ -57,8 +57,6 @@ class AnalysisAgent(BaseAgent):
             findings = self._run_event_chain(context)
         elif intent == "news" and context.parsed_data:
             return self._run_deep_news_chain(context)
-        elif intent == "deep_topic":
-            return self._run_deep_topic_chain(context)
         else:
             findings = self._run_extraction_chain(context)
 
@@ -250,75 +248,6 @@ class AnalysisAgent(BaseAgent):
                 }],
                 "metadata": {
                     "analysis_mode": "news",
-                    "verdict": structured.get("verdict", "N/A"),
-                    "confidence": structured.get("confidence", "N/A"),
-                    # ScoringAgent 通用接口字段
-                    "scoring_source_items": source_items,
-                    "scoring_mode": "analysis",
-                    "scoring_text": scoring_text,
-                },
-            },
-        )
-
-    # ===================== 深度话题调研工具链 =====================
-
-    def _run_deep_topic_chain(self, context: AgentContext) -> AgentResult:
-        """话题调研: 调用 analyze_topic_deep 工具获取结构化调研结果"""
-        query = context.raw_input or ""
-        topic = context.metadata.get("topic", "") or query
-        max_news = context.metadata.get("max_news", 20)
-
-        if not topic:
-            return AgentResult(
-                success=False,
-                message="无话题关键词",
-                context_updates={"final_answer": "无话题关键词"},
-            )
-
-        try:
-            result = self.call_tool("analyze_topic_deep", topic=topic, max_news=max_news)
-        except Exception as e:
-            logger.error(f"[AnalysisAgent] analyze_topic_deep 失败: {e}")
-            result = {"error": str(e), "structured": {}, "analysis": f"调研失败: {e}"}
-
-        structured = result.get("structured", {})
-        analysis_text = result.get("analysis", "")
-        success = not result.get("error")
-
-        markdown = self.call_tool("render_analysis_markdown", kind="topic",
-                                  structured=structured, analysis_text=analysis_text)
-
-        # 为 ScoringAgent 预加工上下文
-        scoring_text = self._build_scoring_text(structured, analysis_text)
-        # 话题场景: 用新闻文本作 grounding
-        news_items = result.get("news", [])
-        news_text = "\n".join(
-            f"{n.get('title', '')} — {n.get('content', '')}"
-            for n in news_items[:5] if n.get("title")
-        )
-        source_items = [{"text": news_text}] if news_text else []
-
-        return AgentResult(
-            success=success,
-            message=f"深度话题调研完成: {structured.get('verdict', 'N/A')}",
-            data={
-                "structured": structured, "analysis": analysis_text, "markdown": markdown,
-                "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
-                "topic": result.get("topic", topic), "news_count": result.get("news_count", 0),
-                "news": result.get("news", []),
-                "analysis_path": result.get("analysis_path", ""),
-            },
-            context_updates={
-                "final_answer": markdown,
-                "intermediate_findings": [{
-                    "stage": "deep_topic",
-                    "success": success,
-                    "verdict": structured.get("verdict", "N/A"),
-                    "confidence": structured.get("confidence", "N/A"),
-                    "analysis_length": len(analysis_text),
-                }],
-                "metadata": {
-                    "analysis_mode": "topic",
                     "verdict": structured.get("verdict", "N/A"),
                     "confidence": structured.get("confidence", "N/A"),
                     # ScoringAgent 通用接口字段

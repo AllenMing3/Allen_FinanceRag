@@ -489,10 +489,4 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         _normalize_next_node(data, warns, source_text)
         _check_star50_impact(data, warns)
         _check_probabilities(data, warns)
-    else:
-        subs = data.get("sub_topics") or []
-        for i, st in enumerate(subs):
-            if isinstance(st, dict) and st.get("sentiment") not in {"positive", "negative", "neutral"}:
-                warns.append(f"sub_topics[{i}] sentiment 非法: {st.get('sentiment')!r}")
-        _check_evidence(subs, "sub_topics")
     return errors, warns

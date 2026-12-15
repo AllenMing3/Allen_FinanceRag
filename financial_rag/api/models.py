@@ -63,11 +63,6 @@ class AnalyzeNewsRequest(BaseModel):
     source_region: str = "domestic"   # domestic | international（新闻来源地域，供分地域战绩对比）
 
 
-class AnalyzeTopicRequest(BaseModel):
-    topic: str
-    max_news: int = 20
-
-
 class ChatFollowupRequest(BaseModel):
     session_id: str
     message: str

@@ -30,7 +30,7 @@
 - 每次判断给**下一个重要节点** `next_node`（相对窗口 + 事件 + 届时判据，**禁绝对日期**；无真实可期事件则 `null`，禁止把窗口包装成节点）。
 - 诚实边界：涨跌 ≠ 判断对错（`direction_match` 仅参考），机器只给证据、裁决权在人；拿不到行情只给 reason，不填 0、不猜代码。
 
-业务优先级：**新闻解读 > 研判复盘闭环 > 话题调研 / K线技术分析 / 知识库问答**。
+业务优先级：**新闻解读 > 研判复盘闭环 > K线技术分析 / 知识库问答**。
 技术栈：FastAPI + DashScope(Qwen) + ChromaDB + 自研 HybridRetriever + 自研 judgment 评判机制。
 
 ---
@@ -87,7 +87,6 @@ graph TD
     subgraph AUX["② 辅助通路"]
         Bq["B 智能查询·KB问答<br/>POST /api/kb-query"]
         Bp["B 智能查询·深度研究<br/>POST /api/pipeline"]
-        C["C 话题调研<br/>POST /api/analyze/topic"]
         D["D 数据摄取<br/>POST /api/ingest/*"]
         E["E K线分析<br/>POST /api/kline"]
     end
@@ -117,12 +116,10 @@ graph TD
     U --> F
     U --> Bq
     U --> Bp
-    U --> C
     U --> D
     U --> E
 
     A --> ORCH
-    C --> ORCH
     Bp --> PIPE
     PIPE --> ROUTER
     ROUTER --> ORCH
@@ -148,7 +145,7 @@ graph TD
 ```
 
 > **看图说话**：红框是主线——A 新闻解读产出终局预测并自动建档，F 复盘闭环在终局日拉行情、等人裁决；两者通过台账（`services/verdict`）闭环。
-> 灰框是辅助通路：KB 问答直连检索、K线直连 AnalysisAgent、话题调研与新闻解读共用 Agent 链、深度研究独有 5 阶段 Pipeline。
+> 灰框是辅助通路：KB 问答直连检索、K线直连 AnalysisAgent、深度研究独有 5 阶段 Pipeline。
 > 检索/LLM/防幻觉是**基础设施**，不是产品主线。
 
 ---
@@ -273,17 +270,6 @@ KB问答:   POST /api/kb-query (kb_router.py)
 另有:     POST /api/slot（槽位填充） · POST /api/score（评分）
 ```
 
-### 通路 C：话题调研
-```
-POST /api/analyze/topic → _run_analysis_via_agent_chain(intent="deep_topic")
-  → AnalysisAgent._run_deep_topic_chain → call_tool("analyze_topic_deep")
-  ⚠️ deep_topic 不在 AgentRouter 意图表里，由 API 直接注入（历史旁路）
-  信息减法层（services/info_filter.py）：抓取批次先做减法再进 LLM——
-  批内同稿转载合并为一条代表 + coverage_count（N 家同报=热度信号，非 N 条独立证据）、
-  台账已研判旧闻整簇剔除（shingle 包含度与台账同口径）；保 combined_text 预算给独立增量信息；
-  stats 恒等式 raw = kept + merged + stale 透出
-```
-
 ### 通路 D：数据摄取
 ```
 新闻:  POST /api/ingest/news → tools/news_tools.run_news_pipeline
@@ -319,10 +305,9 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 | report | 财报/营收/净利润… | Ingestion → Analysis → Scoring |
 | news | 新闻/资讯/公告… | Ingestion → Analysis → Scoring |
 | general | 兜底（`_DEFAULT_CHAIN`） | Ingestion → Analysis → Scoring |
-| deep_topic | ⚠️ 仅 API 注入 | Analysis → Scoring |
 
 链的真实区分度只有"是否带 Ingestion"；行为差异由 `metadata.intent` 驱动 AnalysisAgent 内部分发
-（`_run_kline_chain` / `_run_event_chain` / `_run_deep_news_chain` / `_run_deep_topic_chain` / `_run_extraction_chain`）。
+（`_run_kline_chain` / `_run_event_chain` / `_run_deep_news_chain` / `_run_extraction_chain`）。
 
 ---
 
@@ -334,7 +319,7 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 - **防幻觉统一入口**：`guard/service.py` 的 `ReliabilityService` —— source 归一 + mode 显式传参 + `check` + **空输入显式 `skipped`**（`empty_answer` / `no_sources`，不再 `return {}` 静默消失）。所有调用点（scoring_tools / analysis_router / kb_router / pipeline / conversation_tools / CLI）必须经由它，禁止直接实例化 `HallucinationGuard`，保证同一输出走任何入口分数可复现。
   引擎侧 `reflector.HallucinationGuard` 运行时 L1-L4 确定性规则层恒跑（零 LLM）；旧 L5/L6 LLM 层与离线 RAGAS judge 已删除。
   诊断明细经 `serializer` 白名单透出，前端默认只展示"可信度 高/中/低 + 未核实条目"，层得分/计分公式折叠在"校验明细"里。
-  **新闻解读/话题调研页隐藏可信度与融合置信度展示**（置信度展示易误导；后端仍四层恒跑、仍计算 confidence 并写台账，研判复盘页与知识库问答/追问照常展示）。
+  **新闻解读页隐藏可信度与融合置信度展示**（置信度展示易误导；后端仍四层恒跑、仍计算 confidence 并写台账，研判复盘页与知识库问答/追问照常展示）。
 - **可观测性**：`observability/tracing.observe_span` —— Phoenix/OpenInference 埋点收口（默认关闭走 no-op，未装 OTLP 导出器不报错）。第一期覆盖 LLM(`llm/caller`)、检索(`retrievers/hybrid_engine.search`)、embedding/rerank(`llm/dashscope_client`)；启动挂载在 `core/factory.setup_environment`（`PHOENIX_ENABLED=true` 时把 span 推到**外部独立运行**的 Phoenix collector）。Phoenix 隔离在独立 `.venv-obs`（与主运行时硬性冲突），主环境仅需 `opentelemetry-sdk` + otlp-http-exporter。
 
 ---
@@ -344,7 +329,7 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 | Agent | 职责 | 调用的工具 |
 |-------|------|-----------|
 | IngestionAgent | 文件/文本/目录摄取，清洗+门控+分类+元数据 | extract_document_metadata, detect_document_type, parse_pdf_file, describe_image_file |
-| AnalysisAgent | 按 intent 分发 5 条工具链，渲染 Markdown | analyze_kline, generate_kline_analysis, fetch_date_events ‖ fetch_kline_context, assess_event_impact, analyze_news_deep, analyze_topic_deep, extract_financial_metrics ‖ extract_entities, generate_search_queries, synthesize_report |
+| AnalysisAgent | 按 intent 分发 4 条工具链，渲染 Markdown | analyze_kline, generate_kline_analysis, fetch_date_events ‖ fetch_kline_context, assess_event_impact, analyze_news_deep, extract_financial_metrics ‖ extract_entities, generate_search_queries, synthesize_report |
 | ScoringAgent | 全链路评分 + 防幻觉（所有链末端） | evaluate_pipeline_quality ‖ check_hallucination, generate_score_report |
 
 （‖ = ThreadPoolExecutor 并行调用）
@@ -355,9 +340,9 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
-| analysis | 21 | analyze_news_deep, analyze_topic_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, **record_news_verdict, fetch_verdict_price_ref, review_news_verdict, link_verdict_chain, unlink_verdict_chain** |
+| analysis | 20 | analyze_news_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, **record_news_verdict, fetch_verdict_price_ref, review_news_verdict, link_verdict_chain, unlink_verdict_chain** |
 | data | 11 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file, fetch_index_kline, fetch_market_turnover |
-| extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
+| extraction | 6 | compress_news_facts, extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 | kb | 7 | kb_load, kb_save, kb_add, kb_remove, kb_stats, chunk_document, chunk_documents_batch |
 | retrieval | 1 | search_financial_data |
 
@@ -384,7 +369,7 @@ LLM 依赖经 `inject_*` 函数注入；verdict_tools / market_tools 无 LLM 依
 ### services/verdict（研判台账）
 见 §3.2 / §3.3。source 层单文件 JSON + RLock + 原子写。
 
-### services/analysis*（新闻/话题研判编排）
+### services/analysis*（新闻研判编排）
 - **analysis.py**：编排入口 + 门面 re-export（既有 import 路径兼容）。
 - **assessment.py**：LLM 评判引擎（JSON 主路径 + 修复一轮 + free-text 降级）。
 - **assessment_fallback.py**：降级解析器 + 规则兜底 + prompt 截断（`_PROMPT_TEXT_LIMIT` 单一截断真相源）。

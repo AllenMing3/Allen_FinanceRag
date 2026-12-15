@@ -1,7 +1,7 @@
 """
 追问问答工具 — 追问质量闭环
 
-新闻解读/话题调研后的追问不再是"闭卷硬答":
+新闻解读后的追问不再是"闭卷硬答":
 - 案件档案(原始新闻 + 建会话时存档的 KB 片段) → ContextBuilder 统一组装
 - 2026-12 减负：不再对追问本身做 KB 检索（KB 已从主路径摘除），证据只来自案件档案
 - LLM 与 Guard 同源（source_items 同一份），回答强制 [N] 引用并过 L1-L4
@@ -83,7 +83,7 @@ def check_followup_answer(answer: str, assembled) -> Dict[str, Any]:
 
 
 def answer_followup(session_id: str, message: str) -> Dict[str, Any]:
-    """对已有新闻解读/话题调研会话进行追问: 档案组装 + LLM 生成 + 防幻觉校验。
+    """对已有新闻解读会话进行追问: 档案组装 + LLM 生成 + 防幻觉校验。
 
     Args:
         session_id: 会话 ID
@@ -177,7 +177,7 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
 CONVERSATION_TOOLS = [
     FunctionDef(
         name="answer_followup",
-        description="对已有新闻解读/话题调研会话进行追问: "
+        description="对已有新闻解读会话进行追问: "
                     "基于案件档案生成带 [N] 引用的回答，并经 L1-L4 防幻觉校验。",
         parameters={
             "type": "object",

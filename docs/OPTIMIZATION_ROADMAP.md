@@ -45,7 +45,7 @@
 **病根**
 - `HallucinationGuard.check()` 现有 **4 个调用点**，每处自拼 sources、自定 mode、自决触发：
   1. 链内 `scoring_tools.check_hallucination`（走 ScoringAgent）
-  2. `analysis_router._run_hallucination_check`（新闻/话题 fallback，硬编码 `mode=analysis`）
+  2. `analysis_router._run_hallucination_check`（新闻 fallback，硬编码 `mode=analysis`）
   3. `kb_router` /kb-query（默认 `mode=rag`）
   4. `pipeline._phase_evolve`
 - 后果：同一输出走不同入口**分数不可复现**；通路 B 上 ①④ 对同一输出**双重评分**；

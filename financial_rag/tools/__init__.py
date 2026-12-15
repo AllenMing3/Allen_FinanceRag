@@ -89,7 +89,6 @@ from financial_rag.tools.analysis.report_tools import (
 )
 from financial_rag.tools.analysis.analysis_tools import (
     analyze_news_deep,
-    analyze_topic_deep,
     inject_analysis_deps,
     ANALYSIS_TOOLS,
 )
@@ -158,7 +157,6 @@ __all__ = [
     "SCORING_TOOLS",
     # analysis_tools
     "analyze_news_deep",
-    "analyze_topic_deep",
     "inject_analysis_deps",
     "ANALYSIS_TOOLS",
     # kb_tools

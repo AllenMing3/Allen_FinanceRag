@@ -56,7 +56,7 @@ const PANELS = {
 // ── 侧栏导航：主研判通路在上，RAG / 支撑工具在下（分组 / 分隔线 / 计数与旧版一致）──
 const NAV = [
   { group: '核心研判' },
-  { panel: 'analyze', icon: '🧠', label: '深度分析', sub: '科创50 温度 · 话题 · 追问' },
+  { panel: 'analyze', icon: '🧠', label: '深度分析', sub: '新闻研判 · 科创50 温度 · 追问' },
   { panel: 'verdict', icon: '🎯', label: '研判复盘', sub: 'Verify · Review · Hit Rate', count: () => store.verdictDue },
   { panel: 'graph', icon: '📈', label: '时间线', sub: '点位走势 · 目标带 · 里程碑' },
   { divider: true },

@@ -2,7 +2,7 @@
 分析结论可解释性 — 生成路径透出 + 出处声明
 
 离线验证（无 LLM / 无网络）：
-- analysis_path：llm_json / llm_freetext / llm_failed / rule / no_llm 五条路径取值
+- analysis_path：llm_json / llm_freetext / llm_failed / rule 四条路径取值
 - _attach_provenance：模型/路径/KB 参考/时间结构、来源去重、cfg 缺失与异常降级
 
 运行: python -m pytest tests/test_analysis_provenance.py -v
@@ -92,44 +92,6 @@ class TestNewsAnalysisPath:
         result = svc.analyze_news_text(_NEWS_TEXT, llm=object(), retriever=None, kb_built=False)
         assert result["analysis_path"] == "llm_failed"
         assert result["assessment"] == "unknown"
-
-
-# ===================== analysis_path：话题路径 =====================
-
-@pytest.fixture
-def mock_news(monkeypatch):
-    """话题调研离线化：mock 开关 + mock 新闻源
-
-    注：包级 financial_rag.config 属性是 AppConfig 实例（遮蔽同名子模块），
-    字符串路径 monkeypatch 会解析错对象，须用 importlib 拿真实模块。
-    """
-    import importlib
-    config_mod = importlib.import_module("financial_rag.config")
-    mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
-    monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
-    monkeypatch.setattr(
-        mock_mod, "mock_search_news",
-        lambda topic, max_news=20: {"items": [
-            {"title": "英伟达芯片订单增长", "content": "订单额超50亿美元", "source": "测试社", "publish_time": "2026-11-19"},
-        ]},
-    )
-
-
-class TestTopicAnalysisPath:
-    def test_no_llm_is_no_llm(self, mock_news):
-        result = svc.analyze_topic_research("英伟达", llm=None, retriever=None, kb_built=False)
-        assert result["analysis_path"] == "no_llm"
-
-    def test_json_success_is_llm_json(self, mock_news, stub_caller):
-        stub_caller.json_result = {
-            "verdict": "bullish", "confidence": "medium",
-            "verdict_reasoning": "订单增长支撑利好",
-            "sub_topics": [{"name": "芯片订单", "sentiment": "positive",
-                            "summary": "订单增长", "evidence": "订单额超50亿美元"}],
-            "analysis": "调研正文",
-        }
-        result = svc.analyze_topic_research("英伟达", llm=object(), retriever=None, kb_built=False)
-        assert result["analysis_path"] == "llm_json"
 
 
 # ===================== _attach_provenance：出处声明 =====================

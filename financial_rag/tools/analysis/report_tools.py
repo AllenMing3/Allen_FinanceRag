@@ -203,9 +203,9 @@ def render_analysis_markdown(
     """将结构化分析结果渲染为 Markdown（纯函数，无 LLM）。
 
     Args:
-        kind: 渲染类型 — news / topic / report / event
-        structured: 深度分析结构化输出（news / topic）
-        analysis_text: 综合分析正文（news / topic）
+        kind: 渲染类型 — news / report / event
+        structured: 深度分析结构化输出（news）
+        analysis_text: 综合分析正文（news）
         report: synthesize_report 的报告 JSON（report）
         sources: 来源列表（report）
         event_data: 事件影响分析结果（event）
@@ -213,8 +213,6 @@ def render_analysis_markdown(
     structured = structured or {}
     if kind == "news":
         return _render_structured_news(structured, analysis_text)
-    if kind == "topic":
-        return _render_structured_topic(structured, analysis_text)
     if kind == "report":
         return _render_report_markdown(report or {}, sources or [])
     if kind == "event":
@@ -371,63 +369,6 @@ def _render_structured_news(structured: Dict, analysis_text: str) -> str:
     return "\n".join(lines)
 
 
-def _render_structured_topic(structured: Dict, analysis_text: str) -> str:
-    """将深度话题调研结构化数据渲染为 Markdown"""
-    lines = []
-    verdict = structured.get("verdict", "N/A")
-    trend = structured.get("sentiment_trend", "unknown")
-    trend_icon = {"improving": "📈", "deteriorating": "📉", "stable": "➡️", "mixed": "↕️"}.get(trend, "❓")
-    lines.append(f"## 话题调研: {verdict} (情绪趋势: {trend_icon} {trend})\n")
-
-    # 子话题
-    subs = structured.get("sub_topics", [])
-    if subs:
-        lines.append("### 子话题聚类\n")
-        for s in subs:
-            sent = {"positive": "🟢", "negative": "🔴", "neutral": "🟡"}.get(s.get("sentiment", ""), "⚪")
-            lines.append(f"- {sent} **{s.get('name', '')}**: {s.get('summary', '')}")
-        lines.append("")
-
-    # 关键参与者
-    players = structured.get("key_players", [])
-    if players:
-        lines.append("### 关键参与者\n")
-        lines.append("| 名称 | 角色 | 提及次数 |")
-        lines.append("|------|------|---------|")
-        for p in players:
-            lines.append(f"| {p.get('name', '')} | {p.get('role', '')} | {p.get('mentions', 0)} |")
-        lines.append("")
-
-    # 综合分析
-    if analysis_text:
-        lines.append("### 综合分析\n")
-        lines.append(analysis_text + "\n")
-
-    # 投资启示
-    implication = structured.get("investment_implication", "")
-    if implication:
-        lines.append("### 投资启示\n")
-        lines.append(implication + "\n")
-
-    # 反向信号
-    contra = structured.get("contrarian_signals", [])
-    if contra:
-        lines.append("### 反向信号\n")
-        for c in contra:
-            lines.append(f"- 🔍 {c}")
-        lines.append("")
-
-    # 风险
-    risks = structured.get("risks", [])
-    if risks:
-        lines.append("### 风险提示\n")
-        for r in risks:
-            lines.append(f"- ⚠️ {r}")
-        lines.append("")
-
-    return "\n".join(lines)
-
-
 def _format_event_answer(data: Dict) -> str:
     """事件影响分析格式化"""
     lines = []
@@ -459,12 +400,12 @@ def _format_event_answer(data: Dict) -> str:
 
 RENDER_ANALYSIS_MARKDOWN_TOOL = FunctionDef(
     name="render_analysis_markdown",
-    description="将结构化分析结果渲染为 Markdown。kind: news(新闻研判) / topic(话题调研) / report(综合报告) / event(事件影响)。",
+    description="将结构化分析结果渲染为 Markdown。kind: news(新闻研判) / report(综合报告) / event(事件影响)。",
     parameters={
         "type": "object",
         "properties": {
-            "kind": {"type": "string", "description": "渲染类型: news / topic / report / event", "default": "news"},
-            "structured": {"type": "object", "description": "深度分析结构化输出（news / topic）"},
+            "kind": {"type": "string", "description": "渲染类型: news / report / event", "default": "news"},
+            "structured": {"type": "object", "description": "深度分析结构化输出（news）"},
             "analysis_text": {"type": "string", "description": "综合分析正文", "default": ""},
             "report": {"type": "object", "description": "synthesize_report 的报告 JSON（report）"},
             "sources": {"type": "array", "description": "来源列表（report）"},

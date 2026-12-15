@@ -3,7 +3,6 @@
 
 解决 agent 链和 service 层深度断裂问题:
 - analyze_news_deep: 封装 analyze_news_text，返回结构化多维分析
-- analyze_topic_deep: 封装 analyze_topic_research，返回结构化话题调研
 """
 import logging
 from typing import Dict, Any, Optional
@@ -55,35 +54,6 @@ def analyze_news_deep(
         return {"error": str(e), "structured": {}, "analysis": f"分析失败: {e}"}
 
 
-def analyze_topic_deep(
-    topic: str = "",
-    max_news: int = 20,
-) -> Dict[str, Any]:
-    """对指定话题进行深度调研: 子话题聚类 + 关键参与者 + 情绪趋势 + 反向信号。
-
-    Args:
-        topic: 调研话题关键词
-        max_news: 最大新闻抓取数
-    """
-    if not topic:
-        return {"error": "话题为空", "structured": {}}
-
-    from financial_rag.services.analysis import analyze_topic_research
-
-    try:
-        result = analyze_topic_research(
-            topic,
-            max_news=max_news,
-            llm=_analysis_refs.get("llm"),
-            retriever=_analysis_refs.get("retriever"),
-            kb_built=_analysis_refs.get("kb_built", False),
-        )
-        return result
-    except Exception as e:
-        logger.error(f"[analyze_topic_deep] 失败: {e}")
-        return {"error": str(e), "structured": {}, "analysis": f"调研失败: {e}"}
-
-
 # 工具定义
 ANALYSIS_TOOLS = [
     FunctionDef(
@@ -101,20 +71,5 @@ ANALYSIS_TOOLS = [
         callback=analyze_news_deep,
         category="analysis",
         tags=["新闻", "深度分析", "结构化", "影响评估"],
-    ),
-    FunctionDef(
-        name="analyze_topic_deep",
-        description="对指定话题进行深度调研，返回子话题聚类、关键参与者、情绪趋势、反向信号、投资启示。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "topic": {"type": "string", "description": "调研话题关键词"},
-                "max_news": {"type": "integer", "description": "最大新闻抓取数", "default": 20},
-            },
-            "required": ["topic"],
-        },
-        callback=analyze_topic_deep,
-        category="analysis",
-        tags=["话题", "调研", "结构化", "趋势"],
     ),
 ]

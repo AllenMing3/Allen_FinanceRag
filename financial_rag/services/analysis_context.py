@@ -250,19 +250,6 @@ def build_full_analysis_text(result: dict) -> str:
     if analysis_text:
         parts.append(f"综合分析：{analysis_text}")
 
-    # Sub-topics (topic research)
-    sub_topics = structured.get("sub_topics", [])
-    if sub_topics:
-        parts.append("子话题：")
-        for st in sub_topics:
-            if isinstance(st, dict):
-                parts.append(f"  - {st.get('name', '')}: {st.get('summary', '')}")
-
-    # Investment implication (topic research)
-    impl = structured.get("investment_implication", "")
-    if impl:
-        parts.append(f"投资启示：{impl}")
-
     # Risks
     risks = structured.get("risks", [])
     if risks:

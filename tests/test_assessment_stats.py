@@ -7,8 +7,8 @@
 契约：
   - call_json(return_meta=True) → (data, meta)，默认行为不变（8 处调用方零影响）
   - meta: elapsed_ms / attempts / usage 累加 / finish_reason / cache_hit / model
-  - _llm_news/_llm_topic_assessment 返回 5 元组，第 5 位 stats（path 同 analysis_path）
-  - analyze_news_text / analyze_topic_research 返回 assessment_stats（只增不改）
+  - _llm_news_assessment 返回 5 元组，第 5 位 stats（path 同 analysis_path）
+  - analyze_news_text 返回 assessment_stats（只增不改）
   - truncated = finish_reason == "length"（截断铁证，不再静默）
 
 离线约束：StubLLM 经真实 LLMCaller（进程级缓存 → 各用例 prompt 唯一防串扰）；
@@ -165,14 +165,6 @@ class TestAssessmentStats:
         assert path == "llm_json"
         assert stats["truncated"] is True
 
-    def test_topic_json_path_stats(self):
-        stub = StubLLM([_VALID_JSON])
-        verdict, structured, conf, path, stats = svc._llm_topic_assessment(
-            stub, "研判stats测试-话题JSON", [], "话题正文")
-        assert path == "llm_json"
-        assert stats["tokens"]["total_tokens"] == 150
-        assert stats["path"] == "llm_json"
-
 
 # ======================================================================
 # ①③ 端到端透出：assessment_stats 只增不改 + 无 LLM 路径也有诊断
@@ -203,24 +195,6 @@ class TestEndToEndStats:
         stats = result["assessment_stats"]
         assert stats["path"] == "llm_json"
         assert stats["tokens"]["total_tokens"] == 150
-
-    def test_topic_no_llm_path_has_stats(self, monkeypatch):
-        import importlib
-        config_mod = importlib.import_module("financial_rag.config")
-        mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
-        monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
-        monkeypatch.setattr(
-            mock_mod, "mock_search_news",
-            lambda topic, max_news=20: {"items": [
-                {"title": "端到端stats测试-话题", "content": "订单增长",
-                 "source": "测试社", "publish_time": "2026-11-21"},
-            ]})
-        result = svc.analyze_topic_research(
-            "端到端stats话题", llm=None, retriever=None, kb_built=False)
-        assert result["analysis_path"] == "no_llm"
-        stats = result["assessment_stats"]
-        assert stats["path"] == "no_llm"
-        assert stats["elapsed_ms"] >= 0
 
 
 # ======================================================================

@@ -307,42 +307,6 @@ class TestStatsContract:
         assert stats["validation_warnings"] == []
         assert stats["input_truncated"] is False
 
-    def test_topic_no_llm_has_new_fields(self, monkeypatch):
-        import importlib
-        config_mod = importlib.import_module("financial_rag.config")
-        mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
-        monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
-        monkeypatch.setattr(
-            mock_mod, "mock_search_news",
-            lambda topic, max_news=20: {"items": [
-                {"title": "校验契约测试-话题", "content": "订单增长",
-                 "source": "测试社", "publish_time": "2026-11-21"},
-            ]})
-        r = svc.analyze_topic_research("校验契约话题", llm=None,
-                                       retriever=None, kb_built=False)
-        stats = r["assessment_stats"]
-        assert stats["validation_warnings"] == []
-        assert stats["input_truncated"] is False
-
-    def test_topic_fallback_degraded(self, stub_caller, monkeypatch):
-        import importlib
-        config_mod = importlib.import_module("financial_rag.config")
-        mock_mod = importlib.import_module("financial_rag.datasources.mock_data")
-        monkeypatch.setattr(config_mod, "is_mock_enabled", lambda: True)
-        monkeypatch.setattr(
-            mock_mod, "mock_search_news",
-            lambda topic, max_news=20: {"items": [
-                {"title": "降级诚实话题", "content": "订单增长",
-                 "source": "测试社", "publish_time": "2026-11-21"},
-            ]})
-        stub_caller.json_error = ValueError("bad json")
-        stub_caller.text_content = "【判断】利好\n【置信度】中\n【综合分析】话题正文"
-        r = svc.analyze_topic_research("降级诚实话题", llm=object(),
-                                       retriever=None, kb_built=False)
-        assert r["analysis_path"] == "llm_freetext"
-        assert r["structured"]["degraded"] is True
-        assert r["structured"]["investment_implication"] != "配置 API Key 获取投资建议"
-
 
 # ======================================================================
 # ④ 回归锁定：verdict_grade 强度分层（additive 字段，全软错不重试）
@@ -351,9 +315,9 @@ class TestStatsContract:
 class TestVerdictGrade:
     def test_schema_declares_grade(self):
         from financial_rag import prompts
-        for sys_prompt in (prompts.NEWS_ASSESSMENT_SYSTEM, prompts.TOPIC_ASSESSMENT_SYSTEM):
-            assert "verdict_grade" in sys_prompt
-            assert "<verdict_grading>" in sys_prompt
+        sys_prompt = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "verdict_grade" in sys_prompt
+        assert "<verdict_grading>" in sys_prompt
 
     def test_illegal_grade_soft_ignored(self, stub_caller):
         stub_caller.json_results = [_valid_data(verdict_grade="huge")]

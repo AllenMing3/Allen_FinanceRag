@@ -137,15 +137,6 @@ class TestAssessmentPlaceholderContract:
             assert "事实清单注入样例" in out
             assert instruction in out
 
-    def test_topic_user_formats(self):
-        kwargs = dict(topic="算力话题注入", news_count=3, news_preview="- 标题",
-                      combined_text="详情注入样例")
-        for instruction in ("请输出 JSON 研判结果。", "请给出综合研判。"):
-            out = prompts.TOPIC_ASSESSMENT_USER.format(instruction=instruction, **kwargs)
-            assert "算力话题注入" in out
-            assert "详情注入样例" in out
-            assert instruction in out
-
 
 @pytest.mark.critical
 class TestAssessmentSchemaLock:
@@ -156,13 +147,6 @@ class TestAssessmentSchemaLock:
                       "event_type", "star50_impact", "next_node", "dimension", "reasoning_plan",
                       "verification", "fermentation", "chain_relation"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺字段 {field}"
-
-    def test_topic_schema_fields(self):
-        tpl = prompts.TOPIC_ASSESSMENT_SYSTEM
-        for field in ("verdict", "confidence", "sub_topics", "key_players",
-                      "sentiment_trend", "contrarian_signals",
-                      "investment_implication", "risks"):
-            assert field in tpl, f"TOPIC_ASSESSMENT 缺字段 {field}"
 
     def test_terminal_caliber_contract(self):
         """终局口径契约：fermentation 固定 30 自然日、幅度是终局累计、p_big_move 阈值 3%"""
@@ -189,18 +173,8 @@ class TestAssessmentExplainability:
         for field in ("verdict_reasoning", "confidence_reasoning", "evidence", "reasoning_plan"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺可解释性字段 {field}"
 
-    def test_topic_reasoning_fields(self):
-        tpl = prompts.TOPIC_ASSESSMENT_SYSTEM
-        for field in ("verdict_reasoning", "confidence_reasoning", "evidence"):
-            assert field in tpl, f"TOPIC_ASSESSMENT 缺可解释性字段 {field}"
-
     def test_news_evidence_verbatim_discipline(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
-        assert "逐字摘录" in tpl
-        assert "禁止编造" in tpl
-
-    def test_topic_evidence_verbatim_discipline(self):
-        tpl = prompts.TOPIC_ASSESSMENT_SYSTEM
         assert "逐字摘录" in tpl
         assert "禁止编造" in tpl
 
@@ -214,11 +188,6 @@ class TestAssessmentFallbackMarkers:
         for marker in ("【判断】", "【置信度】", "【关键信号】", "【影响分析】", "【风险提示】"):
             assert marker in tpl, f"news 降级缺标记 {marker}"
 
-    def test_topic_fallback_markers(self):
-        tpl = prompts.TOPIC_ASSESSMENT_FALLBACK_SYSTEM
-        for marker in ("【行业动态】", "【综合分析】", "【投资启示】", "【风险提示】"):
-            assert marker in tpl, f"topic 降级缺标记 {marker}"
-
 
 @pytest.mark.critical
 class TestAssessmentKBRules:
@@ -227,18 +196,10 @@ class TestAssessmentKBRules:
         assert "知识库背景" in tpl
         assert "不要标 [N]" in tpl
 
-    def test_topic_kb_text_reference_rule(self):
-        tpl = prompts.TOPIC_ASSESSMENT_SYSTEM
-        assert "知识库背景" in tpl
-        assert "不要标 [N]" in tpl
-
 
 class TestInstructionPlaceholder:
     def test_news_user_has_instruction(self):
         assert "{instruction}" in prompts.NEWS_ASSESSMENT_USER
-
-    def test_topic_user_has_instruction(self):
-        assert "{instruction}" in prompts.TOPIC_ASSESSMENT_USER
 
 
 @pytest.mark.critical

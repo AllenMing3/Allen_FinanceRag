@@ -30,7 +30,6 @@ pytestmark = pytest.mark.unit  # 全部离线：静态契约 + stub 隔离探针
 # 若改回 async def 且未把重活包进 to_thread，单请求会冻结全站（含静态资源）。
 _HEAVY_ENDPOINTS = [
     (analysis_router, "api_analyze_news"),
-    (analysis_router, "api_analyze_topic"),
     (analysis_router, "api_news"),
     (analysis_router, "api_kline"),
     (query_router, "api_pipeline"),

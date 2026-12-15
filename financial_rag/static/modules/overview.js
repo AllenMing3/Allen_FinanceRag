@@ -85,7 +85,6 @@ export const OverviewPanel = {
             <div class="intent-chain"><span class="ic-label">kline:</span> fetch_kline_report → analyze_kline → generate_kline_analysis</div>
             <div class="intent-chain"><span class="ic-label">event:</span> fetch_date_events → assess_event_impact → fetch_kline_context</div>
             <div class="intent-chain"><span class="ic-label">news:</span> analyze_news_deep (多维影响 + 关键信号 + 风险)</div>
-            <div class="intent-chain"><span class="ic-label">deep_topic:</span> analyze_topic_deep (子话题聚类 + 综合研判)</div>
             <div class="intent-chain"><span class="ic-label">general:</span> extract_metrics → extract_entities → synthesize_report</div>
           </div>
         </div>
