@@ -175,6 +175,8 @@
   font-size: var(--fs-1);
   color: var(--text2);
 }
+/* 对比模式悬浮读数要同时列多条带状态，加宽避免每行被省略号截成读不懂 */
+.gp-tip.wide { width: 312px; }
 .gp-tip-d { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .gp-tip-d span { color: var(--text3); font-weight: 400; font-size: 10px; }
 .gp-tip-v { margin-top: 3px; font-size: var(--fs-5); font-weight: 700; color: var(--gp-cyan); font-variant-numeric: tabular-nums; line-height: 1.3; }
@@ -392,6 +394,8 @@
 .gp-tip-cmp-row em { font-style: normal; font-weight: 600; flex-shrink: 0; }
 .gp-tip-cmp-row em.in { color: var(--ok); }
 .gp-tip-cmp-row em.out { color: var(--warn); }
+.gp-tip.wide .gp-tip-cmp-row { white-space: nowrap; }
+.gp-tip.wide .gp-tip-cmp-row b { max-width: 140px; }
 
 /* 对比表：列对齐才比得出来，窄屏横向滚动不挤成两行 */
 .gp-cmp {
@@ -410,12 +414,12 @@
 .gp-cmp-scroll { overflow-x: auto; }
 .gp-cmp-table { width: 100%; border-collapse: collapse; font-size: var(--fs-1); }
 .gp-cmp-table th {
-  padding: 7px var(--sp-3); text-align: left; white-space: nowrap;
+  padding: 7px 10px; text-align: left; white-space: nowrap;
   font-weight: 600; color: var(--text3); letter-spacing: .3px;
   border-bottom: 1px solid var(--border); background: var(--surface);
 }
 .gp-cmp-table td {
-  padding: 8px var(--sp-3); vertical-align: middle; white-space: nowrap;
+  padding: 8px 10px; vertical-align: middle; white-space: nowrap;
   border-bottom: 1px solid rgba(37,42,54,.7);
   color: var(--text); font-variant-numeric: tabular-nums;
 }
@@ -446,6 +450,7 @@
   .gp-readout { flex-wrap: wrap; }
   .gp-ro-act { flex-direction: row; }
   .gp-cmp-head { flex-direction: column; gap: var(--sp-2); }
+  .gp-cmp-head span { flex: 0 0 auto; }
   .gp-cmp-topic { min-width: 170px; }
 }
 

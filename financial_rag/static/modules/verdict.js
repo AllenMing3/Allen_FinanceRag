@@ -714,11 +714,11 @@ export const VerdictPanel = {
           </div>
           <!-- 行情分档对比：上涨/常规/下跌分桶战绩，量化「下跌市新闻影响多有限」+ 回调判别胜率 -->
           <div class="vd-price-detail vd-means-stats">
-            <b>🌡 行情分档对比</b> <span class="vd-chip-sub">建档时行情（20日±10%）：下跌市新闻影响多有限 + 上涨市回调判别胜率；旧条目未知单列</span>
+            <b>🌡 行情分档对比</b> <span class="vd-chip-sub">建档时行情（20日±10%）：下跌市新闻影响多有限 + 上涨市回调判别胜率；窗内漂移=终局窗末档位≠建档档 / 有窗末分档样本；旧条目未知单列</span>
             <div class="vd-means-row">
               <span class="vd-means-dim">行情分档</span>
               <span v-for="r in regimeRows(g.stat)" :key="r.key" class="vd-means-bucket">
-                {{ regimeLabel(r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.n"> · 利好 <strong>{{ pct(r.bullish_ratio) }}</strong></template><template v-if="r.reviewed"> · 裁决 {{ pct(r.hit_rate) }}</template><template v-if="r.dir_n"> · 方向 {{ pct(r.dir_hit_rate) }}（n={{ r.dir_n }}）</template><template v-if="r.bull_n"> · 利好实际中位 <strong>{{ fmt2(r.bull_actual_median_pct) }}%</strong>（n={{ r.bull_n }}）</template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><template v-if="r.excess_n"> · β超额 {{ pct(r.excess_in_range_rate) }}（n={{ r.excess_n }}）</template><template v-if="r.tv_n"> · 回调判别 {{ pct(r.tv_hit_rate) }}（n={{ r.tv_n }}）</template><span v-if="!r.n" class="vd-chip-sub"> 样本不足</span>
+                {{ regimeLabel(r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.n"> · 利好 <strong>{{ pct(r.bullish_ratio) }}</strong></template><template v-if="r.reviewed"> · 裁决 {{ pct(r.hit_rate) }}</template><template v-if="r.dir_n"> · 方向 {{ pct(r.dir_hit_rate) }}（n={{ r.dir_n }}）</template><template v-if="r.bull_n"> · 利好实际中位 <strong>{{ fmt2(r.bull_actual_median_pct) }}%</strong>（n={{ r.bull_n }}）</template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><template v-if="r.excess_n"> · β超额 {{ pct(r.excess_in_range_rate) }}（n={{ r.excess_n }}）</template><template v-if="r.tv_n"> · 回调判别 {{ pct(r.tv_hit_rate) }}（n={{ r.tv_n }}）</template><template v-if="r.end_n"> · 窗内漂移 {{ r.migrated_n }}/{{ r.end_n }}</template><span v-if="!r.n" class="vd-chip-sub"> 样本不足</span>
               </span>
             </div>
           </div>

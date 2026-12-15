@@ -356,6 +356,15 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
     if source == "mock":
         note += "；当前指数为模拟数据（source=mock），仅演示验证能力，接入每日数据后转真实口径"
 
+    # 窗末行情分档（2026-12-15）：终局窗走完后按窗末当日重算分档，供「窗内 regime 迁移」统计。
+    # 只读真实 feed；feed 不足/未覆盖 → 返回 unknown，统计侧忽略（诚实缺席）。
+    regime_end = None
+    if do_mag_check and window_complete:
+        try:
+            regime_end = market.market_regime(as_of=end_row["date"].strftime("%Y-%m-%d"))
+        except Exception as e:
+            logger.warning(f"[price_ref] 窗末行情分档计算失败: {e}")
+
     return {
         "available": True,
         "phase": phase,
@@ -380,6 +389,8 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         "trade_check": trade_check,
         # 回调vs反转判别对账（仅上涨市建档条目有 trend_view）：与幅度同窗同纪律
         "trend_view_check": _trend_view_check(entry, change_pct, window_complete) if do_mag_check else None,
+        # 窗末行情分档快照（仅终局窗走完时有）：统计窗内 regime 迁移，不被建档时快照误导
+        "regime_end": regime_end,
         "fetched_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
         "note": note,
     }

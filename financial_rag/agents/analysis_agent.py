@@ -234,6 +234,10 @@ class AnalysisAgent(BaseAgent):
                 "next_node": result.get("next_node"),
                 # 判断增强：历史同类佐证（台账实证）；reasoning_plan 随 structured 透传
                 "historical_cases": result.get("historical_cases", []),
+                # 行情分档/成交额快照（2026-12-15 修复）：此前 agent 链丢弃 → 生产建档
+                # regime 恒 unknown、下跌警示/上涨趋势判别前端不可见
+                "market_regime": result.get("market_regime", ""),
+                "market_turnover": result.get("market_turnover"),
             },
             context_updates={
                 "final_answer": markdown,

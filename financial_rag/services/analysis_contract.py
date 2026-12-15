@@ -332,7 +332,8 @@ def _check_trend_view(data: dict, warns: list) -> None:
     """校验 trend_view 回调vs反转判别（2026-12-14，additive 可选字段，全软错不重试）。
 
     只认 pullback/reversal/uncertain；非法→警告+置 null。
-    仅单边上涨行情要求必填（prompt 约束）；其他行情 null 是常态，缺失不报错。
+    仅单边上涨且本条为利空/回调信号时要求填写（prompt 约束，建档侧另有硬兜底）；
+    其他行情/利好/中性 null 是常态，缺失不报错。
     """
     tv = data.get("trend_view")
     if tv is None:

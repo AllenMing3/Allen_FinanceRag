@@ -21,6 +21,11 @@ const IMPACT_DIMS = [
 
 const TREND_LABELS = { improving: '回暖', deteriorating: '恶化', stable: '稳定', mixed: '分化' };
 
+// 行情分档（2026-12-15）：结果页显式展示当前行情档 + 下跌警示不依赖节奏卡；
+// trend_view 只在单边上涨且本条为利空/回调信号时非空
+const REGIME_LABELS = { up: '📈 单边上涨', range: '〰️ 常规震荡', down: '📉 单边下跌' };
+const TREND_VIEW_LABELS = { pullback: '↩️ 回调·二次启动', reversal: '⚠️ 趋势反转', uncertain: '❓ 证据不足' };
+
 // 阶段提示用用户语言（定时推进的软进度，不宣称与后端实际步骤一一对应）；内部机制（检索/融合/护栏）不暴露
 const NEWS_STEPS = ['正在读懂新闻，找出关键信息...', '正在核对背景与历史研判...', '正在形成影响研判...', '正在整理结论与验证窗口...'];
 const TOPIC_STEPS = ['正在理解调研话题...', '正在搜集近期新闻...', '正在核对背景资料...', '正在汇总成调研报告...'];
@@ -321,6 +326,11 @@ export const AnalyzePanel = {
 
     // 结论卡一句话：幅度依据优先，其次判定依据首句
     const heroLine = (d) => firstSentence((d.star50_impact || {}).basis, 110) || firstSentence(sOf(d).verdict_reasoning, 110);
+    const regimeOf = (d) => { const r = d && d.market_regime; return (r === 'up' || r === 'range' || r === 'down') ? r : ''; };
+    const tvOf = (d) => {
+      const tv = sOf(d).trend_view;
+      return (tv && (tv.stance === 'pullback' || tv.stance === 'reversal' || tv.stance === 'uncertain')) ? tv : null;
+    };
     // 影响可信度的异常压成一行（明细在技术明细里，不在正文铺开）
     const heroFlags = (d) => {
       const st = d.assessment_stats || {}, out = [];
@@ -339,12 +349,12 @@ export const AnalyzePanel = {
       newsText, newsQuery, newsRegion, newsLoading, newsStep, newsResult, newsError, analyzeNews,
       topicInput, topicCount, topicLoading, topicStep, topicResult, topicError, analyzeTopic,
       history, historyError, loadHistory,
-      IMPACT_DIMS, TREND_LABELS,
+      IMPACT_DIMS, TREND_LABELS, REGIME_LABELS, TREND_VIEW_LABELS,
       sOf, magOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow, sentColor,
       chainRelOf, chainMeta, chainPrior,
       histType, histColor, secs, gotoPanel, heroStyle, hasAction, dirColor, hasTopicSide,
       openSec, allOpen, techOpen, isOpen, toggleSec, jumpSec, openTech, backToTop,
-      newsSections, topicSections, heroLine, heroFlags,
+      newsSections, topicSections, heroLine, heroFlags, regimeOf, tvOf,
     };
   },
   components: { AzSection, AzClamp },
@@ -403,6 +413,7 @@ export const AnalyzePanel = {
             <verdict-badge :value="newsResult.assessment" :grade="sOf(newsResult).verdict_grade || ''"></verdict-badge>
             <span v-if="newsResult.materiality && newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
             <span v-if="newsResult.materiality" class="az-chip" :style="{ color: newsResult.materiality.is_material ? 'var(--ok)' : 'var(--text3)' }">{{ newsResult.materiality.is_material ? '重大节点' : '非重大' }} {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
+            <span v-if="regimeOf(newsResult)" class="az-chip" :style="{ color: regimeOf(newsResult) === 'down' ? 'var(--danger)' : regimeOf(newsResult) === 'up' ? 'var(--ok)' : 'var(--text3)' }" title="建档时行情分档（近20日涨跌±10%）；单边下跌建议仓位封顶 25%">{{ REGIME_LABELS[regimeOf(newsResult)] }}</span>
           </div>
       
           <template v-if="magOf(newsResult)">
@@ -412,6 +423,9 @@ export const AnalyzePanel = {
           <div v-else class="az-minor-note">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不进复盘台账）</div>
       
           <div v-if="heroLine(newsResult)" class="az-hero-line">{{ heroLine(newsResult) }}</div>
+
+          <div v-if="regimeOf(newsResult) === 'down'" class="az-regime-note az-regime-down">⚠️ 当前单边下跌行情：建议仓位封顶 25%，勿因单条利好重仓抄底</div>
+          <div v-else-if="tvOf(newsResult)" class="az-regime-note">📈 单边上涨 · 趋势判别：{{ TREND_VIEW_LABELS[tvOf(newsResult).stance] || tvOf(newsResult).stance }}<template v-if="tvOf(newsResult).basis"> · {{ tvOf(newsResult).basis }}</template></div>
       
           <div v-if="heroFlags(newsResult).length" class="az-flags">
             <span>⚠️ {{ heroFlags(newsResult).join(' · ') }}</span>

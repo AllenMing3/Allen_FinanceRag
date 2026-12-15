@@ -189,6 +189,9 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "topic": data.get("topic"),
         "news_count": data.get("news_count"),
         "news": data.get("news"),
+        # 行情分档/成交额快照（2026-12-15）：随 agent 链透传，供下跌警示/建档 regime/前端展示
+        "market_regime": data.get("market_regime", ""),
+        "market_turnover": data.get("market_turnover"),
     }
 
 

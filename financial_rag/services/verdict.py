@@ -664,6 +664,8 @@ def regime_stats(entries: list) -> dict:
     进分母，uncertain/pending 不算）：correct=窗末累计涨跌与判别一致。
     2026-12-14 review 补齐「下跌市密集利好实际效果」直接数字：自动方向命中率
     （direction_match，不依赖人工裁决）+ 利好样本窗末实际涨跌中位数（bull_actual_median_pct）。
+    2026-12-15：加窗内 regime 迁移（end_n=有窗末分档样本数，migrated_n=窗末档≠建档档），
+    窗末分档由结算侧写入 price_ref.regime_end（仅终局窗走完时）。
     固定行序 up→range→down→unknown；旧条目无 market_regime 归 unknown 单列不回填；
     无样本比率全 None，零编造。
     """
@@ -672,7 +674,8 @@ def regime_stats(entries: list) -> dict:
                    "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0,
                    "mag_x_n": 0, "mag_x_in": 0,
                    "dir_n": 0, "dir_hit": 0, "bull_actuals": [],
-                   "tv_n": 0, "tv_correct": 0} for k in order}
+                   "tv_n": 0, "tv_correct": 0,
+                   "end_n": 0, "migrated_n": 0} for k in order}
     for e in entries:
         key = e.get("market_regime") or "unknown"
         if key not in buckets:
@@ -710,6 +713,15 @@ def regime_stats(entries: list) -> dict:
             s["tv_n"] += 1
             if tv["outcome"] == "correct":
                 s["tv_correct"] += 1
+        # 窗内 regime 迁移（2026-12-15）：建档时有效档位 + 窗末分档已知的终局样本
+        re_end = ref.get("regime_end")
+        if (key in ("up", "range", "down")
+                and ref.get("available") and ref.get("window_complete")
+                and isinstance(re_end, dict)
+                and re_end.get("regime") in ("up", "range", "down")):
+            s["end_n"] += 1
+            if re_end["regime"] != key:
+                s["migrated_n"] += 1
     rows = []
     for key in order:
         s = buckets[key]
@@ -736,6 +748,8 @@ def regime_stats(entries: list) -> dict:
             "bull_actual_median_pct": bull_med,
             "tv_n": s["tv_n"],
             "tv_hit_rate": round(s["tv_correct"] / s["tv_n"], 4) if s["tv_n"] else None,
+            "end_n": s["end_n"],
+            "migrated_n": s["migrated_n"],
         })
     return {"rows": rows}
 
@@ -1252,8 +1266,11 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "source_region": region,
         # 建档时行情分档（2026-12-14）：up/range/down/unknown，供下跌仓位封顶与分行情战绩
         "market_regime": regime,
-        # 单边上涨市的回调vs反转判别（LLM 输出软校验）；其他行情 null
-        "trend_view": structured.get("trend_view"),
+        # 单边上涨市的回调vs反转判别（LLM 输出软校验）；2026-12-15 硬兜底：
+        # 仅 up 市利空/回调信号保留，其他行情或利好/中性强制 null（不污染 tv_hit_rate）
+        "trend_view": (structured.get("trend_view")
+                       if regime == "up" and (structured.get("verdict") or assessment or "") == "bearish"
+                       else None),
         # 图谱页签用的结构化底料（additive）：原文信号 + 四维影响。
         # 缺失/降级时落空容器，前端据此诚实降级为「事件 → 指数」两层，不补造节点。
         "key_signals": structured.get("key_signals") or [],

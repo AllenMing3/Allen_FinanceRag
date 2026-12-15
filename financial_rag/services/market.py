@@ -208,17 +208,21 @@ REGIME_THRESHOLD_PCT = 10.0
 
 
 def market_regime(index_code: str = DEFAULT_INDEX, lookback: int = 20,
-                  path: Optional[str] = None) -> dict:
+                  path: Optional[str] = None, as_of: Optional[str] = None) -> dict:
     """行情分档快照：up(单边上涨)/range(常规)/down(单边下跌)/unknown(数据不足)。
 
     只读真实 feed（不走 get_index_kline，避免 mock 兜底判档）；要求完整
     lookback+1 行，不足返回 unknown——宁可诚实说「判不了」，不给短窗假分档。
     分档决定研判任务重点与仓位上限，不直接改融合数学。
+    as_of：截止日（YYYY-MM-DD），只用该日及之前的收盘重算分档——供结算时
+    取「窗末分档」统计窗内 regime 迁移（2026-12-15）；缺省取 feed 最新。
     """
     feed = _load_feed(path or MARKET_FEED_PATH)
     rows = sorted((r for r in feed.get(index_code, [])
                    if r.get("date") and r.get("close") is not None),
                   key=lambda x: x["date"])
+    if as_of:
+        rows = [r for r in rows if r["date"] <= as_of]
     name = INDEX_NAMES.get(index_code, index_code)
     base = {"index_code": index_code, "index_name": name}
     if len(rows) < lookback + 1:

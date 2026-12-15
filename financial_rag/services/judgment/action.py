@@ -28,7 +28,8 @@ def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -
     未达重大门槛（无幅度）或方向中性 → 返回 None（诚实缺席，不给节奏参考）。
 
     regime：建档时行情分档（缺省 "" 旧行为不变）；down 时首条显式警示保护仓位
-    （2026-12-14 review 修复：不能只后台默默封顶，要告诉用户）。
+    （2026-12-14 review 修复：不能只后台默默封顶，要告诉用户）；up 时把 trend_view
+    回调vs反转判别翻译进节奏卡首条（2026-12-15）。
     """
     structured = structured or {}
     impact = impact or {}
@@ -78,6 +79,16 @@ def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -
     # 单边下跌市：显式保护仓位警示（分析照常，仓位纪律优先于置信度）
     if regime == "down":
         watch_items.insert(0, "⚠️ 当前单边下跌行情：保护好仓位，建议仓位已封顶 25%，勿因单条利好重仓抄底")
+    # 单边上涨市：trend_view 判别（回调vs反转）翻译进节奏卡（2026-12-15）
+    elif regime == "up":
+        tv = structured.get("trend_view") if isinstance(structured.get("trend_view"), dict) else {}
+        stance = tv.get("stance")
+        if stance == "pullback":
+            watch_items.insert(0, "📈 当前单边上涨行情 · 判为上涨途中回调（二次启动）：不因单条利空轻减仓，回调是观察窗口")
+        elif stance == "reversal":
+            watch_items.insert(0, "⚠️ 当前单边上涨行情 · 判为趋势反转开始：单条利空可能开启反转，注意减仓节奏，勿逢跌加仓")
+        elif stance == "uncertain":
+            watch_items.insert(0, "📈 当前单边上涨行情 · 回调vs反转证据不足：按中性节奏处理，勿追高也勿激进拗底")
     if n_days:
         watch_items.append(
             f"约 {n_days} 个{n_unit}后有下一个节点" + (f"（{n_event}）" if n_event else "")
