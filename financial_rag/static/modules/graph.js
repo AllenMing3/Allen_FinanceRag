@@ -337,10 +337,48 @@ export const GraphPanel = {
       return `${(s.win_rate * 100).toFixed(0)}% · 触及 ${s.n_hit} / 未触 ${s.n_miss} / 进行中 ${s.n_pending}`;
     });
 
-    // ── 里程碑：只来自台账真实字段 ──
-    // 里程碑历史胜率：读后端已聚合的里程碑对账（同口径，仅有样本时显示，零编造）
-    const phaseHit = (phase) => {
+    // ── 事件链组：与复盘台账同口径（chain / chain_links 用并查集求连通分量）──
+    // 复盘把一条链合成一张故事线卡片；时间线同样把整条链的里程碑合画在一张图里，不拆成多张
+    const chainGroups = computed(() => {
+      const es = entries.value;
+      const idx = new Map(es.map((e, i) => [e.id, i]));
+      const parent = es.map((_, i) => i);
+      const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+      const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
+      for (let i = 0; i < es.length; i++) {
+        const rid = ((es[i].chain || {}).related_verdict_id);
+        if (rid && idx.has(rid)) union(i, idx.get(rid));
+        for (const l of (es[i].chain_links || [])) if (idx.has(l.id)) union(i, idx.get(l.id));
+      }
+      const byRoot = new Map();
+      es.forEach((e, i) => { const r = find(i); if (!byRoot.has(r)) byRoot.set(r, []); byRoot.get(r).push(e); });
+      return [...byRoot.values()].map((list) => {
+        const members = [...list].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')
+          || String(a.id).localeCompare(String(b.id)));
+        return { key: members[0].id, members, multi: members.length > 1 };
+      });
+    });
+    const chainGroup = computed(() => {
       const e = entry.value;
+      return e ? (chainGroups.value.find((g) => g.members.some((m) => m.id === e.id)) || null) : null;
+    });
+    // 链上条目对前情的关系：先读自身 chain，反向兜底从组内 chain_links 读回（与复盘链组同口径）
+    function relationOf(group, m) {
+      const c = m.chain || {};
+      let rel = c.relation, reason = c.reason || '';
+      if (!rel) {
+        for (const p of ((group && group.members) || [])) {
+          const l = (p.chain_links || []).find((x) => x.id === m.id);
+          if (l) { rel = l.relation; reason = l.reason || ''; break; }
+        }
+      }
+      return { rel: rel || 'independent', reason };
+    }
+
+    // ── 里程碑：只来自台账真实字段；单条模式按事件链组合并整组条目 ──
+    // 里程碑历史胜率：读后端已聚合的里程碑对账（同口径，仅有样本时显示，零编造）
+    const phaseHit = (phase, e0) => {
+      const e = e0 || entry.value;
       const cal = summary.value && summary.value.by_caliber;
       const m = e && cal && cal[e.caliber] && cal[e.caliber].milestones;
       const s = m && m[phase];
@@ -351,58 +389,96 @@ export const GraphPanel = {
       if (view.compare) return [];   // 对比模式只画带与锚点，逐条里程碑/判据回单条模式看
       const e = entry.value;
       if (!e) return [];
-      const out = [];
-      const created = toUTC(e.created_at);
-      const push = (o) => { if (o.t !== null && o.t !== undefined) out.push(o); };
-      push({ id: 'anchor', kind: 'anchor', t: created, label: '建档', sub: e.topic || clip(e.news_excerpt, 14), color: C.anchor,
-        detail: { 标题: e.topic || clip(e.news_excerpt, 60), 判定: `${VERDICT[e.verdict] || e.verdict || '—'}${e.verdict_grade ? ' · ' + (GRADE[e.verdict_grade] || e.verdict_grade) : ''}`,
-          事件类型: (e.materiality && (e.materiality.event_label || e.materiality.event_type)) || '—',
-          重大性: e.materiality ? `${e.materiality.score} / ${e.materiality.threshold} 分` : '—',
-          原文: clip(e.news_excerpt, 150) } });
-      const obs = toUTC(e.due_at);
-      const obsHit = phaseHit('reaction');
-      if (obs !== null) push({ id: 'obs', kind: 'due', t: obs, label: '观察窗到期', sub: obsHit || '过程观察 · 不计对错', color: C.flat,
-        detail: { 判据: clip((e.verification && e.verification.criteria) || '（未给判据）', 150), 窗口: e.verification ? `${e.verification.horizon_days} ${e.verification.horizon_type === 'trading' ? '交易日' : '自然日'}` : '—', 说明: '短期反应只看市场是否即时定价，不作为判对判错依据',
-          历史区间命中: obsHit ? `${obsHit}（数据化，同口径）` : '尚无样本——到窗后拉行情即可积累' } });
-      const nn = e.next_node;
-      if (nn && num(nn.in_days) !== null && nn.event) {
-        const h = addHorizon(created, nn.in_days, nn.horizon_type, cal.value);
-        push({ id: 'node', kind: 'node', t: h.t, label: '下一节点', sub: clip(nn.event, 16), color: C.node, estimate: h.estimate,
-          detail: { 事件: nn.event, 届时判据: clip(nn.criteria || '（未给）', 150), 依据: clip(nn.basis || '—', 120),
-            维度: nn.dimension || (nn.source === 'fallback' ? '系统兜底' : '—'),
-            窗口: `${nn.in_days} ${nn.horizon_type === 'trading' ? '交易日' : '自然日'}${h.estimate ? '（日历外，工作日近似）' : ''}`,
-            原文依据: clip(nn.evidence || '', 120) } });
+      const grp = chainGroup.value;
+      const members = grp ? grp.members : [e];
+      const raw = [];
+      const push = (o) => { if (o.t !== null && o.t !== undefined) raw.push(o); };
+      const mtag = (m) => clip(m.topic || m.news_excerpt || m.id, 22);
+      for (const m of members) {
+        const isCur = m.id === e.id;
+        const created = toUTC(m.created_at);
+        const rel = isCur ? null : relationOf(grp, m);
+        const relTag = isCur ? '' : (rel.rel === 'independent' ? '相关但独立' : `${RELATION[rel.rel] || rel.rel}前情`);
+        const relLabel = isCur ? '建档' : `链上 · ${rel.rel === 'independent' ? '独立' : (RELATION[rel.rel] || rel.rel)}`;
+        const anchorDet = {
+          标题: m.topic || clip(m.news_excerpt, 60),
+          判定: `${VERDICT[m.verdict] || m.verdict || '—'}${m.verdict_grade ? ' · ' + (GRADE[m.verdict_grade] || m.verdict_grade) : ''}`,
+          事件类型: (m.materiality && (m.materiality.event_label || m.materiality.event_type)) || '—',
+          重大性: m.materiality ? `${m.materiality.score} / ${m.materiality.threshold} 分` : '—',
+          原文: clip(m.news_excerpt, 150),
+        };
+        if (!isCur) anchorDet.链上关系 = relTag + (rel.reason ? ' · ' + rel.reason : '');
+        push({ id: isCur ? 'anchor' : `mem-${m.id}`, kind: isCur ? 'anchor' : 'chain', t: created,
+          label: relLabel, sub: m.topic || clip(m.news_excerpt, 14), color: isCur ? C.anchor : C.chain,
+          memberId: m.id, memberTitle: mtag(m), memberRel: relTag, baseLabel: relLabel,
+          goto: isCur ? '' : m.id, detail: anchorDet });
+        const obs = toUTC(m.due_at);
+        const obsHit = phaseHit('reaction', m);
+        if (obs !== null) push({ id: `obs-${m.id}`, kind: 'due', t: obs, label: '观察窗到期', sub: obsHit || '过程观察 · 不计对错', color: C.flat,
+          memberId: m.id, memberTitle: mtag(m), baseLabel: '观察窗到期',
+          detail: { 归属: mtag(m), 判据: clip((m.verification && m.verification.criteria) || '（未给判据）', 150),
+            窗口: m.verification ? `${m.verification.horizon_days} ${m.verification.horizon_type === 'trading' ? '交易日' : '自然日'}` : '—',
+            说明: '短期反应只看市场是否即时定价，不作为判对判错依据',
+            历史区间命中: obsHit ? `${obsHit}（数据化，同口径）` : '尚无样本——到窗后拉行情即可积累' } });
+        const nn = m.next_node;
+        if (nn && num(nn.in_days) !== null && nn.event) {
+          const h = addHorizon(created, nn.in_days, nn.horizon_type, cal.value);
+          push({ id: `node-${m.id}`, kind: 'node', t: h.t, label: '下一节点', sub: clip(nn.event, 16), color: C.node, estimate: h.estimate,
+            memberId: m.id, memberTitle: mtag(m), baseLabel: '下一节点',
+            detail: { 归属: mtag(m), 事件: nn.event, 届时判据: clip(nn.criteria || '（未给）', 150), 依据: clip(nn.basis || '—', 120),
+              维度: nn.dimension || (nn.source === 'fallback' ? '系统兜底' : '—'),
+              窗口: `${nn.in_days} ${nn.horizon_type === 'trading' ? '交易日' : '自然日'}${h.estimate ? '（日历外，工作日近似）' : ''}`,
+              原文依据: clip(nn.evidence || '', 120) } });
+        }
+        if (m.review && m.review.reviewed_at) {
+          push({ id: `review-${m.id}`, kind: 'review', t: toUTC(m.review.reviewed_at), label: '人工裁决', sub: REVIEW[m.review.human_verdict] || m.review.human_verdict,
+            color: m.review.human_verdict === 'correct' ? C.up : m.review.human_verdict === 'wrong' ? C.down : C.review,
+            memberId: m.id, memberTitle: mtag(m), baseLabel: '人工裁决',
+            detail: { 归属: mtag(m), 裁决: REVIEW[m.review.human_verdict] || m.review.human_verdict, 备注: m.review.note || '—', 时间: m.review.reviewed_at } });
+        }
+        const term = toUTC(m.terminal_due_at || m.ferment_due_at);
+        const termHit = phaseHit('terminal', m);
+        const termLeft = m.terminal_days_left !== undefined && m.terminal_days_left !== null ? m.terminal_days_left : m.ferment_days_left;
+        if (term !== null) push({ id: `terminal-${m.id}`, kind: 'terminal', t: term, label: '终局结算', sub: termHit || `剩 ${termLeft} 天`,
+          color: C.due, memberId: m.id, memberTitle: mtag(m), baseLabel: '终局结算',
+          detail: { 归属: mtag(m), 兑现判据: clip((m.fermentation && m.fermentation.criteria) || '（未给判据）', 150),
+            窗口: m.fermentation ? `${m.fermentation.horizon_days} 自然日` : '—',
+            剩余: `${termLeft} 天`,
+            口径: m.caliber === 'terminal' ? '终局结算（主口径）' : '旧短期口径 reaction_v1',
+            历史区间命中: termHit ? `${termHit}（数据化，同口径）` : '尚无样本——终局窗到期后拉行情即可积累',
+            说明: '裁决与幅度对账只在终局日做；涨跌不等于判断对错，裁决权在人' } });
       }
-      const byId = {};
-      for (const x of entries.value) byId[x.id] = x;
-      if (e.chain && e.chain.related_verdict_id) {
-        const r = byId[e.chain.related_verdict_id];
-        push({ id: 'chain', kind: 'chain', t: toUTC(r ? r.created_at : null), label: '前情事件', sub: r ? clip(r.topic || r.news_excerpt, 14) : e.chain.related_verdict_id,
-          color: C.chain, relation: e.chain.relation, goto: e.chain.related_verdict_id,
-          detail: { 关系: RELATION[e.chain.relation] || e.chain.relation, 理由: e.chain.reason || '—', 合并视角: e.chain.combined_view || '', 标题: r ? (r.topic || clip(r.news_excerpt, 60)) : '' } });
+      // 同日期同类的派生节点（观察窗/下一节点/终局/裁决/同日链上事件）合并成一个旗标，避免链上多条挤成一团；
+      // 当前条目的建档旗标保留原样，其余建档按链上事件逐条或同日合并
+      const merged = [];
+      const byKey = new Map();
+      const titleOf = (x) => (x.memberRel ? `${x.memberTitle}（${x.memberRel}）` : x.memberTitle);
+      for (const o of raw) {
+        if (o.kind === 'anchor') { merged.push(o); continue; }
+        const k = `${o.kind}|${o.t}`;
+        const hit = byKey.get(k);
+        if (!hit) {
+          o._titles = [titleOf(o)];
+          o._subs = [o.sub];
+          byKey.set(k, o);
+          merged.push(o);
+        } else {
+          hit._titles.push(titleOf(o));
+          hit._subs.push(o.sub);
+          const n = hit._titles.length;
+          hit.label = hit.kind === 'chain' ? `链上事件 ×${n}` : `${hit.baseLabel} ×${n}`;
+          hit.sub = `${n} 条研判`;
+          const uniq = [...new Set(hit._subs)];
+          hit.detail = { ...hit.detail, 涉及条目: hit._titles.join('；'),
+            ...(uniq.length > 1 ? { 各条要点: uniq.join('；') } : {}) };
+          hit.goto = '';
+        }
       }
-      for (const l of (e.chain_links || [])) {
-        const r = byId[l.id];
-        push({ id: `link-${l.id}`, kind: 'chain', t: toUTC(l.created_at || (r && r.created_at)), label: '关联事件', sub: r ? clip(r.topic || r.news_excerpt, 14) : l.id,
-          color: C.chain, relation: l.relation, goto: l.id,
-          detail: { 关系: RELATION[l.relation] || l.relation, 标题: r ? (r.topic || clip(r.news_excerpt, 60)) : '', 说明: '观察期内新事件串联前情；已裁决条目也可关联，不影响命中率' } });
+      for (const o of merged) {
+        delete o._titles; delete o._subs; delete o.memberId; delete o.memberTitle;
+        delete o.memberRel; delete o.baseLabel;
       }
-      if (e.review && e.review.reviewed_at) {
-        push({ id: 'review', kind: 'review', t: toUTC(e.review.reviewed_at), label: '人工裁决', sub: REVIEW[e.review.human_verdict] || e.review.human_verdict,
-          color: e.review.human_verdict === 'correct' ? C.up : e.review.human_verdict === 'wrong' ? C.down : C.review,
-          detail: { 裁决: REVIEW[e.review.human_verdict] || e.review.human_verdict, 备注: e.review.note || '—', 时间: e.review.reviewed_at } });
-      }
-      const term = toUTC(e.terminal_due_at || e.ferment_due_at);
-      const termHit = phaseHit('terminal');
-      const termLeft = e.terminal_days_left !== undefined && e.terminal_days_left !== null ? e.terminal_days_left : e.ferment_days_left;
-      if (term !== null) push({ id: 'terminal', kind: 'terminal', t: term, label: '终局结算', sub: termHit || `剩 ${termLeft} 天`,
-        color: C.due, detail: { 兑现判据: clip((e.fermentation && e.fermentation.criteria) || '（未给判据）', 150),
-          窗口: e.fermentation ? `${e.fermentation.horizon_days} 自然日` : '—',
-          剩余: `${termLeft} 天`,
-          口径: e.caliber === 'terminal' ? '终局结算（主口径）' : '旧短期口径 reaction_v1',
-          历史区间命中: termHit ? `${termHit}（数据化，同口径）` : '尚无样本——终局窗到期后拉行情即可积累',
-          说明: '裁决与幅度对账只在终局日做；涨跌不等于判断对错，裁决权在人' } });
-      return out.sort((a, b) => a.t - b.t);
+      return merged.sort((a, b) => a.t - b.t);
     });
 
     // ── 视野：默认覆盖锚点→结算日与全部点位；超上限时优先保住锚点→结算日 ──
@@ -417,6 +493,10 @@ export const GraphPanel = {
       } else {
         if (a) fts.push(a.t);
         if (tg && tg.dueT !== null) fts.push(tg.dueT);
+        // 事件链组：视野覆盖整条链的里程碑（建档/下一节点/到期/终局），否则同图多个 milestone 会被裁到屏外
+        if (chainGroup.value && chainGroup.value.multi) {
+          for (const m of milestones.value) fts.push(m.t);
+        }
       }
       const ts = fts.slice();
       for (const m of milestones.value) ts.push(m.t);
@@ -679,6 +759,8 @@ export const GraphPanel = {
         out.push({ tone: 'info', text: '幅度区间为经验基线推算（非实测）；涨跌不等于判断对错，裁决权在人。逐条判据/里程碑/买卖点请关掉对比开关回单条模式看。' });
         return out;
       }
+      const grp = chainGroup.value;
+      if (grp && grp.multi) out.push({ tone: 'info', text: `当前条目属于事件链组（共 ${grp.members.length} 条）：整条链的里程碑已合并画在同一张时间线里；点链上旗标或在「研判条目」里切到链上其他条，图不变。` });
       if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），走势与目标带对照仅供界面验证，不可当实证。到「数据层 · 行情每日登记」补真实收盘。' });
       if (tg && tg.reason) out.push({ tone: 'warn', text: tg.reason });
       if (a && a.close === null) out.push({ tone: 'warn', text: '该条研判取不到锚点收盘点位，目标带与累计变化缺席（不编造点位）。' });
@@ -1018,7 +1100,7 @@ export const GraphPanel = {
 
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
-      series, anchor, target, milestones, flags, pts, pathPre, pathPost, pathArea, band, regions,
+      series, anchor, target, milestones, chainGroups, chainGroup, flags, pts, pathPre, pathPost, pathArea, band, regions,
       compareIds, compareRows, compareBands, compareAnchors, compareMixed, compareAnchorMixed,
       focusId, sameDayDate, lastSeries,
       toggleCompare, toggleCompareId, comparePick, soloEntry, CMP_COLORS, colorOf, regionOf, cmpTag,
@@ -1036,7 +1118,7 @@ export const GraphPanel = {
     <div class="panel-header gp-head">
       <div class="gp-head-txt">
         <h2>研判时间线 <span class="gp-kicker">指数点位 · 目标带 · 里程碑</span></h2>
-        <p>这条研判之后，科创50 实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据；不画当日涨跌幅。开「多条对比」可把几个目标带摆到同一张图上比。</p>
+        <p>这条研判之后，科创50 实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据；不画当日涨跌幅。同一事件链的多条研判会合并画在同一张图里（多个里程碑同图）；开「多条对比」可把几个目标带摆到同一张图上比。</p>
       </div>
       <div class="gp-head-act">
         <span class="gp-src" :class="isMock ? 'mock' : (source === 'user_feed' ? 'real' : 'none')">
@@ -1057,7 +1139,12 @@ export const GraphPanel = {
           <label class="gp-ctl gp-ctl-entry" v-if="!view.compare">
             <span class="gp-ctl-k">研判条目</span>
             <select class="input" :value="selectedId" @change="select($event.target.value)">
-              <option v-for="e in entries" :key="e.id" :value="e.id">{{ optionLabel(e) }}</option>
+              <template v-for="g in chainGroups" :key="g.key">
+                <optgroup v-if="g.multi" :label="'事件链 · ' + g.members.length + ' 条'">
+                  <option v-for="e in g.members" :key="e.id" :value="e.id">{{ optionLabel(e) }}</option>
+                </optgroup>
+                <option v-else :value="g.members[0].id">{{ optionLabel(g.members[0]) }}</option>
+              </template>
             </select>
           </label>
           <div class="gp-ctl gp-ctl-entry" v-else>
