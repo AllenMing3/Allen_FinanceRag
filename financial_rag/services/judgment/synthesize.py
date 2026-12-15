@@ -52,24 +52,40 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     llm_event = (structured.get("event_type") or "").strip()
     if llm_event in EVENT_TYPES:
         event_type = llm_event
-    materiality = score_materiality(text, metrics, event_type)
+
+    # 前置门槛用规则分类打分（注入 prompt 的那份口径）
+    rule_materiality = score_materiality(text, metrics, rule_event)
+    materiality = (score_materiality(text, metrics, event_type)
+                   if event_type != rule_event else rule_materiality)
 
     # 前后置口径一致性（2026-12 修复）：前置门槛（注入 prompt 的那份）用规则分类，
-    # 后置采纳 LLM 事件类型；两者重大性结论翻转时留痕告警，不再静默不一致。
+    # 后置采纳 LLM 事件类型；但前置未过门槛时，后置不得仅凭 LLM 改写事件类型翻为重大
+    # （拦截侧修复 2026-12：防止低权重信息靠“换个事件类型”绕过硬门槛）。
     gate_mismatch = None
     if event_type != rule_event:
-        rule_only = score_materiality(text, metrics, rule_event)
+        rule_only = rule_materiality
         if rule_only["is_material"] != materiality["is_material"]:
+            blocked_flip = (not rule_only["is_material"]) and materiality["is_material"]
             gate_mismatch = {
                 "rule_event": rule_event, "rule_score": rule_only["score"],
                 "rule_material": rule_only["is_material"],
                 "final_event": event_type, "final_score": materiality["score"],
                 "final_material": materiality["is_material"],
+                "llm_event": llm_event,
+                "blocked_flip": blocked_flip,
             }
             logger.warning(
                 f"[Judgment] 重大性前后置口径不一致: 规则「{rule_event}」"
                 f"{rule_only['score']}分(material={rule_only['is_material']}) → "
-                f"LLM「{event_type}」{materiality['score']}分(material={materiality['is_material']})")
+                f"LLM「{event_type}」{materiality['score']}分(material={materiality['is_material']})"
+                + ("（前置未过门槛，后置翻重大被拦截，回退规则分类）" if blocked_flip else ""))
+            if blocked_flip:
+                materiality = dict(rule_only)
+                materiality["reasons"] = list(rule_only.get("reasons") or []) + [
+                    f"LLM 将事件类型改写为「{EVENT_TYPES.get(event_type, ('其他',))[0]}」"
+                    f"（{gate_mismatch['final_score']} 分）但前置规则分类「{rule_only['event_label']}」"
+                    f"未达门槛，后置不允许翻为重大"]
+                event_type = rule_event
 
     kb_support = score_kb_support(kb_sources, kb_search_info)
     rule_quality = score_rule_quality(text, metrics, structured)
@@ -107,7 +123,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "llm": {"confidence_input": confidence, "score": llm_conf,
                 "weight": w_self * (1 - w_rule_self)},
         "event": {"type": event_type, "label": EVENT_TYPES.get(event_type, ("其他",))[0],
-                  "matched_keywords": matched, "source": "llm" if llm_event in EVENT_TYPES else "rule",
+                  "matched_keywords": matched,
+                  "source": "llm" if llm_event in EVENT_TYPES and event_type == llm_event else "rule",
                   "rule_type": rule_event, "clarification": materiality.get("clarification", False)},
         "gate_mismatch": gate_mismatch,
         "contradiction": contradiction,
@@ -125,7 +142,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
 
     # 不确定度（0~1）：重大性裕度小 + 无硬数据 + LLM 缺幅度或自评低置信 → 区间诚实放宽
     # KB 佐证弱由 kb_magnitude 单独校准，不在此重复计入
-    margin_u = 1 - max(0.0, min(1.0, (materiality["score"] - MATERIALITY_THRESHOLD) / 40.0))
+    threshold = materiality.get("threshold", MATERIALITY_THRESHOLD)
+    margin_u = 1 - max(0.0, min(1.0, (materiality["score"] - threshold) / 40.0))
     quant_u = 1 - min(1.0, (materiality.get("quant_score", 0) or 0) / 30.0)
     llm_u = 1.0 if l_range is None else (LOW_CONF_LLM_U if low_conf else 0.0)
     uncertainty = round(0.5 * margin_u + 0.2 * quant_u + 0.3 * llm_u, 3)

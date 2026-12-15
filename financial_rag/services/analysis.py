@@ -166,16 +166,24 @@ def analyze_news_text(
     # 前后置门槛口径翻转（前置规则分类 vs 后置采纳 LLM 事件）→ 透出告警，不静默
     mismatch = judged["judgment_trace"].get("gate_mismatch")
     if mismatch:
-        assessment_stats["validation_warnings"].append(
-            f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
-            f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
-            f"后置采纳 LLM 事件「{mismatch['final_event']}」{mismatch['final_score']}分"
-            f"(material={mismatch['final_material']})；幅度与建档以后置为准")
+        if mismatch.get("blocked_flip"):
+            assessment_stats["validation_warnings"].append(
+                f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
+                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
+                f"LLM 改写事件「{mismatch['final_event']}」{mismatch['final_score']}分"
+                f"(material={mismatch['final_material']}) 绕过门槛已被拦截，回退规则分类")
+        else:
+            assessment_stats["validation_warnings"].append(
+                f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
+                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
+                f"后置采纳 LLM 事件「{mismatch['final_event']}」{mismatch['final_score']}分"
+                f"(material={mismatch['final_material']})；幅度与建档以后置为准")
     # grade 与重大性参考锚点脱节（major 但重大性未达门槛）→ 留痕不翻转，方向与强度仍以 LLM 为准
-    if structured.get("verdict_grade") == "major" and pre_materiality["score"] < judgment.MATERIALITY_THRESHOLD:
+    pre_threshold = pre_materiality.get("threshold", judgment.MATERIALITY_THRESHOLD)
+    if structured.get("verdict_grade") == "major" and pre_materiality["score"] < pre_threshold:
         assessment_stats["validation_warnings"].append(
             f"verdict_grade=major 但重大性仅 {pre_materiality['score']}分"
-            f"(<{judgment.MATERIALITY_THRESHOLD})，强度分层与规则锚点不一致，以 LLM 判断为准")
+            f"(<{pre_threshold})，强度分层与规则锚点不一致，以 LLM 判断为准")
     structured["event_type"] = judged["materiality"]["event_type"]
     if judged["star50_impact"]:
         # 融合后的温度覆盖 LLM 原始估计（原始值留在 judgment_trace.magnitude.llm_range）

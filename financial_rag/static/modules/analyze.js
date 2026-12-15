@@ -225,6 +225,8 @@ export const AnalyzePanel = {
     };
     const hasAction = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped
       || (d.market_turnover || {}).data_source === 'user_feed');
+    // 非重大信息（拦截侧修复 2026-12）：不参与结论卡片渲染，只展示拦截告知
+    const isMinor = (d) => !!(d && d.materiality && d.materiality.is_material === false);
     const dirColor = (dir) => dir === 'bullish' || dir === 'positive' ? 'var(--ok)'
       : dir === 'bearish' || dir === 'negative' ? 'var(--danger)' : 'var(--border-hover)';
     // ── 结果阅读：单开手风琴 + 全部展开 + 技术明细 ──
@@ -329,7 +331,7 @@ export const AnalyzePanel = {
       IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS,
       sOf, magOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
       chainRelOf, chainMeta, chainPrior,
-      histType, histColor, secs, gotoPanel, heroStyle, hasAction, dirColor,
+      histType, histColor, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
       openSec, allOpen, techOpen, isOpen, toggleSec, jumpSec, openTech, backToTop,
       newsSections, heroLine, heroFlags, regimeOf, tvOf,
     };
@@ -389,6 +391,22 @@ export const AnalyzePanel = {
     <!-- ══ 新闻解读结果 ══ -->
     <div v-if="newsResult" id="az-result-anchor" class="az-result">
 
+      <!-- 非重大信息（拦截侧）：不参与结论卡片渲染，只告知拦截原因 -->
+      <div v-if="isMinor(newsResult)" class="az-hero az-hero-single" style="border-color:var(--border);background:var(--surface)">
+        <div class="az-hero-main">
+          <div class="az-verdict-row">
+            <span class="az-chip" style="color:var(--text3)">非重大信息</span>
+            <span v-if="newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
+            <span class="az-chip" style="color:var(--text3)">影响力 {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
+          </div>
+          <div class="az-minor-note">影响力未达重大门槛 → 不参与结论卡片与幅度预测（小新闻不进复盘台账，不消耗研判与复盘统计）</div>
+          <div v-if="((newsResult.materiality || {}).reasons || []).length" class="az-block" style="margin-bottom:0">
+            <div class="az-block-title">🚦 拦截原因</div>
+            <div v-for="(r, i) in newsResult.materiality.reasons" :key="i" class="az-watch-item">• {{ r }}</div>
+          </div>
+        </div>
+      </div>
+      <template v-else>
       <!-- 结论卡：方向 + 幅度 + 一句话 + 行动（第一屏只放这些） -->
       <div class="az-hero" :class="{ 'az-hero-single': !hasAction(newsResult) }" :style="heroStyle(newsResult.assessment)">
         <div class="az-hero-main">
@@ -629,6 +647,7 @@ export const AnalyzePanel = {
           </div>
         </div>
       </details>
+      </template>
     </div>
 
     <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">基于案件档案作答 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>

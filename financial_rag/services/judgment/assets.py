@@ -19,7 +19,7 @@ STAR50_PATH = os.path.normpath(os.path.join(
 
 # 重大性硬门槛：低于此分不出温度、不建档
 # 口径（不做个股映射后重算）：板块级事件裸命中即过（30+15=45）；
-# 其他白名单事件需至少一个硬信号（量化数据 或 行业级措辞）才过 40。
+# 其他白名单事件门槛上浮 5 分（45），单个小比例/小额或泛泛行业措辞不再够格。
 # 不能沿用旧的 55：那套分数里成分股命中占 20 分，抽掉后短重大快讯会漏判。
 MATERIALITY_THRESHOLD = 40
 # 指数幅度绝对值上限（%）：超出视为不可信，丢弃而非截断成"看起来合理"的数字
@@ -88,9 +88,31 @@ EVENT_TYPES = {
 _SECTOR_LEVEL = {"policy_regulation", "sanction_restrict", "price_change"}
 
 # 行业级措辞：替代旧的「清单行业关键词命中」，不依赖成分股资产（中英双语）
+# 2026-12 收窄：裸「行业」太泛（行业标准/行业协会/各行业），只认明确指向全行业影响面的措辞
 _SECTOR_WORDING_RE = re.compile(
-    r"行业|产业链|全行业|国产|自主可控|板块|供应链|国产化"
-    r"|(?<![A-Za-z])(?:industry|sector|supply[\s-]chain|domestic|self-sufficiency|chipmakers)(?![A-Za-z])",
+    r"产业链|全行业|行业级|跨行业|行业整体|行业普遍|行业性|行业供需|行业格局|行业景气|行业景气度"
+    r"|国产|自主可控|板块|供应链|国产化"
+    r"|(?<![A-Za-z])(?:sector[\s-]wide|industry[\s-]wide|whole\s+industry|across\s+(?:the\s+)?(?:industry|sector)"
+    r"|supply[\s-]chain|domestic|self-sufficiency|chipmakers)(?![A-Za-z])",
+    re.IGNORECASE)
+
+# 未落地语境：拟议/草案/计划类表述——事件尚未正式落地，重大性应降级
+# （"征求意见稿"/"计划收购"/"媒体报道拟上市" ≠ 政策落地/交易完成）。
+# 注意排除「行动计划/发展规划」等正式文件名中的「计划」。
+_MOOT_RE = re.compile(
+    r"征求意见|意见稿|草案|拟议|传闻|据传|消息人士|知情人士|媒体报道|据外媒|据报道"
+    r"|寻求|考虑|酝酿|若成真|若落地|尚未落地|未落地"
+    r"|拟(?:收购|投资|建设|建|上市|发布|推出|设立|募资|增发|分拆|合作|签署|启动|开展"
+    r"|采购|购买|出售|减持|回购|申请|引入|扩产|投产|新建|研发|于)"
+    r"|计划(?:收购|投资|建设|建|上市|发布|推出|设立|募资|增发|分拆|合作|签署|启动|开展"
+    r"|采购|购买|出售|减持|回购|申请|引入|扩产|投产|新建|研发)"
+    r"|(?<![A-Za-z])(?:rumou?r|reportedly|proposed|draft|planned|plans\s+to|seeking|considering)(?![A-Za-z])",
+    re.IGNORECASE)
+
+# 强未证实语境（传闻/拟议/草案/征求意见）：契约侧要求 verdict_grade 最高 minor、置信度降档
+_UNCONFIRMED_RE = re.compile(
+    r"传闻|据传|消息人士|知情人士|拟议|草案|征求意见|意见稿|若成真|若落地|尚未落地|未落地"
+    r"|(?<![A-Za-z])(?:rumou?r|reportedly|proposed|draft|unconfirmed)(?![A-Za-z])",
     re.IGNORECASE)
 
 def _kw_pattern(words: list) -> re.Pattern:

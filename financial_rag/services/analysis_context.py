@@ -30,7 +30,7 @@ def _build_star50_context(materiality: dict) -> str:
         f"指数：{meta.get('index_name', '科创50')}（{meta.get('index_code', '000688.SH')}）",
         "口径：只看指数这一个指标，不做个股映射（不列成分股、不给个股权重与幅度）",
         f"传导分档：{factor}（板块级事件 1.0 / 量化分≥10 或行业级措辞 0.8 / 其余 0.5）",
-        f"重大性判定：{materiality['score']} 分（门槛 {MATERIALITY_THRESHOLD}），"
+        f"重大性判定：{materiality['score']} 分（门槛 {materiality.get('threshold', MATERIALITY_THRESHOLD)}），"
         f"事件类型「{materiality['event_label']}」→ "
         + ("已达重大门槛，请给出 star50_impact 幅度区间"
            if materiality["is_material"] else
@@ -109,6 +109,7 @@ def _build_historical_cases(cases: list, base_rate: dict = None) -> str:
         lines.append(f"- {c.get('created_at', '')} {tgt} {verdict_cn.get(c.get('verdict'), c.get('verdict', ''))}："
                      f"当时预测 {pred_s}；{act_s}；{hv_s}{cal_s}")
     blocks.append("\n".join(lines))
+    blocks.append("用法：历史预测区间只作同类样本参照，不是本次锚点——先按本条新闻的量级/影响面独立估计，再对照历史；不要在上一条预测区间上微调。")
     return "\n\n".join(blocks)
 
 
@@ -199,8 +200,9 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
                          "还是「趋势反转」，填 trend_view（stance: pullback/reversal/uncertain + basis）；"
                          "判别依据只用系统已提供的数据（两市成交额放缩量、近20日涨幅、外盘方向）与新闻本身，"
                          "系统未提供下跌家数广度、个股关键位等数据，禁止编造；本条为利好/中性时 trend_view 输出 null。"
-                         "不因单条利空轻易判反转；利好注意上涨市易被提前定价（追高风险），"
-                         "不要把趋势本身涨幅叠进事件影响幅度。")
+                         "诚实口径：既不仅凭上涨惯性把实质性利空一律当回调，也不因单条利空轻易判反转——"
+                         "判幅度时不要因上涨市系统性压低利空幅度，也不要系统性放大对利好幅度的乐观；"
+                         "利好注意上涨市易被提前定价（追高风险），不要把趋势本身涨幅叠进事件影响幅度。")
             elif r == "down":
                 base += (head + "单边下跌。历史回放实证：下跌途中重大利好的实际影响往往有限（利好后 30 天仍续跌）。"
                          "判断保持客观口径：把这条新闻的实际影响幅度判准，不要因下跌市就系统性压低利好幅度，"

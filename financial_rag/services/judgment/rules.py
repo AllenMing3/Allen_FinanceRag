@@ -5,16 +5,55 @@
 import re
 
 from financial_rag.services.judgment.assets import (
-    EVENT_TYPES, MATERIALITY_THRESHOLD, _EVENT_PATTERNS, _SECTOR_LEVEL, _SECTOR_WORDING_RE,
+    EVENT_TYPES, MATERIALITY_THRESHOLD, _EVENT_PATTERNS, _MOOT_RE, _SECTOR_LEVEL,
+    _SECTOR_WORDING_RE,
 )
 
 # 量化数据识别（金额 / 比例 / 倍数与产能，中英双语：$35.1 billion / 5 billion yuan / 30,000 wafers 等）
+# 裸「万」收窄：排除「200万token / 50万台 / 30万字」等非金额单位（2026-12 拦截侧修复）
 _AMOUNT_RE = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:亿元|亿|万元|万|亿美元|百万|千万)"
+    r"\d+(?:\.\d+)?\s*(?:亿元|亿美元|亿|万元|百万|千万"
+    r"|万(?!\s*(?:[A-Za-z]|个|次|人|名|户|家|台|套|片|颗|件|条|字|行|步|笔|份|张|吨|米|公里|小时|天|年|月|日|周|轮|倍|度|辆|架|艘|只|页|卡|瓦)))"
     r"|[$¥￥]\s*\d+(?:\.\d+)?(?:\s*(?:billion|million|trillion|bn|mn|[BMT]))?"
     r"|\d+(?:\.\d+)?\s*(?:billion|million|trillion|bn|mn|yuan|RMB)",
     re.IGNORECASE)
+# 金额换算「亿」：仅作弱硬数据分（≥1 亿 +8 / 小额 +5）——AI 行业几亿几十亿是常态，
+# 金额绝对体量不代表影响权重；真正的权重信号是占比/增速等比例（见 _max_ratio_pct）
+_AMOUNT_UNIT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(亿美元|亿元|亿|千万|百万|万元|万|trillion|billion|million|bn|mn|yuan|RMB|[BMT])",
+    re.IGNORECASE)
+_AMOUNT_UNIT_TO_YI = {
+    "亿": 1.0, "亿元": 1.0, "亿美元": 1.0, "billion": 1.0, "bn": 1.0, "b": 1.0,
+    "trillion": 1000.0, "t": 1000.0,
+    "千万": 0.1, "百万": 0.01, "million": 0.01, "mn": 0.01, "m": 0.01,
+    "万": 0.0001, "万元": 0.0001, "yuan": 0.0001, "rmb": 0.0001,
+}
 _RATIO_RE = re.compile(r"\d+(?:\.\d+)?\s*%|百分之\d+|\d+(?:\.\d+)?\s*percent", re.IGNORECASE)
+_RATIO_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)|百分之(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+def _max_amount_yi(text: str) -> float:
+    """文本中最大金额换算为「亿」（人民币/美元不区分，按面值）；解析不到 → 0。"""
+    best = 0.0
+    for m in _AMOUNT_UNIT_RE.finditer(text or ""):
+        try:
+            val = float(m.group(1)) * _AMOUNT_UNIT_TO_YI.get(m.group(2).lower(), 0.0)
+        except (TypeError, ValueError):
+            continue
+        best = max(best, val)
+    return best
+
+
+def _max_ratio_pct(text: str) -> float:
+    """文本中最大百分比数值（取绝对值，方向无关）；解析不到 → 0。"""
+    best = 0.0
+    for m in _RATIO_NUM_RE.finditer(text or ""):
+        raw = m.group(1) or m.group(2)
+        try:
+            best = max(best, abs(float(raw)))
+        except (TypeError, ValueError):
+            continue
+    return best
 _MULTIPLE_RE = re.compile(
     r"\d+(?:\.\d+)?\s*(?:倍|纳米|nm|GW|MW|万片|万台|万套|颗|PFLOPS|TOPS"
     r"|wafers?|TFLOPS|GHz|MHz|fold|times|x)",
@@ -56,9 +95,12 @@ def score_materiality(text: str, metrics: dict = None,
     """重大性硬门槛（自研规则，不交给 LLM 主观判断，也不依赖成分股清单）。
 
     计分：白名单事件 +30；板块级事件 +15；行业级措辞 +10；
-          量化数据最高 +30（正文正则 + 抽取到的数值型指标）；
-          短文 -20（仅非板块级且无量化时）。
-    门槛 40：板块级事件裸命中即过，其他白名单事件需至少一个硬信号。
+          量化数据最高 +30（比例为主力：≥50% +18 / ≥20% +15 / ≥5% +8 / 更小 +2；
+          金额仅作弱硬数据：≥1 亿 +8 / 小额 +5；倍数/产能 +10；抽取到的数值型指标
+          补足至 30）；短文 -20（仅非板块级且无量化时）；澄清 -25；未落地语境（拟议/
+          草案/传闻/计划类表述）额外 -15。
+    门槛：板块级事件基线 40（裸命中 30+15=45 即过）；非板块白名单事件门槛上浮 5
+    分（45），单个小比例/小额或泛泛行业措辞不再够格。
     2026-12 修复：metrics 此前是死参数（收了不用），现在数值型指标真参与计分；
     非数值 value（原文片段/型号）不计分；entities 死参数已删。
     """
@@ -83,11 +125,30 @@ def score_materiality(text: str, metrics: dict = None,
 
     quant = 0
     if _AMOUNT_RE.search(text):
-        quant += 15
-        reasons.append("含具体金额 +15")
+        amt_yi = _max_amount_yi(text)
+        if amt_yi >= 1.0:
+            quant += 8
+            reasons.append(f"含大额数字（最大约 {amt_yi:g} 亿；AI 行业金额体量普遍大，仅作弱硬数据）+8")
+        else:
+            quant += 5
+            reasons.append("含金额数字（不足 1 亿，仅作弱硬数据）+5")
     if _RATIO_RE.search(text):
-        quant += 10
-        reasons.append("含具体比例 +10")
+        pct = _max_ratio_pct(text)
+        if pct >= 50:
+            quant += 18
+            reasons.append(f"含大比例（最高 {pct:g}% ≥50%）+18")
+        elif pct >= 20:
+            quant += 15
+            reasons.append(f"含显著比例（最高 {pct:g}% ≥20%）+15")
+        elif pct >= 5:
+            quant += 8
+            reasons.append(f"含小比例（最高 {pct:g}% ≥5%）+8")
+        elif pct > 0:
+            quant += 2
+            reasons.append(f"含极小比例（最高 {pct:g}% <5%）+2")
+        else:
+            quant += 6
+            reasons.append("含具体比例 +6")
     if _MULTIPLE_RE.search(text):
         quant += 10
         reasons.append("含倍数/产能/制程等硬指标 +10")
@@ -127,19 +188,29 @@ def score_materiality(text: str, metrics: dict = None,
         score -= 25
         reasons.append("事件处于澄清/否认/传闻语境，未经证实 -25")
 
+    # 未落地语境（拟议/草案/征求意见/计划类表述）：事件尚未正式落地，降级（2026-12 拦截侧修复）
+    moot = bool(_MOOT_RE.search(text))
+    if moot and not clarification and event_type != "other":
+        score -= 15
+        reasons.append("未落地语境（拟议/计划/草案/传闻等）尚未正式落地 -15")
+
     score = max(0, min(100, score))
-    is_material = event_type != "other" and score >= MATERIALITY_THRESHOLD
+    # 非板块白名单事件门槛上浮 5 分（45）：单个小比例/小额或泛泛行业措辞不再够格
+    threshold = MATERIALITY_THRESHOLD + (
+        5 if event_type not in _SECTOR_LEVEL and event_type != "other" else 0)
+    is_material = event_type != "other" and score >= threshold
     if not is_material:
-        reasons.append(f"未达重大门槛（{score} < {MATERIALITY_THRESHOLD}）→ 不出幅度、不建档")
+        reasons.append(f"未达重大门槛（{score} < {threshold}）→ 不出幅度、不建档")
     return {
         "is_material": is_material,
         "score": score,
-        "threshold": MATERIALITY_THRESHOLD,
+        "threshold": threshold,
         "event_type": event_type,
         "event_label": label,
         "quant_score": quant,
         "sector_wording": sector_wording,
         "clarification": clarification,
+        "moot": moot,
         "reasons": reasons,
     }
 

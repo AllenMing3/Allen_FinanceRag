@@ -49,9 +49,9 @@ _VAGUE_BASIS_RE = re.compile(r"持续关注|值得关注|后续观察|待观察|
 # 区间 0.05-0.95：0 与 1 是"绝对确定"的声明，模型不该给；越界一律 clamp + 警告
 _PROB_FIELDS = ("p_hit", "p_big_move")
 _PROB_MIN, _PROB_MAX = 0.05, 0.95
-# 可修复软错：值得再花一次调用换正确性的那几类（幻觉证据 / 概率校准源 / 幅度依据缺失）
+# 可修复软错：值得再花一次调用换正确性的那几类（幻觉证据 / 概率校准源 / 幅度依据缺失 / 未落地语境高估强度）
 # 其余软错（窗口越界、条数、措辞类）只警告——为它们多跑一次 LLM 不划算
-_REPAIRABLE_MARKERS = ("evidence 未在原文", "probabilities", "star50_impact.basis 为空")
+_REPAIRABLE_MARKERS = ("evidence 未在原文", "probabilities", "star50_impact.basis 为空", "未正式落地语境")
 
 
 def _norm_ws(s: str) -> str:
@@ -346,12 +346,21 @@ def _check_trend_view(data: dict, warns: list) -> None:
                           "basis": str(tv.get("basis") or "")[:200]}
 
 
-def _check_verdict_grade(data: dict, warns: list, kind: str = "news") -> None:
+def _check_verdict_grade(data: dict, warns: list, kind: str = "news",
+                         source_text: str = "") -> None:
     """校验 verdict_grade 强度分层（additive 可选字段，全软错不重试）。
 
     非法枚举→警告+忽略；neutral 带非 null grade→警告+置 null；
-    major 但 key_signals 无 severity≥4→警告（grade 与证据强度脱节）。
+    major 但 key_signals 无 severity≥4→警告（grade 与证据强度脱节）；
+    传闻/拟议等未落地语境（2026-12 利空保守修复）：verdict_grade 最高 minor、
+    confidence 不得 high（只警告不翻转，由修复轮纠正）。
     """
+    unconfirmed = False
+    if kind == "news" and source_text:
+        from financial_rag.services.judgment.assets import _UNCONFIRMED_RE
+        unconfirmed = bool(_UNCONFIRMED_RE.search(source_text))
+    if unconfirmed and (data.get("confidence") or "") == "high":
+        warns.append("新闻处于传闻/拟议等未正式落地语境，confidence 应降档（当前 high）")
     if "verdict_grade" not in data:
         return
     grade = data.get("verdict_grade")
@@ -373,6 +382,8 @@ def _check_verdict_grade(data: dict, warns: list, kind: str = "news") -> None:
         if not any(isinstance(s, dict) and isinstance(s.get("severity"), int)
                    and s["severity"] >= 4 for s in sigs):
             warns.append("verdict_grade=major 但 key_signals 无 severity≥4，强度与证据脱节")
+    if unconfirmed and grade in ("major", "moderate"):
+        warns.append(f"新闻处于传闻/拟议等未正式落地语境，verdict_grade 最高应为 minor（当前 {grade}）")
 
 
 def _check_probabilities(data: dict, warns: list) -> None:
@@ -457,7 +468,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         errors.append(f"verdict 非法: {data.get('verdict')!r}")
     if data.get("confidence") not in _CONFIDENCE_ENUM:
         errors.append(f"confidence 非法: {data.get('confidence')!r}")
-    _check_verdict_grade(data, warns, kind)
+    _check_verdict_grade(data, warns, kind, source_text)
     _check_trend_view(data, warns)
 
     src_nows = _norm_ws(source_text)   # 去空白比对，与 next_node 同口径：摘录多打空格不算幻觉
