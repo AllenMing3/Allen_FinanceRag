@@ -365,3 +365,71 @@ def market_turnover_state(lookback: int = 20, path: Optional[str] = None) -> dic
         "trend": trend,
         "lookback_days": len(df) - 1,
     }
+
+
+def index_volume_state(index_code: str = DEFAULT_INDEX, lookback: int = 20,
+                       path: Optional[str] = None) -> dict:
+    """指数自身量能快照：最新成交量 / 近 lookback 日均量 / 较均量放缩量（研判量价背景）。
+
+    只读真实 feed（不走 get_index_kline，mock 永不参与量能）；最新行成交量 <= 0 视为
+    该日未登记，诚实缺席、不拿旧日量冒充。均量只用之前有效（>0）的交易日，阈值复用
+    TURNOVER_TREND_THRESHOLD_PCT。
+    """
+    feed = _load_feed(path or MARKET_FEED_PATH)
+    rows = sorted((r for r in feed.get(index_code, []) if r.get("date")),
+                  key=lambda x: x["date"])
+    name = INDEX_NAMES.get(index_code, index_code)
+    base = {"index_code": index_code, "index_name": name}
+    if not rows:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name}行情未登记（数据层 feed 补录后自动接入）"}
+    last_date = rows[-1]["date"]
+    try:
+        latest = float(rows[-1].get("volume") or 0)
+    except (TypeError, ValueError):
+        latest = 0.0
+    if latest <= 0:
+        return {**base, "available": False, "data_source": "absent", "last_date": last_date,
+                "reason": f"{name}最近交易日（{last_date}）成交量未登记，无法计算量能"}
+    prev_vols: List[float] = []
+    for r in rows[:-1]:
+        try:
+            v = float(r.get("volume") or 0)
+        except (TypeError, ValueError):
+            continue
+        if v > 0:
+            prev_vols.append(v)
+    prev_vols = prev_vols[-lookback:]
+    if not prev_vols:
+        return {**base, "available": False, "data_source": "absent", "last_date": last_date,
+                "reason": f"{name}历史成交量不足，无法计算量能"}
+    avg = sum(prev_vols) / len(prev_vols)
+    ratio = (latest / avg - 1) * 100 if avg else 0.0
+    trend = ("放量" if ratio > TURNOVER_TREND_THRESHOLD_PCT
+             else "缩量" if ratio < -TURNOVER_TREND_THRESHOLD_PCT else "持平")
+    return {
+        **base,
+        "available": True,
+        "data_source": "user_feed",
+        "last_date": last_date,
+        "latest_volume": round(latest, 0),
+        "avg_volume": round(avg, 0),
+        "ratio_vs_avg_pct": round(ratio, 1),
+        "trend": trend,
+        "lookback_days": len(prev_vols),
+    }
+
+
+def market_environment(index_code: str = DEFAULT_INDEX, lookback: int = 20,
+                       path: Optional[str] = None) -> dict:
+    """市场环境统一快照（研判背景 / 工具 / API 共用入口，MCP-ready）。
+
+    聚合四块：regime（行情分档）+ turnover（两市成交额）+ index_volume（指数自身量能）
+    + external（关联市场）。各块契约与独立入口一致，缺省参数即可整体取用。
+    """
+    return {
+        "regime": market_regime(index_code=index_code, lookback=lookback, path=path),
+        "turnover": market_turnover_state(lookback=lookback, path=path),
+        "index_volume": index_volume_state(index_code=index_code, lookback=lookback, path=path),
+        "external": external_lead_state(lookback=lookback, path=path),
+    }

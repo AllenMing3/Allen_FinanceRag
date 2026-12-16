@@ -172,8 +172,10 @@ analysis_router.api_analyze_news
             verdict.find_similar_verdicts + verdict.base_rate
               → _build_historical_cases（同类历史佐证 + 同类基率，按口径分列渲染）
             verdict.find_active_related → _build_active_events（在途前情全量注入，不预筛）
-         1d 市场环境：market.market_turnover_state → _build_market_context
-            （仅 user_feed 真实数据才渲染数字；mock 显式标"不可用"，假流动性调幅度是假精度）
+         1d 市场环境：market.market_environment（regime 分档 + turnover 两市成交额 +
+            index_volume 自身量能 + external 关联市场）→ _build_market_context
+            （仅 user_feed 真实数据才渲染数字；mock 显式标"不可用"，假流动性调幅度是假精度；
+             自身量能最新交易日未登记成交量时诚实缺席）
          2  KB 检索已摘除（2026-12 减负）：重大新闻大概率不在 KB、恒零命中；
             检索引擎与 KB 管理保留可恢复，judgment 侧零命中弃权逻辑不变
          3  LLM 结构化研判 _llm_news_assessment（JSON 主路径 + free-text 降级 +

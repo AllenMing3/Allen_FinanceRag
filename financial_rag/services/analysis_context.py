@@ -155,7 +155,8 @@ def _build_active_events(cases: list) -> str:
     return "\n".join(lines)
 
 
-def _build_market_context(state: dict, external: dict = None, regime: dict = None) -> str:
+def _build_market_context(state: dict, external: dict = None, regime: dict = None,
+                          volume: dict = None) -> str:
     """把两市成交额快照渲染为注入 prompt 的流动性背景（输入支撑输出）。
 
     纯渲染：state 由调用方从 market.market_turnover_state() 取。
@@ -169,6 +170,10 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
     regime：行情分档快照（market.market_regime()），决定研判任务重点——
     up=判别回调vs反转(trend_view) / down=保守+仓位封顶 / range=常规 / unknown=诚实缺席；
     缺省 None 不渲染，旧调用方行为不变。分档不改融合数学，仓位封顶在结算侧执行。
+
+    volume：指数自身量能快照（market.index_volume_state()），同纪律——只有真实
+    feed 且最新交易日有成交量才给数字，缺席/mock 只给声明；量能是量价背景、
+    不得当作 key_signal 的原文证据；缺省 None 不渲染，旧调用方行为不变。
     """
     if not state or not state.get("available"):
         base = "（两市成交额数据暂缺，无法判断流动性环境；禁止编造成交额数字）"
@@ -193,6 +198,25 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
             )
         else:
             base += "\n（关联市场纳指ETF行情未登记，无法参考外盘环境；禁止编造外盘涨跌数字）"
+    # 指数自身量能（2026-12-16）：量价配合辅助判断，与成交额同纪律（只渲染真实 feed）
+    if volume is not None:
+        vol_name = volume.get("index_name") or "科创50"
+        if not volume.get("available"):
+            reason = volume.get("reason")
+            base += (f"\n{vol_name}自身量能：数据暂缺"
+                     + (f"（{reason}）" if reason else "")
+                     + "；无法参考量价配合，禁止编造成交量数字。")
+        elif volume.get("data_source") != "user_feed":
+            base += (f"\n（{vol_name}自身量能仅有模拟数据，不可用于判断真实量价配合；"
+                     "禁止编造成交量数字）")
+        else:
+            base += (
+                f"\n{vol_name}自身量能：最新成交量 {volume['latest_volume']:,.0f}（{volume['last_date']}），"
+                f"近{volume['lookback_days']}日均量 {volume['avg_volume']:,.0f}，"
+                f"较均量 {volume['ratio_vs_avg_pct']:+.1f}%（{volume['trend']}）。数据源：用户每日 feed。\n"
+                "用法：量价配合辅助判断（放量上涨确认趋势、缩量上涨谨慎追高、放量下跌抛压重、缩量下跌抛压趋竭）；"
+                "判幅度与写 basis 时可参考量能背景，但量能本身不是新闻事件，不得当作 key_signal 的原文证据。"
+            )
     # 行情分档背景（2026-12-14 用户拍板三分档）：分档决定任务重点，不直接改融合数学
     if regime is not None:
         r = regime.get("regime") or "unknown"
@@ -202,7 +226,7 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
             if r == "up":
                 base += (head + "单边上涨。任务重点：若本条为利空/回调信号，必须判别「上涨途中的回调（二次启动）」"
                          "还是「趋势反转」，填 trend_view（stance: pullback/reversal/uncertain + basis）；"
-                         "判别依据只用系统已提供的数据（两市成交额放缩量、近20日涨幅、外盘方向）与新闻本身，"
+                         "判别依据只用系统已提供的数据（两市成交额放缩量、自身量能、近20日涨幅、外盘方向）与新闻本身，"
                          "系统未提供下跌家数广度、个股关键位等数据，禁止编造；本条为利好/中性时 trend_view 输出 null。"
                          "诚实口径：既不仅凭上涨惯性把实质性利空一律当回调，也不因单条利空轻易判反转——"
                          "判幅度时不要因上涨市系统性压低利空幅度，也不要系统性放大对利好幅度的乐观；"

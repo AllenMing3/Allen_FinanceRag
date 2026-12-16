@@ -14,7 +14,8 @@ const { ref, reactive, computed, watch, onActivated, onMounted, onBeforeUnmount 
 
 // ── 画布几何（viewBox 逻辑坐标，随容器等比缩放）──
 const VBW = 1240, VBH = 600;
-const P = { x0: 76, x1: 1206, y0: 116, y1: 544 };   // 绘图区
+// 绘图区：上=点位区(y0..py1)，下=成交量副图(vy0..y1)，共用 x 轴
+const P = { x0: 76, x1: 1206, y0: 116, py1: 412, vy0: 428, y1: 544 };
 const LANES = [30, 58, 86];                          // 里程碑旗标三行
 const DAY = 86400000;
 const NS = 'http://www.w3.org/2000/svg';
@@ -49,6 +50,14 @@ const clip = (s, n) => {
 };
 const price = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(2));
 const signed = (v, d = 2) => (v > 0 ? '+' : '') + Number(v).toFixed(d);
+// 成交量缩写（手/股）：≥亿用亿、≥万用万，0/缺失诚实显示 —
+const fmtVol = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+  if (n >= 1e4) return (n / 1e4).toFixed(0) + '万';
+  return String(Math.round(n));
+};
 const textW = (s, fs = 11) => {
   let w = 0;
   for (const ch of String(s || '')) w += ch.charCodeAt(0) > 255 ? fs : fs * 0.56;
@@ -190,11 +199,11 @@ export const GraphPanel = {
     const canvasEl = ref(null);
     const pinned = ref(null);          // {kind:'flag'|'point', id}
     const hover = ref(null);           // 同上，鼠标悬停
-    const tip = reactive({ show: false, left: 0, top: 0, date: '', close: null, pts: null, pct: null, band: '', extra: '', cmp: [] });
+    const tip = reactive({ show: false, left: 0, top: 0, date: '', close: null, pts: null, pct: null, band: '', extra: '', volume: null, volRatio: null, cmp: [] });
 
     const view = reactive({
       span: 60, center: 0, yMode: 'auto', lineWidth: 2.4,
-      smooth: true, grid: true, band: true, miles: true, labels: false, trades: true,
+      smooth: true, grid: true, band: true, volume: true, miles: true, labels: false, trades: true,
       compare: false,
     });
     const compareIds = ref([]);        // 对比模式下参与同屏的条目
@@ -206,11 +215,15 @@ export const GraphPanel = {
     const source = computed(() => (market.value && market.value.source) || '');
     const isMock = computed(() => source.value === 'mock');
 
-    // 全部点位（升序），带 UTC 时间戳
-    const series = computed(() => ((market.value && market.value.rows) || [])
-      .map((r) => ({ date: r.date, t: toUTC(r.date), close: num(r.close), high: num(r.high), low: num(r.low) }))
-      .filter((r) => r.t !== null && r.close !== null)
-      .sort((a, b) => a.t - b.t));
+    // 全部点位（升序），带 UTC 时间戳；附成交量与前一交易日收盘（量能柱颜色按涨跌）
+    const series = computed(() => {
+      const rows = ((market.value && market.value.rows) || [])
+        .map((r) => ({ date: r.date, t: toUTC(r.date), close: num(r.close), high: num(r.high), low: num(r.low), volume: num(r.volume) }))
+        .filter((r) => r.t !== null && r.close !== null)
+        .sort((a, b) => a.t - b.t);
+      for (let i = 0; i < rows.length; i++) rows[i].prevClose = i > 0 ? rows[i - 1].close : null;
+      return rows;
+    });
 
     const lastSeries = computed(() => (series.value.length ? series.value[series.value.length - 1] : null));
 
@@ -549,7 +562,43 @@ export const GraphPanel = {
       const padY = (hi - lo) * 0.12;
       return { v0: lo - padY, v1: hi + padY, empty: false };
     });
-    const Y = (v) => P.y1 - (v - yDomain.value.v0) / (yDomain.value.v1 - yDomain.value.v0) * (P.y1 - P.y0);
+    const Y = (v) => P.py1 - (v - yDomain.value.v0) / (yDomain.value.v1 - yDomain.value.v0) * (P.py1 - P.y0);
+
+    // ── 成交量副图（2026-12-16）：只画真实登记的 volume（>0）；缺失/0 诚实留空，不拿均量补造 ──
+    // 量比 = 当日成交量 vs 之前 20 个有效交易日均量（与后端 index_volume_state 同口径）
+    function volRatioOf(r) {
+      if (!r || r.volume === null || !(r.volume > 0)) return null;
+      const idx = series.value.findIndex((x) => x.date === r.date);
+      if (idx <= 0) return null;
+      const prev = [];
+      for (let i = idx - 1; i >= 0 && prev.length < 20; i--) {
+        const v = series.value[i].volume;
+        if (v !== null && v > 0) prev.push(v);
+      }
+      if (!prev.length) return null;
+      const avg = prev.reduce((s, v) => s + v, 0) / prev.length;
+      return avg > 0 ? (r.volume / avg - 1) * 100 : null;
+    }
+    const volInfo = computed(() => {
+      if (!view.volume) return { bars: [], max: 0 };
+      const rows = visible.value.filter((r) => r.volume !== null && r.volume > 0);
+      if (!rows.length) return { bars: [], max: 0 };
+      const max = Math.max(...rows.map((r) => r.volume));
+      if (!(max > 0)) return { bars: [], max: 0 };
+      const dxPx = DAY / (domain.value.t1 - domain.value.t0) * (P.x1 - P.x0);
+      const w = Math.max(1.2, Math.min(18, dxPx * 0.62));
+      const h = P.y1 - P.vy0;
+      const bars = rows.map((r) => {
+        const bh = Math.max(1, r.volume / max * (h - 4));
+        const chg = r.prevClose !== null && r.prevClose > 0 ? r.close - r.prevClose : 0;
+        return {
+          date: r.date, x: X(r.t), y: P.y1 - bh, w, h: bh, volume: r.volume,
+          color: chg > 0 ? C.up : chg < 0 ? C.down : C.flat,
+        };
+      });
+      return { bars, max };
+    });
+    const volumeBars = computed(() => volInfo.value.bars);
 
     const yTicks = computed(() => {
       const d = yDomain.value;
@@ -597,7 +646,7 @@ export const GraphPanel = {
       const a = view.compare ? null : anchor.value;
       const x0 = a && a.close !== null && post.length && post[0].t > a.t ? X(a.t) : (post[0] ? post[0].x : P.x0);
       const xn = post.length ? post[post.length - 1].x : x0;
-      return `${d} L${xn.toFixed(1)},${P.y1} L${x0.toFixed(1)},${P.y1} Z`;
+      return `${d} L${xn.toFixed(1)},${P.py1} L${x0.toFixed(1)},${P.py1} Z`;
     });
 
     // 最新一个建档后交易日：直接标在图上，不用悬停就能读到「真实走向」的终点
@@ -767,6 +816,10 @@ export const GraphPanel = {
       if (e && !e.key_signals && !e.impact) out.push({ tone: 'info', text: '该条为旧台账条目，未存结构化关键信号与四维影响；下方卡片只展示已落盘字段（传导路径 / 判断依据 / 重大性 / 幅度口径）。新做一次深度分析即会补齐。' });
       if (e && e.caliber && e.caliber !== 'terminal') out.push({ tone: 'info', text: '口径 reaction_v1（旧短期）：幅度是短期量级，勿与终局累计直接对比；统计按口径分列不混算。' });
       if (trade.value) out.push({ tone: 'info', text: '买卖点为规则推导的指数点位参考（建档锚点收盘进、区间远端目标出），建议仓位按 70% 全仓上限 × 强度 × 置信度折算，可能错——落盘是为了统计胜率，不是投资建议。' });
+      const lastP = lastSeries.value;
+      if (view.volume && lastP && !isMock.value && (lastP.volume === null || lastP.volume <= 0)) {
+        out.push({ tone: 'warn', text: `最新交易日（${lastP.date}）成交量未登记，量能柱在该日缺席；到「数据层 · 行情每日登记」补成交量即可补齐。` });
+      }
       out.push({ tone: 'info', text: '幅度区间为经验基线推算（非实测），目标点位 = 锚点收盘 × 区间；涨跌不等于判断对错，裁决权在人。' });
       return out;
     });
@@ -782,10 +835,19 @@ export const GraphPanel = {
       const p = series.value.find((r) => r.date === sel.id);
       if (!p) return null;
       if (view.compare) {
-        return { kind: '交易日', title: p.date, date: p.date, color: C.post, sub: '指数收盘点位（对比模式：各条目标带见下表）', rows: { 收盘点位: price(p.close) } };
+        const vrows = { 收盘点位: price(p.close) };
+        if (p.volume !== null && p.volume > 0) {
+          const vr = volRatioOf(p);
+          vrows['成交量'] = fmtVol(p.volume) + (vr !== null ? `（较20日均量 ${signed(vr, 1)}%）` : '');
+        }
+        return { kind: '交易日', title: p.date, date: p.date, color: C.post, sub: '指数收盘点位（对比模式：各条目标带见下表）', rows: vrows };
       }
       const a = anchor.value;
       const rows = { 收盘点位: price(p.close) };
+      if (p.volume !== null && p.volume > 0) {
+        const vr = volRatioOf(p);
+        rows['成交量'] = fmtVol(p.volume) + (vr !== null ? `（较20日均量 ${signed(vr, 1)}%）` : '');
+      }
       if (p.high !== null && p.low !== null && (p.high !== p.close || p.low !== p.close)) { rows['当日区间'] = `${price(p.low)} ~ ${price(p.high)}`; }
       if (a && a.close !== null) {
         rows['相对锚点'] = `${signed(p.close - a.close)} 点 / ${signed((p.close - a.close) / a.close * 100)}%`;
@@ -846,7 +908,7 @@ export const GraphPanel = {
     }
     function resetAll() {
       view.lineWidth = 2.4; view.smooth = true; view.grid = true;
-      view.band = true; view.miles = true; view.labels = false; view.trades = true;
+      view.band = true; view.volume = true; view.miles = true; view.labels = false; view.trades = true;
       view.compare = false; compareIds.value = [];
       resetView();
       toast('已重置视图与显示选项', 'info', 1800);
@@ -948,6 +1010,8 @@ export const GraphPanel = {
       let best = null, bd = Infinity;
       for (const p of pts.value) { const d = Math.abs(p.x - sx); if (d < bd) { bd = d; best = p; } }
       const near = best && bd < 26 ? best : null;
+      tip.volume = near && near.volume !== null && near.volume > 0 ? near.volume : null;
+      tip.volRatio = near ? volRatioOf(near) : null;
       const a = anchor.value, tg = target.value;
       if (view.compare) {
         // 对比模式：不拿单条锚点冒充全局，直接列该日落在哪些带里/外
@@ -969,7 +1033,7 @@ export const GraphPanel = {
       // 对比模式 tooltip 更宽（整行显示「条目·地域·方向」与区间）；高度按命中带数估算，
       // 不再固定预留 214px——否则选 7 条时会被 .gp-canvas{overflow:hidden} 底部裁掉
       const tipW = view.compare ? 312 : 220;
-      const tipH = view.compare ? 96 + Math.max(1, tip.cmp.length) * 18 : 132;
+      const tipH = view.compare ? 96 + Math.max(1, tip.cmp.length) * 18 : (tip.volume !== null ? 150 : 132);
       tip.left = Math.max(8, Math.min(r.width - tipW - 12, (near ? near.x : sx) * scale + 14));
       tip.top = Math.max(8, Math.min(r.height - tipH, (near ? near.y : (P.y0 + P.y1) / 2) * scale - 20));
       tip.date = near ? near.date : fromUTC(t);
@@ -1101,6 +1165,7 @@ export const GraphPanel = {
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
       series, anchor, target, milestones, chainGroups, chainGroup, flags, pts, pathPre, pathPost, pathArea, band, regions,
+      volInfo, volumeBars, fmtVol,
       compareIds, compareRows, compareBands, compareAnchors, compareMixed, compareAnchorMixed,
       focusId, sameDayDate, lastSeries,
       toggleCompare, toggleCompareId, comparePick, soloEntry, CMP_COLORS, colorOf, regionOf, cmpTag,
@@ -1184,6 +1249,7 @@ export const GraphPanel = {
           <button class="gp-sw gp-sw-cmp" :class="{ on: view.compare }" :aria-pressed="view.compare" @click="toggleCompare"><i></i>多条对比</button>
           <span class="gp-ctl-sep"></span>
           <button class="gp-sw" :class="{ on: view.band }" :aria-pressed="view.band" @click="toggle('band')"><i></i>目标带</button>
+          <button class="gp-sw" :class="{ on: view.volume }" :aria-pressed="view.volume" @click="toggle('volume')"><i></i>成交量</button>
           <button class="gp-sw" :class="{ on: view.trades }" :aria-pressed="view.trades" :disabled="view.compare" :title="view.compare ? '买卖点是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('trades')"><i></i>买卖点</button>
           <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" :disabled="view.compare" :title="view.compare ? '里程碑是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('miles')"><i></i>里程碑</button>
           <button class="gp-sw" :class="{ on: view.grid }" :aria-pressed="view.grid" @click="toggle('grid')"><i></i>网格</button>
@@ -1238,12 +1304,12 @@ export const GraphPanel = {
             <g v-if="regions.obs">
               <rect :x="regions.obs.x" :y="P.y0" :width="regions.obs.w" :height="P.y1 - P.y0" :fill="C.observe"></rect>
               <rect :x="regions.obs.x" :y="P.y0" :width="regions.obs.w" :height="P.y1 - P.y0" fill="url(#gpHatch)" opacity=".5"></rect>
-              <text :x="regions.obs.x + 8" :y="P.y1 - 26" :fill="C.text3" font-size="10">{{ regions.obs.label }}</text>
+              <text :x="regions.obs.x + 8" :y="P.py1 - 26" :fill="C.text3" font-size="10">{{ regions.obs.label }}</text>
             </g>
             <g v-if="regions.pending">
               <rect :x="regions.pending.x" :y="P.y0" :width="regions.pending.w" :height="P.y1 - P.y0" :fill="C.pending"></rect>
               <rect :x="regions.pending.x" :y="P.y0" :width="regions.pending.w" :height="P.y1 - P.y0" fill="url(#gpHatch)"></rect>
-              <text :x="regions.pending.x + 8" :y="P.y1 - 10" :fill="C.text3" font-size="10">{{ regions.pending.label }}</text>
+              <text :x="regions.pending.x + 8" :y="P.py1 - 10" :fill="C.text3" font-size="10">{{ regions.pending.label }}</text>
             </g>
 
             <!-- 网格与坐标 -->
@@ -1257,6 +1323,15 @@ export const GraphPanel = {
             <text v-for="t in xTicks" :key="'xl' + t.t" :x="t.x" :y="P.y1 + 20" :fill="C.text2" font-size="11" text-anchor="middle">{{ t.label }}</text>
             <text :x="P.x0 - 10" :y="P.y0 - 12" :fill="C.text3" font-size="10" text-anchor="end">点位</text>
             <text :x="P.x1" :y="P.y1 + 40" :fill="C.text3" font-size="10" text-anchor="end">{{ fromUTC(domain.t0) }} → {{ fromUTC(domain.t1) }}</text>
+
+            <!-- 成交量副图（真实 feed volume；缺失/0 诚实留空） -->
+            <g v-if="view.volume">
+              <line :x1="P.x0" :x2="P.x1" :y1="P.vy0" :y2="P.vy0" :stroke="C.gridStrong" stroke-width="1"></line>
+              <rect v-for="b in volumeBars" :key="'vol' + b.date" :x="b.x - b.w / 2" :y="b.y" :width="b.w" :height="b.h" :fill="b.color" opacity="0.75"></rect>
+              <text :x="P.x0 - 10" :y="P.vy0 + 12" :fill="C.text3" font-size="10" text-anchor="end">成交量</text>
+              <text v-if="volInfo.max" :x="P.x0 - 10" :y="P.vy0 + 28" :fill="C.text3" font-size="9.5" text-anchor="end">{{ fmtVol(volInfo.max) }}</text>
+              <text v-if="!volumeBars.length && !isMock" :x="(P.x0 + P.x1) / 2" :y="(P.vy0 + P.y1) / 2" :fill="C.text3" font-size="11" text-anchor="middle">当前视野内无成交量登记（在数据层登记成交量后显示）</text>
+            </g>
 
             <!-- 目标点位带 -->
             <g v-if="band && !view.compare">
@@ -1297,7 +1372,7 @@ export const GraphPanel = {
             <g v-if="!view.compare && anchor && anchor.close !== null">
               <line :x1="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :x2="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)"
                     :y1="P.y0" :y2="P.y1" :stroke="C.anchor" stroke-width="1.2" stroke-dasharray="4 4" opacity=".75"></line>
-              <circle :cx="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :cy="P.y1 - (anchor.close - yDomain.v0) / (yDomain.v1 - yDomain.v0) * (P.y1 - P.y0)"
+              <circle :cx="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :cy="P.py1 - (anchor.close - yDomain.v0) / (yDomain.v1 - yDomain.v0) * (P.py1 - P.y0)"
                       r="6" :fill="C.bg" :stroke="C.anchor" stroke-width="2.4"></circle>
               <text :x="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0) + 8" :y="P.y0 + 16" :fill="C.anchor" font-size="11" font-weight="600">建档 {{ md(anchor.t) }} · {{ price(anchor.close) }}</text>
             </g>
@@ -1351,6 +1426,7 @@ export const GraphPanel = {
           <div class="gp-tip" :class="{ wide: view.compare }" v-if="tip.show" :style="{ left: tip.left + 'px', top: tip.top + 'px' }">
             <div class="gp-tip-d">{{ tip.date }}<span>{{ tip.extra }}</span></div>
             <div class="gp-tip-v" v-if="tip.close !== null">{{ price(tip.close) }}<small>点位</small></div>
+            <div class="gp-tip-b" v-if="tip.volume !== null">成交量 {{ fmtVol(tip.volume) }}<template v-if="tip.volRatio !== null"> · 较20日均量 {{ signed(tip.volRatio, 1) }}%</template></div>
             <div class="gp-tip-r" v-if="tip.pts !== null">相对锚点 <b :class="tip.pts > 0 ? 'up' : tip.pts < 0 ? 'down' : ''">{{ signed(tip.pts) }} 点 / {{ signed(tip.pct) }}%</b></div>
             <div class="gp-tip-b" v-if="tip.band">目标带 {{ tip.band }}</div>
             <div class="gp-tip-cmp" v-if="tip.cmp.length">
@@ -1496,6 +1572,7 @@ export const GraphPanel = {
         <span class="gp-lg"><i class="gp-lg-line"></i>建档后真实走向</span>
         <span class="gp-lg"><i class="gp-lg-line dim"></i>建档前背景</span>
         <span class="gp-lg" v-if="!view.compare"><i class="gp-lg-band"></i>目标点位带</span>
+        <span class="gp-lg" v-if="view.volume"><i class="gp-lg-dot" style="background:#34d399"></i>成交量柱（涨绿 / 跌红）</span>
         <span class="gp-lg"><i class="gp-lg-dot anchor"></i>建档锚点</span>
         <template v-if="!view.compare">
           <span class="gp-lg"><i class="gp-lg-dot node"></i>下一节点</span>

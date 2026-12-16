@@ -20,6 +20,7 @@ from financial_rag.services.market import (
     append_index_rows,
     append_turnover_rows,
     get_index_kline,
+    index_volume_state,
     trading_calendar,
 )
 
@@ -62,6 +63,8 @@ def api_market_index(days: int = 365, index_code: str = DEFAULT_INDEX):
         "rows": rows,
         "latest_date": rows[-1]["date"] if rows else None,
         "latest_close": rows[-1]["close"] if rows else None,
+        # 自身量能快照（2026-12-16）：只读真实 feed，最新日未登记诚实缺席；前端量能副图/量比展示
+        "volume_state": index_volume_state(index_code),
         "calendar": cal,
         "today": date.today().strftime("%Y-%m-%d"),
     }
