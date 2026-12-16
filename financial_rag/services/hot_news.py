@@ -4,6 +4,8 @@
 - 方向/地域/情绪（2026-12 用户拍板去词典化）：候选聚类分批交 LLM 语义判断哪些新闻属于 AI/芯片方向、
   国内还是国际、利好还是利空及强度与关键要素（HOT_NEWS_CLASSIFY_*）；规则词典
   （data/dictionaries/lexicon.json 经 services/lexicon.py）只做 LLM 缺失/调用失败时的兜底
+- 市场表现类新闻不做候选（2026-12-16 用户拍板）：当天盘面播报 / 指数涨跌 / 个股涨跌停连板 /
+  游资与资金流向等无产业事件增量（我们在做未来 1~2 周推测），先做确定性过滤再送 LLM 分类
 - 当日优先：只收当天发布的新闻；当天池太小回退近 24 小时并标注 window
 - 热度：多源同事件共现 + 情绪强度 + 关键要素数 + 新鲜度 + 摘要丰富度
 - 同事件按标题 bigram 包含度聚类；选 4 槽时避免同一事件重复占两槽
@@ -79,6 +81,59 @@ def _strip_short_quotes(text: str) -> str:
         inner = _PUNCT_RE.sub("", m.group(1))
         return "" if len(inner) <= 8 else m.group(0)
     return _SHORT_QUOTE_RE.sub(_repl, str(text or ""))
+
+
+# ===================== 市场表现类新闻过滤（2026-12-16） =====================
+# 我们在做未来 1~2 周的影响推测，需要的是产业事件（政策/订单/财报/产品/技术/产能等），
+# 而不是「今天市场怎么走」：盘面播报、指数涨跌、个股涨跌停/连板、游资与资金流向等
+# 只记录当日交易行为，没有产业增量 → 不进热门候选（LLM 不可用/超时也不靠它兜底）。
+
+# 盘面/时段综述：标题以市场名+时段词开头（如「美股开盘：…」「港股午盘：…」），排除「开盘前/收盘后」
+_SESSION_WRAP_RE = re.compile(
+    r"^(?:美股|港股|A股|欧股|日股|韩股|亚太(?:股市)?|两市|沪深)"
+    r"[^，。；:：]{0,6}?"
+    r"(?:开盘(?!前)|盘中|早盘|午盘|尾盘|收盘(?!后)|午评|收评|(?<!开)盘前|(?<!收)盘后)"
+)
+# 指数涨跌综述：三大指数涨跌不一/集体收涨（不拦「AI芯片股集体大涨」这类无指数主语的）
+_INDEX_MOVE_RE = re.compile(
+    r"(?:三大指数|三大股指|主要股指|主要指数|美股(?:三大)?指数|A股(?:三大)?指数|港股(?:三大)?指数|指数|股指)"
+    r"[^，。；]{0,8}?"
+    r"(?:涨跌不一|涨跌互现|涨跌参半|集体(?:收涨|收跌|高开|低开|上涨|下跌|收平))"
+)
+# 当日交易行为/股价表现词：游资、连板、涨停跌停、资金流向、盘面拉升跳水……
+_MARKET_BEHAVIOR_RE = re.compile(
+    r"游资|龙虎榜|连板|涨停|跌停|炸板|封板|打板|主力资金|净流入|净流出|北向资金|"
+    r"股价异动|盘中异动|异动拉升|题材炒作|概念炒作|妖股|获利盘|套牢盘|解套|"
+    r"砸盘|护盘|抢筹|资金出逃|遭抛售|被抛售|抛压|冲高回落|高台跳水|"
+    r"大涨|大跌|飙升|重挫|暴涨|暴跌|涨超|跌超|涨逾|跌逾|收涨|收跌|高开|低开|"
+    r"翻红|翻绿|走强|走弱|走高|走低|拉升|跳水"
+)
+# 产业事件词：标题同时含事件（如「中标订单后股价涨停」「发布新品大涨」）→ 仍算有增量，不拦
+_EVENT_HINT_RE = re.compile(
+    r"政策|新规|监管|证监会|交易所|国务院|发改委|工信部|财政部|商务部|央行|"
+    r"发布|推出|首发|上市|获批|中标|签约|签订|订单|合同|采购|供货|合作|协议|"
+    r"财报|业绩|营收|净利|预增|预亏|超预期|不及预期|分红|回购|增持|减持|质押|"
+    r"并购|收购|重组|增资|入股|分拆|融资|募资|投资|扩产|投产|量产|产能|出货|交付|"
+    r"研发|突破|专利|流片|制裁|管制|禁令|实体清单|出口限制|关税|反倾销|"
+    r"立案|处罚|罚款|诉讼|召回|停产|事故|爆炸|造假|暴雷|人事|辞职|任命|澄清|回应|否认|辟谣|传闻|计划|拟"
+)
+
+
+def _is_market_action_news(title: str) -> bool:
+    """是否为「当天市场表现/交易行为」类新闻（无产业事件增量，不进热门候选）。
+
+    命中任一即过滤：
+    1. 盘面/时段综述（美股开盘、港股午盘、三大指数涨跌不一…）
+    2. 当日交易行为/股价表现词（游资、连板、涨跌停、资金流向…）且标题无产业事件词
+    """
+    t = _SPACE_RE.sub("", str(title or ""))
+    if not t:
+        return False
+    if _SESSION_WRAP_RE.search(t) or _INDEX_MOVE_RE.search(t):
+        return True
+    if _MARKET_BEHAVIOR_RE.search(t) and not _EVENT_HINT_RE.search(t):
+        return True
+    return False
 
 
 def _bigrams(norm: str):
@@ -382,6 +437,16 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         pool, window = [x for x in parsed if x["_dt"] >= cut], "近 24 小时"
 
     clusters = _cluster(pool)
+    # 市场表现类新闻（盘面播报/涨跌停/游资/资金流向，无产业事件）不进候选（2026-12-16）
+    market_action_filtered = 0
+    kept_clusters: List[Dict] = []
+    for c in clusters:
+        if _is_market_action_news(c["title"]):
+            market_action_filtered += 1
+            logger.debug(f"[hot-news] 过滤市场表现类新闻: {c['title'][:40]}")
+            continue
+        kept_clusters.append(c)
+    clusters = kept_clusters
     # LLM 语义分类（2026-12 用户拍板：哪些词算 AI/芯片、地域主体与情绪词改由 LLM 判断）：
     # 候选聚类分批送 LLM；未返回/调用失败/无 LLM 时逐条回落规则词典（兜底不静默丢新闻）
     llm_map: Dict[int, Dict] = {}
@@ -514,6 +579,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         "fetched_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "raw_count": len(parsed),
         "pool_size": len(clusters),
+        "market_action_filtered": market_action_filtered,
         "ai_size": ai_events,
         "scored_size": sum(len(v) for v in buckets.values()),
         "source": "mock" if mock else "live",
@@ -525,7 +591,8 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
     if mock:
         logger.info(f"[hot-news] mock 模式返回：{sum(1 for s in slots if s['item'])}/4 槽有候选")
     else:
-        logger.info(f"[hot-news] 原始 {len(parsed)} 条 → 聚类 {len(clusters)} 事件 → AI/芯片 {ai_events} 条 → "
+        logger.info(f"[hot-news] 原始 {len(parsed)} 条 → 聚类 {len(clusters) + market_action_filtered} 事件（过滤市场表现 {market_action_filtered}）→ "
+                    f"有效候选 {len(clusters)} → AI/芯片 {ai_events} 条 → "
                     f"{data['scored_size']} 条带方向 → {sum(1 for s in slots if s['item'])}/4 槽命中"
                     f"（分类器={data['classifier']}，LLM 判定 {len(llm_map)}/{len(clusters)}）")
     with _CACHE_LOCK:
