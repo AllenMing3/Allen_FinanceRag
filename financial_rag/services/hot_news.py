@@ -1,21 +1,23 @@
 """今日热门四条：AI / 芯片方向 × 国内/国际 × 利好/利空 的 2×2 候选新闻。
 
-数据源：同花顺 / 新浪财经 / 东方财富（AI 关键词搜索）直连 API，不调 LLM。
-- 方向过滤：标题或摘要须命中 AI / 芯片 / 算力 / 大模型等词典，其余新闻不收
-  （用户 2026-12-15 明确：只关心 AI、芯片这块方向，泛宏观/其他个股影响有限）
+数据源：同花顺 / 新浪财经 / 东方财富（关键词搜索）直连 API。
+- 方向/地域/情绪（2026-12 用户拍板去词典化）：候选聚类分批交 LLM 语义判断哪些新闻属于 AI/芯片方向、
+  国内还是国际、利好还是利空及强度与关键要素（HOT_NEWS_CLASSIFY_*）；规则词典
+  （data/dictionaries/lexicon.json 经 services/lexicon.py）只做 LLM 缺失/调用失败时的兜底
 - 当日优先：只收当天发布的新闻；当天池太小回退近 24 小时并标注 window
-- 地域：强主体词典计分（国际 vs 国内），平局且都命中归国际（如“中美芯片”）
-- 情绪：正负面词典计分（标题权重 2、摘要权重 1），打平/零命中判中性不入选
-- 热度：多源同事件共现 + 情绪强度 + AI 词命中数 + 新鲜度 + 摘要丰富度
+- 热度：多源同事件共现 + 情绪强度 + 关键要素数 + 新鲜度 + 摘要丰富度
 - 同事件按标题 bigram 包含度聚类；选 4 槽时避免同一事件重复占两槽
 - 诚实缺席：某槽无达标样本返回 item=None + reason，不硬凑
 """
 from __future__ import annotations
 
+import json
 import logging
+import math
 import re
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
@@ -23,91 +25,22 @@ logger = logging.getLogger(__name__)
 
 _CACHE: Dict[str, object] = {"ts": 0.0, "data": None}
 _CACHE_TTL = 600.0  # 10 分钟缓存，避免反复抓外部源
-# 东方财富关键词搜索：只搜 AI / 芯片方向，补国内/国际热点覆盖（同花顺、新浪是滚动快讯流）
-# 「美股」「英伟达」不可或缺：国际科技股涨跌/出口管制类新闻只在它们下能搜到
-_EM_KEYWORDS = [
-    ("AI", 12), ("AI芯片", 12), ("芯片", 12), ("半导体", 12), ("算力", 12), ("大模型", 12),
-    ("存储芯片", 10), ("光模块", 10), ("英伟达", 12), ("美股", 12),
-]
-
-# ── 地域词典（强=2 分，弱=1 分）──
-_INTL_STRONG = [
-    "美联储", "美股", "纳指", "纳斯达克", "道指", "标普", "白宫", "特朗普", "拜登", "欧洲",
-    "欧盟", "欧洲央行", "日本央行", "英国央行", "澳洲联储", "日元", "俄乌", "乌克兰", "普京",
-    "泽连斯基", "中东", "以色列", "伊朗", "沙特", "欧佩克", "OPEC", "北约", "非农", "英伟达",
-    "马斯克", "特斯拉", "苹果", "微软", "谷歌", "OpenAI", "Anthropic", "Meta", "台积电", "三星",
-    "波音", "SpaceX", "比特币", "以太坊", "IMF",
-    # AI / 芯片海外主体
-    "AMD", "英特尔", "高通", "博通", "阿斯麦", "ASML", "美光", "海力士", "SK海力士",
-    "xAI", "Grok", "ChatGPT", "Claude", "Gemini", "Copilot", "甲骨文", "超微电脑",
-]
-_INTL_WEAK = [
-    "美国", "日本", "英国", "俄罗斯", "韩国", "印度", "德国", "法国", "加拿大", "墨西哥", "澳大利亚",
-    "越南", "新加坡", "土耳其", "海外", "全球", "外盘", "原油", "黄金", "金价", "美元", "关税",
-    "制裁", "地缘", "加密货币", "辉瑞", "高通", "英特尔", "甲骨文", "迪士尼",
-]
-_DOM_STRONG = [
-    "A股", "沪指", "上证", "深成指", "创业板", "科创板", "科创50", "人民银行", "中国央行", "证监会",
-    "国务院", "发改委", "财政部", "商务部", "工信部", "住建部", "上交所", "深交所", "北交所",
-    "降准", "LPR", "MLF", "人民币", "国资委", "央企", "国企", "公积金", "政治局", "国家统计局",
-    "社融", "专项债", "地方债", "汇金", "社保基金", "险资",
-    # AI / 芯片国内主体（科创50 权重及产业链龙头）
-    "DeepSeek", "海光", "摩尔线程", "昇腾", "鲲鹏", "北方华创", "中微公司", "长江存储",
-    "长鑫存储", "兆易创新", "新易盛", "中际旭创", "天孚通信", "光迅科技", "沪电股份",
-    "深南电路", "胜宏科技", "工业富联", "浪潮信息", "中科曙光", "科大讯飞", "紫光国微",
-    "韦尔股份", "澜起科技", "芯原股份", "长电科技", "通富微电", "拓荆科技", "中科飞测",
-    "华海清科", "龙芯", "景嘉微", "三安光电", "京东方", "壁仞", "燧原", "沐曦",
-    "智谱", "月之暗面", "通义千问", "文心一言", "豆包",
-]
-_DOM_WEAK = [
-    "中国", "我国", "国内", "央行", "港股", "恒指", "房地产", "楼市", "限购", "消费", "新能源",
-    "光伏", "锂电", "华为", "小米", "比亚迪", "宁德时代", "茅台", "腾讯", "阿里",
-    "阿里巴巴", "京东", "拼多多", "美团", "字节", "百度", "中芯国际", "寒武纪", "制造业", "出口", "内需",
-    "中兴通讯", "立讯精密", "歌尔股份",
-]
-
-# ── 情绪词典（强=2 分，弱=1 分）──
-_BULL_STRONG = [
-    "大涨", "涨停", "暴涨", "飙升", "涨超", "降准", "降息", "减税", "降税", "回购", "增持",
-    "获批", "中标", "签约", "创新高", "历史新高", "超预期", "扭亏", "预增", "翻倍", "利好",
-    "重大突破", "放宽", "松绑", "补贴", "加码", "刺激", "提振", "取消关税", "大单", "上调",
-]
-_BULL_WEAK = [
-    "上涨", "走高", "拉升", "反弹", "走强", "回暖", "复苏", "增长", "盈利", "分红", "突破",
-    "支持", "鼓励", "推进", "受益", "领涨", "加仓", "改善", "企稳", "良好", "高开",
-]
-_BEAR_STRONG = [
-    "大跌", "跌停", "暴跌", "崩盘", "跳水", "重挫", "爆雷", "暴雷", "退市", "立案", "处罚",
-    "制裁", "断供", "加息", "加征", "预亏", "违约", "破产", "利空", "重罚", "封锁", "袭击",
-    "警告", "下调", "损失", "跌超", "跌逾",
-]
-_BEAR_WEAK = [
-    "下跌", "走低", "走弱", "下挫", "回落", "下滑", "亏损", "减持", "违规", "调查", "收紧",
-    "风险", "警示", "裁员", "停产", "减产", "萎缩", "承压", "失守", "冲击", "冲突", "战争",
-    "事故", "爆炸", "罚款", "压力", "放缓", "下降", "保守", "低开",
-]
-
-# ── AI / 芯片方向词典（硬门槛：标题或摘要须命中，同时作热度加权）──
-# 只收 AI、芯片、算力、大模型、半导体产业链相关新闻；泛宏观/其他板块不进候选
-_AI_TERMS = [
-    # 方向 / 环节
-    "人工智能", "大模型", "芯片", "半导体", "集成电路", "算力", "智算", "超算", "数据中心",
-    "服务器", "液冷", "光模块", "光通信", "光芯片", "交换机", "晶圆", "封测", "存储芯片",
-    "闪存", "光刻机", "光刻胶", "刻蚀", "先进制程", "先进封装", "第三代半导体", "碳化硅",
-    "智能体", "多模态", "国产替代",
-    # 海外主体（小写匹配；英文词按字母边界匹配）
-    "英伟达", "台积电", "美光", "海力士", "阿斯麦", "英特尔", "高通", "博通", "甲骨文",
-    "ai", "agi", "aigc", "llm", "gpu", "npu", "asic", "hbm", "cpo", "eda", "dram", "nand",
-    "cowos", "nvidia", "amd", "intel", "tsmc", "asml", "openai", "anthropic", "chatgpt",
-    "claude", "gemini", "copilot", "xai", "grok",
-    # 国内主体
-    "deepseek", "qwen", "kimi", "寒武纪", "中芯国际", "海光", "摩尔线程", "昇腾", "鲲鹏",
-    "龙芯", "景嘉微", "长江存储", "长鑫存储", "兆易创新", "北方华创", "中微公司", "拓荆科技",
-    "中科飞测", "华海清科", "芯原股份", "澜起科技", "韦尔股份", "长电科技", "通富微电",
-    "工业富联", "浪潮信息", "中科曙光", "紫光国微", "新易盛", "中际旭创", "天孚通信",
-    "光迅科技", "沪电股份", "深南电路", "胜宏科技", "科大讯飞", "智谱", "月之暗面",
-    "通义千问", "文心一言", "豆包", "壁仞", "燧原", "沐曦",
-]
+_CACHE_LOCK = threading.Lock()  # ts/llm/data 同写同读，避免并发下键间不一致
+# 搜索关键词 / 地域主体（公司名、机构、行业名）/ 情绪词 / AI 方向词统一来自词表资产
+# （data/dictionaries/lexicon.json，见 services/lexicon.py）：加公司名、行业名只改 JSON。
+from financial_rag.services.lexicon import (  # noqa: E402
+    HOT_AI_TERMS as _AI_TERMS,
+    HOT_BEAR_STRONG as _BEAR_STRONG,
+    HOT_BEAR_WEAK as _BEAR_WEAK,
+    HOT_BULL_STRONG as _BULL_STRONG,
+    HOT_BULL_WEAK as _BULL_WEAK,
+    HOT_DOM_STRONG as _DOM_STRONG,
+    HOT_DOM_WEAK as _DOM_WEAK,
+    HOT_EM_KEYWORDS as _EM_KEYWORDS,
+    HOT_INTL_STRONG as _INTL_STRONG,
+    HOT_INTL_WEAK as _INTL_WEAK,
+    HOT_REGION_SUPPRESS as _REGION_SUPPRESS,
+)
 
 _PUNCT_RE = re.compile(r"[\s\u3000，。、！？；：“”‘’（）()【】\[\]《》<>—\-_·,.;:!?\"'/\\|]+")
 _SPACE_RE = re.compile(r"\s+")
@@ -222,8 +155,9 @@ def _ai_hits(text: str) -> List[str]:
 
 
 def _classify_region(text: str) -> str:
-    # 「博通集成」是 A 股公司，不能被国际词典的「博通」误伤
-    text = text.replace("博通集成", "")
+    # 地域误伤例（如「博通集成」是 A 股公司，不能被国际词典的「博通」误伤）配在 lexicon.json
+    for _w in _REGION_SUPPRESS:
+        text = text.replace(_w, "")
     intl = 2 * _hits(text, _INTL_STRONG) + _hits(text, _INTL_WEAK)
     dom = 2 * _hits(text, _DOM_STRONG) + _hits(text, _DOM_WEAK)
     if intl > dom or (intl == dom and intl > 0):
@@ -246,6 +180,100 @@ def _classify_sentiment(title: str, body: str):
         matched = [w for w in _BEAR_STRONG + _BEAR_WEAK if _has_term(title, w)][:2]
         return "bearish", bear - bull, matched
     return "", 0, []
+
+
+# ===================== LLM 分类（语义判断，规则词典只兜底） =====================
+
+_LLM_BATCH_SIZE = 20
+_LLM_MAX_WORKERS = 4
+_LLM_JSON_RETRIES = 1        # JSON 解析失败最多重试 1 次（内部 API 重试另计）
+_LLM_TOTAL_TIMEOUT = 40.0    # 全部批次总等待上限（秒）：超时批次回落规则词典，不无限阻塞请求
+
+
+def _verbatim_terms(terms, text: str) -> List[str]:
+    """保留逐字出现在给定文本中的 LLM 关键要素词（程序逐字核验，虚构/改写的丢弃）。"""
+    out: List[str] = []
+    hay = _squash(text)
+    for t in terms or []:
+        if not isinstance(t, str):
+            continue
+        w = _SPACE_RE.sub(" ", t).strip()
+        if not w or len(w) > 20:
+            continue
+        if _squash(w) in hay and w not in out:
+            out.append(w)
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
+    """LLM 批量分类候选聚类：AI 方向 / 地域 / 情绪与强度 / 关键要素。
+
+    返回 {id: {is_ai, region, sentiment, strength, terms, reason}}；
+    调用失败或输出非法返回空 dict（调用方逐条回落规则词典，不静默丢新闻）。
+    """
+    if not llm or not batch:
+        return {}
+    try:
+        from financial_rag.llm.caller import LLMCaller
+        from financial_rag.prompts import HOT_NEWS_CLASSIFY_SYSTEM, HOT_NEWS_CLASSIFY_USER
+        data = LLMCaller(llm).call_json(
+            HOT_NEWS_CLASSIFY_USER.format(items=json.dumps(batch, ensure_ascii=False)),
+            system=HOT_NEWS_CLASSIFY_SYSTEM,
+            temperature=0.0, max_tokens=3200, use_cache=False,
+            max_json_retries=_LLM_JSON_RETRIES,
+        )
+    except Exception as e:
+        logger.warning(f"[hot-news] LLM 分类调用失败，回落规则词典: {e}")
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        logger.warning("[hot-news] LLM 分类输出非法（缺少 items 数组），回落规则词典")
+        return {}
+    valid_ids = {b.get("id") for b in batch if isinstance(b, dict)}
+    out: Dict[int, Dict] = {}
+    for it in data["items"]:
+        if not isinstance(it, dict):
+            continue
+        raw_id = it.get("id")
+        if isinstance(raw_id, (bool, dict, list)):
+            continue
+        if isinstance(raw_id, float) and not raw_id.is_integer():
+            continue
+        try:
+            idx = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if idx not in valid_ids:
+            continue  # 跨批串号/本批不存在的 id 丢弃
+        is_ai = it.get("is_ai")
+        if not isinstance(is_ai, bool):
+            continue
+        region = it.get("region")
+        region = region.strip().lower() if isinstance(region, str) else ""
+        if region not in ("domestic", "international"):
+            continue
+        sent = it.get("sentiment")
+        sent = sent.strip().lower() if isinstance(sent, str) else ""
+        if sent not in ("bullish", "bearish", "neutral"):
+            continue
+        raw_s = it.get("strength", 3)
+        if isinstance(raw_s, bool):
+            raw_s = 3
+        try:
+            sf = float(raw_s)
+            if not math.isfinite(sf):
+                sf = 3.0
+        except (TypeError, ValueError):
+            sf = 3.0
+        strength = max(1, min(5, int(round(sf))))
+        terms = it.get("terms")
+        terms = terms if isinstance(terms, list) else []
+        reason = it.get("reason")
+        reason = reason.strip()[:100] if isinstance(reason, str) else ""
+        out[idx] = {"is_ai": is_ai, "region": region, "sentiment": sent,
+                    "strength": strength, "terms": terms, "reason": reason}
+    return out
 
 
 # ===================== 采集 =====================
@@ -315,13 +343,21 @@ def _cluster(raw_items: List[Dict]) -> List[Dict]:
 
 # ===================== 主入口 =====================
 
-def fetch_hot_quad(refresh: bool = False) -> Dict:
-    """抓今日热门四条（AI/芯片方向，2×2：国内/国际 × 利好/利空）。带 10 分钟进程内缓存。"""
+def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
+    """抓今日热门四条（AI/芯片方向，2×2：国内/国际 × 利好/利空）。带 10 分钟进程内缓存。
+
+    llm：给定则判候选聚类的 AI 方向/地域/情绪与强度/关键要素；None 或调用失败时
+    逐条回落规则词典兜底。
+    """
     now_ts = time.time()
-    if not refresh and _CACHE["data"] and now_ts - _CACHE["ts"] < _CACHE_TTL:
-        data = dict(_CACHE["data"])
-        data["cached"] = True
-        return data
+    cached_data = None
+    with _CACHE_LOCK:
+        if (not refresh and _CACHE["data"] and now_ts - _CACHE["ts"] < _CACHE_TTL
+                and _CACHE.get("llm") == bool(llm)):
+            cached_data = dict(_CACHE["data"])
+    if cached_data is not None:
+        cached_data["cached"] = True
+        return cached_data
 
     from financial_rag.config import is_mock_enabled
     mock = is_mock_enabled()
@@ -346,25 +382,68 @@ def fetch_hot_quad(refresh: bool = False) -> Dict:
         pool, window = [x for x in parsed if x["_dt"] >= cut], "近 24 小时"
 
     clusters = _cluster(pool)
+    # LLM 语义分类（2026-12 用户拍板：哪些词算 AI/芯片、地域主体与情绪词改由 LLM 判断）：
+    # 候选聚类分批送 LLM；未返回/调用失败/无 LLM 时逐条回落规则词典（兜底不静默丢新闻）
+    llm_map: Dict[int, Dict] = {}
+    if llm and clusters:
+        batches = [
+            [{"id": idx, "title": clusters[idx]["title"],
+              "summary": clusters[idx]["content"][:240],
+              "sources": sorted(clusters[idx]["sources"])[:4]}
+             for idx in range(start, min(start + _LLM_BATCH_SIZE, len(clusters)))]
+            for start in range(0, len(clusters), _LLM_BATCH_SIZE)
+        ]
+        ex = ThreadPoolExecutor(max_workers=min(_LLM_MAX_WORKERS, len(batches)))
+        try:
+            futs = [ex.submit(_llm_classify_batch, llm, payload) for payload in batches]
+            done, not_done = wait(futs, timeout=_LLM_TOTAL_TIMEOUT)
+            if not_done:
+                logger.warning(f"[hot-news] LLM 分类 {len(not_done)}/{len(futs)} 批超时"
+                               f"（>{_LLM_TOTAL_TIMEOUT:.0f}s），该批回落规则词典")
+            for fut in done:
+                try:
+                    llm_map.update(fut.result())
+                except Exception as e:
+                    logger.warning(f"[hot-news] LLM 分类批次异常，该批回落规则词典: {e}")
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
+
     buckets: Dict[tuple, List[Dict]] = {}
     ai_events = 0
-    for c in clusters:
+    for ci, c in enumerate(clusters):
+        cls = llm_map.get(ci)
         t_raw = _squash(c["title"])
         b_raw = _squash(c["content"][:160])
         t_sq = _strip_short_quotes(t_raw) or t_raw
         b_sq = _strip_short_quotes(b_raw) or b_raw
-        ai_title = _ai_hits(t_sq)
-        ai_body = [w for w in _ai_hits(b_sq) if w not in ai_title]
-        if not ai_title and not ai_body:
-            continue  # 非 AI / 芯片方向：对科创50 综合影响有限，不进候选
-        ai_events += 1
-        region = _classify_region(t_sq + " " + b_sq[:80])
-        # 情绪只看标题 + 摘要第一句（快讯首句是核心，避免技术描述/后文被误判方向）
-        b_first = _EASE_RE.sub("", b_sq.split("。")[0])
-        sent, strength, matched = _classify_sentiment(t_sq, b_first)
-        if not sent:
-            continue
-        ai_all = (ai_title + ai_body)[:3]
+        if cls is not None:
+            # LLM 语义判定：AI 方向 / 地域 / 情绪与强度 / 关键要素
+            if not cls["is_ai"]:
+                continue  # 非 AI / 芯片方向：对科创50 综合影响有限，不进候选
+            ai_events += 1
+            if cls["sentiment"] == "neutral":
+                continue
+            region = cls["region"]
+            sent = cls["sentiment"]
+            strength = cls["strength"]
+            matched = _verbatim_terms(cls.get("terms"), c["title"] + " " + c["content"])
+            ai_all = matched[:3]
+            classifier = "llm"
+        else:
+            # 规则词典兜底（原逻辑，零行为变化）
+            ai_title = _ai_hits(t_sq)
+            ai_body = [w for w in _ai_hits(b_sq) if w not in ai_title]
+            if not ai_title and not ai_body:
+                continue  # 非 AI / 芯片方向：对科创50 综合影响有限，不进候选
+            ai_events += 1
+            region = _classify_region(t_sq + " " + b_sq[:80])
+            # 情绪只看标题 + 摘要第一句（快讯首句是核心，避免技术描述/后文被误判方向）
+            b_first = _EASE_RE.sub("", b_sq.split("。")[0])
+            sent, strength, matched = _classify_sentiment(t_sq, b_first)
+            if not sent:
+                continue
+            ai_all = (ai_title + ai_body)[:3]
+            classifier = "rule"
         age_h = max(0.0, (now - c["latest"]).total_seconds() / 3600.0)
         fresh = 2.0 if age_h <= 12 else (1.0 if age_h <= 24 else 0.0)
         raw_sources = {s.split("财经")[0].strip() or s for s in c["sources"]}
@@ -378,13 +457,20 @@ def fetch_hot_quad(refresh: bool = False) -> Dict:
         why = []
         if len(raw_sources) > 1:
             why.append(f"{len(raw_sources)} 源共现")
-        if matched:
-            why.append("命中 " + "/".join(matched[:2]))
-        if ai_all:
-            why.append("AI/芯片 " + "/".join(ai_all[:2]))
+        if classifier == "llm":
+            if matched:
+                why.append("关键要素 " + "/".join(matched[:2]))
+            if cls.get("reason"):
+                why.append(cls["reason"])
+        else:
+            if matched:
+                why.append("命中 " + "/".join(matched[:2]))
+            if ai_all:
+                why.append("AI/芯片 " + "/".join(ai_all[:2]))
         c.update({
             "region": region, "sentiment": sent, "heat": round(heat, 1),
             "heat_why": " · ".join(why) or "今日发布",
+            "classifier": classifier,
         })
         buckets.setdefault((region, sent), []).append(c)
 
@@ -413,6 +499,7 @@ def fetch_hot_quad(refresh: bool = False) -> Dict:
                     "sentiment": sent,
                     "heat": chosen["heat"],
                     "heat_why": chosen["heat_why"],
+                    "classifier": chosen.get("classifier", "rule"),
                 },
             })
         else:
@@ -430,6 +517,8 @@ def fetch_hot_quad(refresh: bool = False) -> Dict:
         "ai_size": ai_events,
         "scored_size": sum(len(v) for v in buckets.values()),
         "source": "mock" if mock else "live",
+        "classifier": "llm" if llm_map else "rule",
+        "llm_classified": len(llm_map),
         "cached": False,
         "slots": slots,
     }
@@ -437,7 +526,11 @@ def fetch_hot_quad(refresh: bool = False) -> Dict:
         logger.info(f"[hot-news] mock 模式返回：{sum(1 for s in slots if s['item'])}/4 槽有候选")
     else:
         logger.info(f"[hot-news] 原始 {len(parsed)} 条 → 聚类 {len(clusters)} 事件 → AI/芯片 {ai_events} 条 → "
-                    f"{data['scored_size']} 条带方向 → {sum(1 for s in slots if s['item'])}/4 槽命中")
-    _CACHE["ts"] = now_ts
-    _CACHE["data"] = data
+                    f"{data['scored_size']} 条带方向 → {sum(1 for s in slots if s['item'])}/4 槽命中"
+                    f"（分类器={data['classifier']}，LLM 判定 {len(llm_map)}/{len(clusters)}）")
+    with _CACHE_LOCK:
+        _CACHE["ts"] = now_ts
+        # 全批失败不标记 llm 缓存（降级结果不占 10 分钟缓存，下次请求可重试）
+        _CACHE["llm"] = bool(llm) and (not clusters or bool(llm_map))
+        _CACHE["data"] = data
     return data

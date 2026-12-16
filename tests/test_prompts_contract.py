@@ -203,6 +203,20 @@ class TestInstructionPlaceholder:
         assert "{instruction}" in prompts.NEWS_ASSESSMENT_USER
 
 
+# ===================== 热门新闻 LLM 分类 prompt 锁 =====================
+
+class TestHotNewsClassifyPrompt:
+    def test_user_formats(self):
+        out = prompts.HOT_NEWS_CLASSIFY_USER.format(items="[]")
+        assert "[]" in out
+
+    def test_classify_fields_and_verbatim(self):
+        tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
+        for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason"):
+            assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
+        assert "逐字" in tpl
+
+
 @pytest.mark.critical
 class TestSlotFillerPrompt:
     def test_slot_filler_system_honesty_rule(self):
