@@ -81,22 +81,26 @@ class BaseAgent(ABC):
         else:
             self._executor = executor
 
-    def call_tool(self, name: str, **kwargs) -> Any:
-        """调用已注册的工具，返回结果或抛出异常"""
+    def call_tool(self, tool_name: str, **kwargs) -> Any:
+        """调用已注册的工具，返回结果或抛出异常。
+
+        形参叫 tool_name 而非 name：工具参数里可能有 name（如 generate_kline_analysis），
+        否则 self.call_tool("tool", name=...) 会报 multiple values for argument 'name'。
+        """
         if not self._registry:
             raise RuntimeError(
-                f"{self.name}: 未绑定 FunctionRegistry，无法调用工具 '{name}'。"
+                f"{self.name}: 未绑定 FunctionRegistry，无法调用工具 '{tool_name}'。"
                 f"请先调用 bind_tools() 注入能力。"
             )
         from financial_rag.tools.core import ToolCallRequest
         request = ToolCallRequest(
             id=f"agent_{self.name}_{time.time():.0f}",
-            name=name,
+            name=tool_name,
             arguments=kwargs,
         )
         result = self._executor.execute(request)
         if not result.success:
-            raise RuntimeError(f"工具 '{name}' 执行失败: {result.error}")
+            raise RuntimeError(f"工具 '{tool_name}' 执行失败: {result.error}")
         return result.result
 
     @abstractmethod

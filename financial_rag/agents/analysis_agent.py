@@ -232,6 +232,8 @@ class AnalysisAgent(BaseAgent):
                 "next_node": result.get("next_node"),
                 # 判断增强：历史同类佐证（台账实证）；reasoning_plan 随 structured 透传
                 "historical_cases": result.get("historical_cases", []),
+                # 事件链在途前情（2026-12-16 修复）：此前 agent 链丢弃 → 前端"已对照 N 条前情"恒 0
+                "active_events": result.get("active_events", []),
                 # 行情分档/成交额快照（2026-12-15 修复）：此前 agent 链丢弃 → 生产建档
                 # regime 恒 unknown、下跌警示/上涨趋势判别前端不可见
                 "market_regime": result.get("market_regime", ""),

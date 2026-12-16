@@ -260,8 +260,9 @@ class LLMCaller:
                     _record_llm_response(span, cached, cache_hit=True)
                     return cached
 
-            # 4. 带重试的 API 调用（始终传 effective_system）
-            resp = self._call_with_retry(messages, effective_system, **kwargs)
+            # 4. 带重试的 API 调用（传 full_messages：system 已并入列表，
+            #    否则 DashScopeLLM.chat 在 messages 为 list 时会忽略 system 参数）
+            resp = self._call_with_retry(full_messages, effective_system, **kwargs)
 
             # 5. 写入缓存
             if use_cache and self.cache_ttl > 0:

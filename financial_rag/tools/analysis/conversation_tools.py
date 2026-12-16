@@ -24,9 +24,16 @@ _conv_refs: Dict[str, Any] = {"llm": None, "cm": None}
 
 
 def inject_conversation_deps(llm=None, conversation_manager=None):
-    """注入 LLM / ConversationManager 供追问工具使用"""
-    _conv_refs["llm"] = llm
-    _conv_refs["cm"] = conversation_manager
+    """注入 LLM / ConversationManager 供追问工具使用
+
+    None 不清空既有注入：create_financial_registry 每次请求重建都会调
+    inject_conversation_deps(llm=llm)，若清 cm 会把 app_state 注入的
+    ConversationManager 冲成 None，追问必报「未初始化」。
+    """
+    if llm is not None:
+        _conv_refs["llm"] = llm
+    if conversation_manager is not None:
+        _conv_refs["cm"] = conversation_manager
 
 
 # ===================== 证据组装（纯函数，可单测） =====================
