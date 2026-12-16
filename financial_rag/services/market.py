@@ -20,6 +20,10 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from financial_rag.services.calibration import (
+    BETA_BENCHMARK_INDEX, BETA_FACTOR, REGIME_THRESHOLD_PCT, TURNOVER_TREND_THRESHOLD_PCT,
+)
+
 logger = logging.getLogger(__name__)
 
 # 用户每日数据 feed（相对项目根 CWD，与 config.data_dir 同约定；path 参数可覆盖供测试隔离）
@@ -204,7 +208,7 @@ def external_lead_state(lookback: int = 20, path: Optional[str] = None) -> dict:
 
 # 行情分档（2026-12-14 用户拍板）：近 20 日涨跌 ≥+10% 单边上涨 / ≤−10% 单边下跌 /
 # 其间常规震荡；feed 数据不足诚实判 unknown 按常规处理。只读真实 feed，mock 永不判档。
-REGIME_THRESHOLD_PCT = 10.0
+# 阈值统一收拢到 calibration.py（REGIME_THRESHOLD_PCT），本模块同名字段供旧调用方零破坏。
 
 
 def market_regime(index_code: str = DEFAULT_INDEX, lookback: int = 20,
@@ -247,8 +251,7 @@ def market_regime(index_code: str = DEFAULT_INDEX, lookback: int = 20,
 # beta 剥离基准（2026-12-14 实测定标）：沪深300 与科创50 的 30 日窗漂移相关 0.810、
 # OLS β≈2.78（纳指ETF 仅 0.439，方向引领成立但幅度解释力弱）→ 基准取沪深300，
 # β 取整 2.8 作经验初值。超额 = 科创50涨跌 − β×基准同窗漂移；样本积累后校准。
-BETA_BENCHMARK_INDEX = "000300.SH"
-BETA_FACTOR = 2.8
+# 常数统一收拢到 calibration.py（BETA_BENCHMARK_INDEX / BETA_FACTOR），本模块同名字段供旧调用方零破坏。
 
 
 def index_window_change(index_code: str, start_date: str, end_date: str,
@@ -350,7 +353,8 @@ def market_turnover_state(lookback: int = 20, path: Optional[str] = None) -> dic
     latest = float(amts.iloc[-1])
     avg = float(amts.iloc[:-1].mean())
     ratio = (latest / avg - 1) * 100 if avg else 0.0
-    trend = "放量" if ratio > 10 else ("缩量" if ratio < -10 else "持平")
+    trend = ("放量" if ratio > TURNOVER_TREND_THRESHOLD_PCT
+             else "缩量" if ratio < -TURNOVER_TREND_THRESHOLD_PCT else "持平")
     return {
         "available": True,
         "data_source": source,

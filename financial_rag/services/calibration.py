@@ -1,0 +1,64 @@
+"""研判数值口径统一配置（单点可调、可校准）。
+
+2026-12 用户拍板「数值口径一起收」：把原先散落在 rules / market / magnitude / synthesize
+里的写死边界数值收进本文件，默认值与收拢前逐字一致（零行为变化）；待台账战绩样本校准。
+
+分层原则：
+- 本文件 = 产品口径经验参数（阈值/权重/乘数/策略开关），可单点调整与校准；
+- 语义判断与防幻觉护栏仍留在规则与契约层（本文件不承担业务逻辑）。
+
+各原模块保留既有常量名（re-export / 别名），旧 import 路径与引用零破坏。
+"""
+import logging
+import os
+
+logger = logging.getLogger(__name__)
+
+# ---- 重大性门槛 ----
+MATERIALITY_THRESHOLD = 40
+MATERIALITY_NON_SECTOR_OFFSET = 5          # 非板块白名单事件门槛上浮（40+5=45）
+
+# ---- 行情/流动性分档 ----
+REGIME_THRESHOLD_PCT = 10.0                # 近20日涨跌 >=+10% up / <=-10% down
+TURNOVER_TREND_THRESHOLD_PCT = 10.0        # 较均值 >+10% 放量 / <-10% 缩量（严格大于/小于）
+BETA_BENCHMARK_INDEX = "000300.SH"
+BETA_FACTOR = 2.8
+
+# ---- 幅度融合口径 ----
+MAGNITUDE_CAP = 20.0
+W_KB = 0.2
+W_SELF = 0.8
+W_RULE_IN_SELF = 0.5
+GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
+REGION_MAG_FACTOR = {"domestic": 0.9, "international": 1.1}
+DOMESTIC_BULLISH_FACTOR = 0.75
+LOW_CONF_LLM_U = 0.6
+LOW_CONF_RULE_IN_SELF = 0.7
+SHORT_WINDOW_BASE_DAYS = 7.0
+WINDOW_FACTOR_CAP = 3.0
+TERMINAL_DEFAULT_DAYS = 30
+
+# ---- 重大性判决策略 ----
+# rule_only:    门槛只认规则分类打分（LLM 视图仅留痕，不翻案）
+# hybrid:       有限放权——规则判重大为底线；规则未过门槛时，LLM 高置信(high)+
+#               有事实依据(basis 非空)可复核放行并留痕；分歧全部落 trace
+# llm_primary(默认): LLM 独立重大性视图主导（2026-12 用户拍板：哪些词/数字算重大交 LLM
+#               语义判断，规则词表/阈值只做缺视图兜底与 trace 对照）；无视图时回落规则口径
+#               （规则判重大为底线，不因 LLM 事件改写 down-flip）
+MATERIALITY_POLICIES = ("rule_only", "hybrid", "llm_primary")
+_env_policy = (os.getenv("MATERIALITY_POLICY") or "llm_primary").strip().lower()
+if _env_policy not in MATERIALITY_POLICIES:
+    logger.warning(f"[calibration] 未知环境变量 MATERIALITY_POLICY={_env_policy!r}，回落 llm_primary")
+    _env_policy = "llm_primary"
+MATERIALITY_POLICY = _env_policy
+
+
+def normalize_materiality_policy(policy: str = None) -> str:
+    """归一化重大性判决策略：缺省 → 默认策略；非法显式值告警并回落默认。"""
+    if policy is None or not str(policy).strip():
+        return MATERIALITY_POLICY
+    p = str(policy).strip().lower()
+    if p not in MATERIALITY_POLICIES:
+        logger.warning(f"[calibration] 未知重大性判决策略 {policy!r}，回落 {MATERIALITY_POLICY}")
+        return MATERIALITY_POLICY
+    return p

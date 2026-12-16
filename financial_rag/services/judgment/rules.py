@@ -4,9 +4,17 @@
 """
 import re
 
+from financial_rag.services.calibration import MATERIALITY_NON_SECTOR_OFFSET
 from financial_rag.services.judgment.assets import (
     EVENT_TYPES, MATERIALITY_THRESHOLD, _EVENT_PATTERNS, _MOOT_RE, _SECTOR_LEVEL,
     _SECTOR_WORDING_RE,
+)
+# 一手数据词 / 澄清语境 / 矛盾正负面词统一来自词表资产（data/dictionaries/lexicon.json）
+from financial_rag.services.lexicon import (
+    CLARIFICATION_RE as _CLARIFICATION_RE,
+    CONTRADICTION_NEG_RE as _CONTRADICTION_NEG_RE,
+    CONTRADICTION_POS_RE as _CONTRADICTION_POS_RE,
+    FIRST_HAND_RE as _FIRST_HAND_RE,
 )
 
 # 量化数据识别（金额 / 比例 / 倍数与产能，中英双语：$35.1 billion / 5 billion yuan / 30,000 wafers 等）
@@ -58,15 +66,7 @@ _MULTIPLE_RE = re.compile(
     r"\d+(?:\.\d+)?\s*(?:倍|纳米|nm|GW|MW|万片|万台|万套|颗|PFLOPS|TOPS"
     r"|wafers?|TFLOPS|GHz|MHz|fold|times|x)",
     re.IGNORECASE)
-_FIRST_HAND_RE = re.compile(r"营收|净利|毛利|出货|产能|订单|研发|财报|同比|环比")
 _NUM_RE = re.compile(r"\d")
-
-# 澄清/否认/传闻语境：事件未经证实，重大性应降级
-# （"公司澄清被制裁传闻" ≠ 制裁落地）。中英双语，英文词带字母边界。
-_CLARIFICATION_RE = re.compile(
-    r"澄清|否认|辟谣|谣言|不实|误传|传闻|假消息|子虚乌有|尚未证实|未经证实"
-    r"|(?<![A-Za-z])(?:denies|denied|rumor|rumour|debunk|clarif\w*|unfounded|hoax|false report)(?![A-Za-z])",
-    re.IGNORECASE)
 
 # ---------------------------------------------------------------------------
 # 事件分类与重大性硬门槛
@@ -197,7 +197,8 @@ def score_materiality(text: str, metrics: dict = None,
     score = max(0, min(100, score))
     # 非板块白名单事件门槛上浮 5 分（45）：单个小比例/小额或泛泛行业措辞不再够格
     threshold = MATERIALITY_THRESHOLD + (
-        5 if event_type not in _SECTOR_LEVEL and event_type != "other" else 0)
+        MATERIALITY_NON_SECTOR_OFFSET
+        if event_type not in _SECTOR_LEVEL and event_type != "other" else 0)
     is_material = event_type != "other" and score >= threshold
     if not is_material:
         reasons.append(f"未达重大门槛（{score} < {threshold}）→ 不出幅度、不建档")
@@ -289,8 +290,8 @@ def detect_contradiction(verdict: str, kb_sources: list = None) -> bool:
     joined = " ".join(str(s.get("text", ""))[:800] for s in (kb_sources or [])[:5])
     if not joined:
         return False
-    neg = len(re.findall(r"下降|亏损|裁员|下滑|制裁|暴跌|违规|退市|预警|不及预期", joined))
-    pos = len(re.findall(r"增长|突破|超预期|创新高|获批|盈利|回暖|上调", joined))
+    neg = len(_CONTRADICTION_NEG_RE.findall(joined))
+    pos = len(_CONTRADICTION_POS_RE.findall(joined))
     return (verdict == "bullish" and neg >= 2 and neg > pos) or \
            (verdict == "bearish" and pos >= 2 and pos > neg)
 

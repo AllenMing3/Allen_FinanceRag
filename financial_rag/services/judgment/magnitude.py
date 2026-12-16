@@ -3,6 +3,10 @@
 硬口径：±MAGNITUDE_CAP 上限、grade 乘数、方向性区间非对称（近端承诺方向、远端随不确定度放宽）。
 终局口径（2026-12）：规则基线是短期量级，终局累计幅度由调用方传 window_factor 放大。
 """
+from financial_rag.services.calibration import (
+    DOMESTIC_BULLISH_FACTOR, GRADE_MAG_FACTOR, LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF,
+    REGION_MAG_FACTOR,
+)
 from financial_rag.services.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
 from financial_rag.services.judgment.rules import transmission_factor
 
@@ -17,17 +21,18 @@ def _sign(verdict: str) -> int:
 # verdict_grade → 幅度强度乘数：强度分层传导进温度，重大利好与轻微利好必须拉开差距
 # 与重大性强度系数并存不合并：重大性 = 证据硬度（规则量），grade = LLM 综合强度判断
 # major 1.6→2.0（2026-12 校准：对齐 prompt「major 中心≈moderate 1.5-2 倍」锚点上沿）
-_GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
+# 数值口径统一收拢到 calibration.py（GRADE_MAG_FACTOR），保留旧名别名供旧调用方
+_GRADE_MAG_FACTOR = GRADE_MAG_FACTOR
 
 # 新闻来源地域 → 幅度因子（2026-12 用户决策）：国内新闻对科创50 的影响适当打折，
 # 国际（全球科技/海外政策）新闻传导适当放大。经验初值 ±10%，非实测；
 # 后续按台账分地域战绩（by_region 命中率/幅度偏差）校准。未知/未标注 → 1.0 中性。
-_REGION_MAG_FACTOR = {"domestic": 0.9, "international": 1.1}
+_REGION_MAG_FACTOR = REGION_MAG_FACTOR
 
 # 国内利好降级（2026-12 用户拍板，两轮历史回放实证）：平稳市里国内重大利好
 # 实际效果系统性低于预期（2025-11~12 样本 3/3 高估）→ 国内利好额外打折 0.9→0.75；
 # 国内利空保持 0.9（2026-08 深跌市里国内利空反而低估，不再压）。
-_DOMESTIC_BULLISH_FACTOR = 0.75
+_DOMESTIC_BULLISH_FACTOR = DOMESTIC_BULLISH_FACTOR
 
 
 def region_factor(source_region: str, direction: str = "") -> float:
@@ -47,8 +52,7 @@ def region_factor(source_region: str, direction: str = "") -> float:
 #   1) 区间远端放宽：llm_u 0 → 0.6（近端 0.65c 不动，方向承诺不变）
 #   2) LLM 侧融合权重下调：侧内规则权重 0.5 → 0.7（没把握的判断少占话语权）
 # 经验初值非实测：台账 by_means.confidence 分桶战绩样本积累后据此校准
-LOW_CONF_LLM_U = 0.6
-LOW_CONF_RULE_IN_SELF = 0.7
+# 数值口径统一收拢到 calibration.py（LOW_CONF_LLM_U / LOW_CONF_RULE_IN_SELF）
 
 
 def is_low_confidence(confidence: str) -> bool:
