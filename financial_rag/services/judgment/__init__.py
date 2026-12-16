@@ -36,7 +36,7 @@ from financial_rag.services.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
     score_kb_support, score_materiality, score_rule_quality, transmission_factor,
 )
-from financial_rag.services.judgment.synthesize import synthesize
+from financial_rag.services.judgment.synthesize import normalize_materiality_view, synthesize
 
 __all__ = [
     "EVENT_TYPES", "MAGNITUDE_CAP", "MATERIALITY_THRESHOLD", "STAR50_PATH",
@@ -45,5 +45,5 @@ __all__ = [
     "score_kb_support", "detect_contradiction", "score_rule_quality",
     "llm_confidence_score", "confidence_label",
     "rule_magnitude", "kb_magnitude", "normalize_llm_magnitude", "region_factor",
-    "synthesize", "build_action_plan",
+    "synthesize", "normalize_materiality_view", "build_action_plan",
 ]

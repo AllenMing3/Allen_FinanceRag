@@ -164,3 +164,35 @@ class TestPromptMagnitudeGuidance:
         assert "跨零区间" in NEWS_ASSESSMENT_SYSTEM
         assert "不要贴 0" in NEWS_ASSESSMENT_SYSTEM
         assert "verdict_grade 强度拉开差距" in NEWS_ASSESSMENT_SYSTEM
+
+
+class TestLLMPrimaryDecisionConsistency:
+    """llm_primary 决策口径回归锁（2026-12 review M1/M2）：
+    - 无 materiality_view 时回落规则口径：规则判重大为底线，LLM 改写事件仅留痕不 down-flip
+    - gate_mismatch.final_* 与最终结论（materiality / decision.final）一致，LLM 提议值另存 llm_event_*
+    """
+
+    text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
+
+    def test_no_view_keeps_rule_floor_not_down_flip(self):
+        out = judgment.synthesize(
+            self.text, {"event_type": "other"}, "bullish", "high", policy="llm_primary")
+        mat, gm = out["materiality"], out["judgment_trace"]["gate_mismatch"]
+        assert mat["is_material"] is True
+        assert mat["event_type"] == "policy_regulation"
+        assert gm["resolution"] == "rule_floor"
+        assert gm["final_event"] == "policy_regulation" and gm["final_material"] is True
+        assert gm["llm_event"] == "other" and gm["llm_event_material"] is False
+
+    def test_view_not_material_overrides_and_final_consistent(self):
+        structured = {
+            "event_type": "other",
+            "materiality_view": {"is_material": False, "confidence": "low", "basis": "仅例行表态"},
+        }
+        out = judgment.synthesize(self.text, structured, "bullish", "high", policy="llm_primary")
+        mat, gm = out["materiality"], out["judgment_trace"]["gate_mismatch"]
+        assert mat["is_material"] is False
+        assert gm["resolution"] == "llm_primary"
+        assert gm["final_material"] == mat["is_material"] is False
+        assert gm["final_event"] == mat["event_type"]
+        assert out["judgment_trace"]["decision"]["final"]["is_material"] == gm["final_material"]

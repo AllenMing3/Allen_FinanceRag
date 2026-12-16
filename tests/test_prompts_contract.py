@@ -144,7 +144,8 @@ class TestAssessmentSchemaLock:
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
         for field in ("verdict", "confidence", "impact", "key_signals",
                       "analysis", "risks", "watch_next",
-                      "event_type", "star50_impact", "next_node", "dimension", "reasoning_plan",
+                      "event_type", "materiality_view", "key_terms", "key_numbers",
+                      "star50_impact", "next_node", "dimension", "reasoning_plan",
                       "verification", "fermentation", "chain_relation"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺字段 {field}"
 

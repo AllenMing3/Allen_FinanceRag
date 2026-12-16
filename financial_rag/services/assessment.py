@@ -191,6 +191,6 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         system=NEWS_ASSESSMENT_SYSTEM, user_template=NEWS_ASSESSMENT_USER,
         fallback_system=NEWS_ASSESSMENT_FALLBACK_SYSTEM,
         json_instruction="请输出 JSON 分析结果。", fallback_instruction="请给出你的分析。",
-        json_max_tokens=2000, fallback_max_tokens=800,
+        json_max_tokens=3000, fallback_max_tokens=800,
         parse_freetext=_text_to_structured_news, input_text_len=len(text),
     )

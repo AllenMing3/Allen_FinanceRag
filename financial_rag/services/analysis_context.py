@@ -17,9 +17,11 @@ logger = logging.getLogger(__name__)
 
 
 def _build_star50_context(materiality: dict) -> str:
-    """构造注入 prompt 的科创50 重大性判定（自研规则前置结果）。
+    """构造注入 prompt 的科创50 重大性旧规则粗筛参考（仅作对照，不是硬门槛）。
 
-    不做个股映射：只给指数口径、门槛结论与要不要给幅度的指令，不给成分股清单。
+    不做个股映射：只给指数口径、规则分对照与要不要给幅度的引导；
+    2026-12 LLM 主导：重大性以 LLM materiality_view 为准（规则词表/阈值只做缺视图兜底与 trace 对照），
+    达门槛时须在 key_terms/key_numbers 里标出从原文挑的关键实体与关键数字及分量理由。
     """
     from financial_rag.services.judgment import (
         load_star50, MATERIALITY_THRESHOLD, transmission_factor)
@@ -30,11 +32,13 @@ def _build_star50_context(materiality: dict) -> str:
         f"指数：{meta.get('index_name', '科创50')}（{meta.get('index_code', '000688.SH')}）",
         "口径：只看指数这一个指标，不做个股映射（不列成分股、不给个股权重与幅度）",
         f"传导分档：{factor}（板块级事件 1.0 / 量化分≥10 或行业级措辞 0.8 / 其余 0.5）",
-        f"重大性判定：{materiality['score']} 分（门槛 {materiality.get('threshold', MATERIALITY_THRESHOLD)}），"
-        f"事件类型「{materiality['event_label']}」→ "
-        + ("已达重大门槛，请给出 star50_impact 幅度区间"
+        f"重大性旧规则粗筛参考：{materiality['score']} 分（门槛 {materiality.get('threshold', MATERIALITY_THRESHOLD)}），"
+        f"事件类型「{materiality['event_label']}」→ 仅作对照，不是门槛（以你的 materiality_view 为准）："
+        + ("旧规则粗筛已过门槛；请按自己的独立判断给 verdict_grade、star50_impact 与 materiality_view"
            if materiality["is_material"] else
-           "未达重大门槛，star50_impact 请输出 null，只做方向与简析"),
+           "旧规则粗筛未过门槛，但重大性由你主导：判断达到门槛时 materiality_view 给 is_material=true、"
+           "confidence=high 并写明可复核的事实依据 basis，系统按你的判断放行；"
+           "判未达门槛时 star50_impact 输出 null，只做方向与简析"),
         "无论是否重大，有真实可期的事件才给 next_node（只给相对窗口，禁止绝对日期）；"
         "没有则输出 null，禁止把验证窗口包装成节点事件",
     ]

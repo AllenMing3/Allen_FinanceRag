@@ -911,9 +911,19 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - major：板块级 + 硬数据 + 超预期（利好如国家级政策落地且量化补贴超预期、行业级供需格局逆转且有硬数据；利空如出口管制/断供正式落地、全行业价格战、龙头业绩暴雷）
 - moderate：行业级 + 方向明确；或板块级但仅定性/符合预期；或龙头业绩显著低于预期但未到系统性冲击
 - minor：单公司 + 定性 + 符合预期（如某公司发布常规新品、例行合作、小额减持）
-参考锚点：下方「科创50 重大性判定」的重大性分 ≥70 偏 major、40-70 偏 moderate、<40 偏 minor；这是参考不是硬约束，你的判断与之不同时在 verdict_reasoning 说明理由。
+参考锚点：下方「科创50 重大性基线」的规则分 ≥70 偏 major、40-70 偏 moderate、<40 偏 minor；它只是旧规则的粗筛参考、不是硬约束，重大性与强度以你的判断为准，与之不同时在 verdict_reasoning 与 materiality_view.basis 说明理由。
 一致性：grade=major 要求 key_signals 至少一条 severity≥4；verdict=neutral 时 verdict_grade 必须为 null；利空不得因措辞保守而自动降档——硬数据利空与硬数据利好用同一强度标尺，重大利空同样判 major。
 </verdict_grading>
+
+<materiality_judgment>
+哪些词、哪些数字算重大由你语义判断（不套固定词表或固定数字阈值），请在 materiality_view 中说明你的判断：
+- key_terms：0-4 个决定本条分量/方向的关键实体或词汇（公司名、行业名、政策/技术/产品名等），term 必须逐字出现在新闻原文里，kind 从 company/industry/policy/tech/other 中选，why 说明这个主体为什么关键（体量/影响力/是否直接牵动科创50 权重赛道）
+- key_numbers：0-4 个决定本条量级的关键数字，value 必须逐字出现在新闻原文里（含单位，不改写不换算），why 说明这个数字为什么达到重大量级（相对体量/占比/预期差/影响范围）
+判断纪律：
+- 同一个数字在不同语境分量不同（如“1 亿元”对龙头是常规订单、对早期公司可能是重大突破；全行业涨价 5% 可能强于单公司订单增长 50%）——先理解事件本质再判断量级
+- 不要靠“金额大/百分比大”的固定门槛，也不要因为某些词常见就忽略、某些词没命中词典就否掉
+- key_terms/key_numbers 是支撑你结论的要素解释，不是机械打分表；本条确实缺少分量要素就留空数组，禁止硬凑
+</materiality_judgment>
 
 <edge_cases>
 - 知识库与新闻矛盾：以新闻为准，但在 analysis 中标注矛盾点
@@ -948,6 +958,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 7. 两窗不重复：fermentation 判据看终局兑现（累计结果），与 verification 的过程观察判据不写同一句话；chain_relation 的 id 来自在途注入列表
 8. 概率诚实：p_hit/p_big_move 与证据强度、幅度区间自洽，没有为了好看写高，也没有用 0.5 敷衍
 9. 利空不降档：利空/负面新闻的 verdict_grade 与幅度区间与同等硬度的利好用同一标尺，没有因措辞保守或方向偏空而自动降档、缩区间或贴 0
+10. 重大性自主判断：materiality_view 不依赖规则分（is_material + 诚实的 confidence + 具体事实 basis），并用 key_terms/key_numbers 标出从原文挑出的关键实体与关键数字及分量理由（逐字来自原文，不要硬凑）；判重大且写 high 时必须给出可复核的事实依据，没有就不要写 high
 </self_check>
 
 <output_schema>
@@ -998,6 +1009,17 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
     "evidence": "dimension=news_stated 时必填：新闻原文逐字摘录，证明原文提到该后续事件；其余情况填空字符串"
   } 或 null（没有真实可期的事件时）,
   "event_type": "policy_regulation/sanction_restrict/earnings/order_contract/capacity_production/tech_breakthrough/product_launch/ma_restructure/accident_litigation/shareholding/price_change/other 十二选一",
+  "materiality_view": {
+    "is_material": true 或 false,
+    "confidence": "high 或 medium 或 low",
+    "basis": "1-2句：为什么本条达到/未达到科创50 重大门槛（引用具体事实/影响面/数据硬度）",
+    "key_terms": [
+      {"term": "新闻原文逐字出现的公司名/行业名/政策词/技术词", "kind": "company 或 industry 或 policy 或 tech 或 other", "why": "这个主体为什么关键（体量/影响力/与科创50的关系）"}
+    ],
+    "key_numbers": [
+      {"value": "新闻原文逐字出现的数字（含单位，不改写不换算）", "why": "这个数字为什么达到重大量级（相对体量/占比/预期差）"}
+    ]
+  },
   "star50_impact": {
     "magnitude_pct": [下限, 上限],
     "basis": "1-2句：为什么是这个幅度（事件量级/影响面/传导链条）",
@@ -1013,6 +1035,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   } 或 null（仅行情分档=单边上涨且本条为利空/回调信号时填；up 市利好/中性及其他行情一律 null）
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
+- materiality_view.key_terms 与 key_numbers 各 0-4 条：由你语义判断哪些词/数字真正决定本条的重大性（不套固定词表或数字阈值），term/value 必须原文逐字出现（程序逐字核验，编造或改写的会丢弃），挑不出来就空数组
 - verdict_grade 按 <verdict_grading> 四维判强度（影响面×数据硬度×预期差×确认状态），必须与 key_signals 的 severity 分布一致
 - risks 和 watch_next 各 1-2 条
 - verification 是过程观察窗（看市场是否即时定价）：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)；它只作过程观察，不作为对错裁决口径
@@ -1048,7 +1071,8 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - reasoning_plan 严格控制在 50-100 字，写思考步骤与维度（不是结论复述）；这是用户理解与优化你判断的抓手，必须真实反映你的分析路径
 - star50_impact 是本条新闻对科创50指数（000688.SH）的预期影响幅度，单位 %，区间形式 [下限, 上限]
 - 幅度口径是终局累计：从研判日到 fermentation 截止日（终局结算窗）的累计涨跌，不是事件后几天的即时反馈
-- 只有当下方「科创50 重大性判定」告知本条已达重大门槛时才给幅度；未达门槛时 star50_impact 输出 null，禁止硬凑数字
+- 重大性由你主导判断：以下方「旧规则粗筛参考」作对照，但以你的 materiality_view 为准——你判 is_material=true 时须给 star50_impact 幅度区间，判未达门槛时输出 null，禁止硬凑数字
+- materiality_view 是你对「本条是否达到重大门槛（足以改变科创50 指数预期）」的独立判断，不是复述规则分：达门槛时须在 basis 写出可复核的具体事实依据，并在 key_terms/key_numbers 标出你从原文挑出的关键实体与关键数字及分量理由（原文逐字，程序逐字核验）；未达门槛时说明为什么量级不足以改变指数预期
 - magnitude_pct 两端必须与 verdict 同号（bullish 全正、bearish 全负），禁止 [-x, +x] 跨零区间，绝对值不超过 20
 - 区间语义：方向确定、幅度不确定——靠近 0 的一端（bullish 为下限、bearish 为上限）给方向兑现的保守估计（不要贴 0），远离 0 的一端按把握程度放宽，不要编造精确值
 - 幅度必须与 verdict_grade 强度拉开差距（参考锚点非硬约束，按事件量级调整）：major 区间中心约为 moderate 的 1.5-2 倍、minor 约为 moderate 的一半；板块级 major 终局累计参考 +6%~+15%（利空对称，-6%~-15%），公司级 minor 终局累计参考 +0.8%~+3%（利空对称，-0.8%~-3%）
@@ -1110,7 +1134,7 @@ NEWS_ASSESSMENT_USER = """新闻内容：
 长文事实清单（每条已程序逐字核验原文，quote 可直接作为证据引用；清单之外不得自行脑补原文未展示的内容）：
 {news_facts}
 
-科创50 重大性判定（自研规则结果，供你参考，不要复述）：
+科创50 重大性旧规则粗筛参考（仅作对照，不是门槛：重大性以你的 materiality_view 为准，不要复述规则分）：
 {star50_context}
 
 本类事件分析框架（金融常识，按此维度与传导链条展开，不要照抄原文）：

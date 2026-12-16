@@ -631,6 +631,9 @@ export const AnalyzePanel = {
     
           <div v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis" class="az-tech-sec">
             <div class="az-tech-sec-title">⚖️ 融合过程与幅度口径</div>
+            <template v-if="newsResult.judgment_trace && newsResult.judgment_trace.decision">
+              <div>重大性决策：[{{ newsResult.judgment_trace.decision.policy }}] 来源 {{ newsResult.judgment_trace.decision.source }} · 规则 {{ newsResult.judgment_trace.decision.rule.score }}/{{ newsResult.judgment_trace.decision.rule.threshold }}({{ newsResult.judgment_trace.decision.rule.is_material ? '重大' : '非重大' }}) → 最终 {{ newsResult.judgment_trace.decision.final.score }}/{{ newsResult.judgment_trace.decision.final.threshold }}({{ newsResult.judgment_trace.decision.final.is_material ? '重大' : '非重大' }})<template v-if="newsResult.judgment_trace.decision.reason"> · {{ newsResult.judgment_trace.decision.reason }}</template></div>
+            </template>
             <template v-if="(newsResult.judgment_trace || {}).magnitude">
               <div>规则基线 {{ fmtRange(newsResult.judgment_trace.magnitude.rule_range) }} → KB 校准 {{ fmtRange(newsResult.judgment_trace.magnitude.kb_range) }}；LLM 预期 {{ fmtRange(newsResult.judgment_trace.magnitude.llm_range) }} → 自研侧 {{ fmtRange(newsResult.judgment_trace.magnitude.self_range) }} → <strong>融合 {{ fmtRange(newsResult.judgment_trace.magnitude.fused_range) }}</strong></div>
               <div>系数：强度 {{ newsResult.judgment_trace.magnitude.intensity_factor ?? '—' }} · 影响面传导 {{ newsResult.judgment_trace.magnitude.transmission_factor ?? '—' }} · KB 佐证 {{ newsResult.judgment_trace.magnitude.kb_factor ?? '—' }}</div>

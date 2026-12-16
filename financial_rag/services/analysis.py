@@ -163,21 +163,58 @@ def analyze_news_text(
         text, structured, assessment, confidence,
         metrics=metrics_clean, entities=entities_clean,
         source_region=source_region)
-    # 前后置门槛口径翻转（前置规则分类 vs 后置采纳 LLM 事件）→ 透出告警，不静默
-    mismatch = judged["judgment_trace"].get("gate_mismatch")
-    if mismatch:
+    # 重大性决策告警（2026-12 有限放权）：放行/翻案/规则底线/拦截全部落告警留痕，不静默
+    trace = judged["judgment_trace"]
+    decision = trace.get("decision") or {}
+    mismatch = trace.get("gate_mismatch")
+    if decision.get("source") == "llm_review":
+        rule_d, final_d = decision.get("rule") or {}, decision.get("final") or {}
+        assessment_stats["validation_warnings"].append(
+            f"重大性复核放行（{decision.get('policy')}）：规则「{rule_d.get('event_type')}」"
+            f"{rule_d.get('score')}分(material={rule_d.get('is_material')}) 未达门槛，"
+            f"LLM 高置信+有事实依据放行，后置「{final_d.get('event_type')}」"
+            f"{final_d.get('score')}分(material={final_d.get('is_material')})；事件与幅度以后置为准")
+    elif decision.get("source") == "llm_primary" and decision.get("flipped"):
+        rule_d, final_d = decision.get("rule") or {}, decision.get("final") or {}
+        assessment_stats["validation_warnings"].append(
+            f"重大性决策翻转（llm_primary）：规则「{rule_d.get('event_type')}」"
+            f"{rule_d.get('score')}分(material={rule_d.get('is_material')}) → "
+            f"最终「{final_d.get('event_type')}」{final_d.get('score')}分"
+            f"(material={final_d.get('is_material')})；{decision.get('reason', '')}")
+    elif mismatch:
+        # final_* = 最终结论，llm_event_* = LLM 提议的事件改写（旧台账无 llm_event_* 时回落 final_* 兼容）
+        llm_ev = mismatch.get("llm_event", mismatch.get("final_event"))
+        llm_sc = mismatch.get("llm_event_score", mismatch.get("final_score"))
+        llm_mat = mismatch.get("llm_event_material", mismatch.get("final_material"))
         if mismatch.get("blocked_flip"):
             assessment_stats["validation_warnings"].append(
                 f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
                 f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
-                f"LLM 改写事件「{mismatch['final_event']}」{mismatch['final_score']}分"
-                f"(material={mismatch['final_material']}) 绕过门槛已被拦截，回退规则分类")
+                f"LLM 改写事件「{llm_ev}」{llm_sc}分"
+                f"(material={llm_mat}) 绕过门槛已被拦截，回退规则分类")
+        elif mismatch.get("resolution") == "rule_floor":
+            assessment_stats["validation_warnings"].append(
+                f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
+                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
+                f"LLM 改写事件「{llm_ev}」{llm_sc}分"
+                f"(material={llm_mat})；规则判重大为底线，仅留痕，维持规则分类与重大结论")
+        elif mismatch.get("resolution") == "llm_primary":
+            assessment_stats["validation_warnings"].append(
+                f"重大性前后置口径不一致（llm_primary）：前置规则「{mismatch['rule_event']}」"
+                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
+                f"LLM 改写事件「{llm_ev}」{llm_sc}分"
+                f"(material={llm_mat})；最终「{mismatch['final_event']}」{mismatch['final_score']}分"
+                f"(material={mismatch['final_material']})以 LLM 独立视图为准")
         else:
             assessment_stats["validation_warnings"].append(
                 f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
                 f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
                 f"后置采纳 LLM 事件「{mismatch['final_event']}」{mismatch['final_score']}分"
                 f"(material={mismatch['final_material']})；幅度与建档以后置为准")
+    elif decision.get("llm_disagrees") or decision.get("flipped"):
+        assessment_stats["validation_warnings"].append(
+            f"重大性决策留痕（{decision.get('policy')}·来源 {decision.get('source')}）："
+            f"{decision.get('reason') or 'LLM 视图与规则结论分歧'}")
     # grade 与重大性参考锚点脱节（major 但重大性未达门槛）→ 留痕不翻转，方向与强度仍以 LLM 为准
     pre_threshold = pre_materiality.get("threshold", judgment.MATERIALITY_THRESHOLD)
     if structured.get("verdict_grade") == "major" and pre_materiality["score"] < pre_threshold:
@@ -245,7 +282,7 @@ from financial_rag.services.assessment_fallback import (  # noqa: F401, E402
 from financial_rag.services.analysis_contract import (  # noqa: F401, E402
     _VERDICT_ENUM, _GRADE_ENUM, _CONFIDENCE_ENUM, _HORIZON_TYPE_ENUM, _VERIFICATION_DEFAULT_DAYS,
     _ABS_DATE_RE, _SPIN_NODE_RE,
-    _check_star50_impact, _check_verdict_grade, _default_verification, _normalize_verification,
+    _check_star50_impact, _check_materiality_view, _check_verdict_grade, _default_verification, _normalize_verification,
     _fallback_next_node, _normalize_next_node, _validate_assessment,
 )
 from financial_rag.services.analysis_context import (  # noqa: F401, E402

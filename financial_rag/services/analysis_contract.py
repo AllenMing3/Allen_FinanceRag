@@ -49,9 +49,13 @@ _VAGUE_BASIS_RE = re.compile(r"持续关注|值得关注|后续观察|待观察|
 # 区间 0.05-0.95：0 与 1 是"绝对确定"的声明，模型不该给；越界一律 clamp + 警告
 _PROB_FIELDS = ("p_hit", "p_big_move")
 _PROB_MIN, _PROB_MAX = 0.05, 0.95
-# 可修复软错：值得再花一次调用换正确性的那几类（幻觉证据 / 概率校准源 / 幅度依据缺失 / 未落地语境高估强度）
+# 可修复软错：值得再花一次调用换正确性的那几类（幻觉证据 / 概率校准源 / 幅度依据缺失 / 未落地语境高估强度
+# / 判重大+high 但缺事实依据）
 # 其余软错（窗口越界、条数、措辞类）只警告——为它们多跑一次 LLM 不划算
-_REPAIRABLE_MARKERS = ("evidence 未在原文", "probabilities", "star50_impact.basis 为空", "未正式落地语境")
+_REPAIRABLE_MARKERS = (
+    "evidence 未在原文", "probabilities", "star50_impact.basis 为空", "未正式落地语境",
+    "materiality_view.basis 为空", "materiality_view.key_",
+)
 
 
 def _norm_ws(s: str) -> str:
@@ -326,6 +330,97 @@ def _normalize_next_node(data: dict, warns: list, source_text: str = "") -> None
 
 
 _TREND_VIEW_ENUM = ("pullback", "reversal", "uncertain")
+_MATERIALITY_VIEW_CONF_ENUM = {"high", "medium", "low"}
+_MATERIALITY_TERM_KIND_ENUM = {"company", "industry", "policy", "tech", "other"}
+
+
+def _check_materiality_view(data: dict, warns: list, source_text: str = "") -> None:
+    """校验 materiality_view（LLM 独立重大性判断，additive 可选字段，全软错不重试）。
+
+    缺失 → 保持 None 不警告（free-text 降级路径与旧输出无此字段）；
+    非法结构/枚举 → 警告 + 置 None（融合层回落规则口径）；
+    判重大且 confidence=high 但 basis 为空 → 警告（标记可修复，让修复轮补齐事实依据）。
+    LLM 主导（2026-12）：key_terms/key_numbers 是 LLM 自己挑的关键实体与关键数字——
+    程序只校形态 + term/value 原文逐字有据（同 evidence 口径），不评判词对不对/数字大不大；
+    未在原文的丢弃并警告（标记可修复，触发修复轮）。
+    """
+    mv = data.get("materiality_view")
+    if mv is None:
+        return
+    if not isinstance(mv, dict) or not mv:
+        warns.append("materiality_view 非对象，已忽略")
+        data["materiality_view"] = None
+        return
+    is_mat = mv.get("is_material")
+    conf_raw = mv.get("confidence")
+    conf = conf_raw.strip().lower() if isinstance(conf_raw, str) else ""
+    if not isinstance(is_mat, bool):
+        warns.append(f"materiality_view.is_material 非布尔: {is_mat!r}，已忽略")
+        data["materiality_view"] = None
+        return
+    if conf not in _MATERIALITY_VIEW_CONF_ENUM:
+        warns.append(f"materiality_view.confidence 非法枚举: {conf_raw!r}，已忽略")
+        data["materiality_view"] = None
+        return
+    basis = mv.get("basis")
+    basis = basis.strip()[:200] if isinstance(basis, str) else ""
+    if is_mat and conf == "high" and not basis:
+        warns.append("materiality_view.basis 为空，判重大且 confidence=high 的复核放行缺少事实依据")
+
+    src_nows = _norm_ws(source_text)
+    key_terms = []
+    raw_terms = mv.get("key_terms")
+    if raw_terms is not None and not isinstance(raw_terms, list):
+        warns.append("materiality_view.key_terms 非数组，已忽略")
+        raw_terms = None
+    for entry in raw_terms or []:
+        if not isinstance(entry, dict):
+            continue
+        t = entry.get("term")
+        t = t.strip()[:40] if isinstance(t, str) else ""
+        if not t:
+            continue
+        if src_nows and _norm_ws(t) not in src_nows:
+            warns.append(f"materiality_view.key_terms term 未在原文找到逐字依据，已丢弃: {t[:30]!r}")
+            continue
+        kind = entry.get("kind")
+        kind = kind.strip().lower() if isinstance(kind, str) else ""
+        if kind not in _MATERIALITY_TERM_KIND_ENUM:
+            kind = "other"
+        why = entry.get("why")
+        why = why.strip()[:120] if isinstance(why, str) else ""
+        key_terms.append({"term": t, "kind": kind, "why": why})
+        if len(key_terms) >= 4:
+            break
+
+    key_numbers = []
+    raw_nums = mv.get("key_numbers")
+    if raw_nums is not None and not isinstance(raw_nums, list):
+        warns.append("materiality_view.key_numbers 非数组，已忽略")
+        raw_nums = None
+    for entry in raw_nums or []:
+        if not isinstance(entry, dict):
+            continue
+        v = entry.get("value")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            # 5.0 → "5"：避免原文只有 "5" 时逐字核验误丢并触发修复轮
+            v = str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+        v = v.strip()[:40] if isinstance(v, str) else ""
+        if not v:
+            continue
+        if src_nows and _norm_ws(v) not in src_nows:
+            warns.append(f"materiality_view.key_numbers value 未在原文找到逐字依据，已丢弃: {v[:30]!r}")
+            continue
+        why = entry.get("why")
+        why = why.strip()[:120] if isinstance(why, str) else ""
+        key_numbers.append({"value": v, "why": why})
+        if len(key_numbers) >= 4:
+            break
+
+    data["materiality_view"] = {
+        "is_material": is_mat, "confidence": conf, "basis": basis,
+        "key_terms": key_terms, "key_numbers": key_numbers,
+    }
 
 
 def _check_trend_view(data: dict, warns: list) -> None:
@@ -470,6 +565,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         errors.append(f"confidence 非法: {data.get('confidence')!r}")
     _check_verdict_grade(data, warns, kind, source_text)
     _check_trend_view(data, warns)
+    _check_materiality_view(data, warns, source_text)
 
     src_nows = _norm_ws(source_text)   # 去空白比对，与 next_node 同口径：摘录多打空格不算幻觉
 

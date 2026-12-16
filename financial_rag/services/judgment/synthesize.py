@@ -1,5 +1,10 @@
 """融合总装：重大性 → 幅度 → 置信度，输出 star50_impact 与 judgment_trace。
 
+重大性判决策略（2026-12 用户拍板 LLM 主导）：默认 llm_primary——LLM 独立重大性视图
+materiality_view（含自己挑的 key_terms/key_numbers）即最终判断，规则词表/阈值只做缺视图兜底与
+trace 对照；无视图时回落规则口径且规则判重大为底线（不凭 LLM 事件改写 down-flip，与 rule_only 同口径）；
+hybrid（有限放权：规则判重大为底线，高置信+事实依据可复核放行）与 rule_only 仍可通过
+环境变量 MATERIALITY_POLICY 切回；分歧全落 judgment_trace.decision / gate_mismatch。
 权重硬口径（2026-12 RAG 降级）：KB 佐证 20%（零命中弃权）+ 自研/LLM 侧 80%（侧内规则与 LLM 各半）。
 低置信响应（2026-12）：LLM 自评 low 且给了可用幅度 → 区间远端放宽 + LLM 侧内权重下调；
 high/medium 保持旧行为（置信度融合公式不变，low 已由 llm_conf=30 自然压低）。
@@ -8,6 +13,10 @@ high/medium 保持旧行为（置信度融合公式不变，low 已由 llm_conf=
 import math
 import logging
 
+from financial_rag.services.calibration import (
+    SHORT_WINDOW_BASE_DAYS, TERMINAL_DEFAULT_DAYS, WINDOW_FACTOR_CAP,
+    normalize_materiality_policy,
+)
 from financial_rag.services.judgment.assets import (
     EVENT_TYPES, MAGNITUDE_CAP, MATERIALITY_THRESHOLD, W_KB, W_RULE_IN_SELF,
     _SECTOR_LEVEL, load_star50,
@@ -25,9 +34,132 @@ logger = logging.getLogger(__name__)
 
 # 终局窗口系数：规则基线是短期量级（5 交易日 ≈ 7 自然日），终局累计按 sqrt(终局天数/7) 换算；
 # 开方而非线性，避免长窗口外推失控撞 MAGNITUDE_CAP；封顶 3.0。经验初值，非实测。
-_SHORT_WINDOW_BASE_DAYS = 7.0
-_WINDOW_FACTOR_CAP = 3.0
-_TERMINAL_DEFAULT_DAYS = 30
+# 数值口径统一收拢到 calibration.py（保留旧别名，行为零变化）。
+_SHORT_WINDOW_BASE_DAYS = SHORT_WINDOW_BASE_DAYS
+_WINDOW_FACTOR_CAP = WINDOW_FACTOR_CAP
+_TERMINAL_DEFAULT_DAYS = TERMINAL_DEFAULT_DAYS
+
+# ---------------------------------------------------------------------------
+# 重大性决策：LLM 独立视图规范化 + 有限放权辅助
+# ---------------------------------------------------------------------------
+
+_MATERIALITY_VIEW_CONF = {"high", "medium", "low"}
+
+
+def normalize_materiality_view(raw) -> dict:
+    """规范化 LLM 独立重大性判断视图 materiality_view（全软错：非法/缺失 → None）。
+
+    合法结构：{"is_material": bool, "confidence": high/medium/low, "basis": str,
+               "key_terms": [{term,kind,why}], "key_numbers": [{value,why}]}
+    basis 截断到 200 字，key_terms/key_numbers 各最多 4 条（LLM 自己挑的关键实体/数字，
+    程序只校形态不评判内容；缺失视为空列表，兼容旧输出与 free-text 降级）。
+    """
+    if not isinstance(raw, dict) or not raw:
+        return None
+    is_mat = raw.get("is_material")
+    if not isinstance(is_mat, bool):
+        return None
+    conf_raw = raw.get("confidence")
+    conf = conf_raw.strip().lower() if isinstance(conf_raw, str) else ""
+    if conf not in _MATERIALITY_VIEW_CONF:
+        return None
+    basis = raw.get("basis")
+    basis = basis.strip()[:200] if isinstance(basis, str) else ""
+    return {"is_material": is_mat, "confidence": conf, "basis": basis,
+            "key_terms": _norm_key_terms(raw.get("key_terms")),
+            "key_numbers": _norm_key_numbers(raw.get("key_numbers"))}
+
+
+_TERM_KIND_ENUM = {"company", "industry", "policy", "tech", "other"}
+
+
+def _norm_key_terms(raw) -> list:
+    """规范化 key_terms（LLM 挑的关键实体/词汇：term ≤40字、kind 枚举、why ≤120字，上限4）。"""
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for it in raw:
+        if not isinstance(it, dict):
+            continue
+        term = it.get("term")
+        term = term.strip()[:40] if isinstance(term, str) else ""
+        if not term:
+            continue
+        kind = it.get("kind")
+        kind = kind.strip().lower() if isinstance(kind, str) else ""
+        if kind not in _TERM_KIND_ENUM:
+            kind = "other"
+        why = it.get("why")
+        why = why.strip()[:120] if isinstance(why, str) else ""
+        out.append({"term": term, "kind": kind, "why": why})
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _norm_key_numbers(raw) -> list:
+    """规范化 key_numbers（LLM 挑的关键数字：value 逐字字符串 ≤40字、why ≤120字，上限4）。"""
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for it in raw:
+        if not isinstance(it, dict):
+            continue
+        v = it.get("value")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            # 5.0 → "5"：避免原文只有 "5" 时逐字核验误丢
+            v = str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+        v = v.strip()[:40] if isinstance(v, str) else ""
+        if not v:
+            continue
+        why = it.get("why")
+        why = why.strip()[:120] if isinstance(why, str) else ""
+        out.append({"value": v, "why": why})
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _view_elements_note(view: dict) -> str:
+    """LLM 独立视图挑出的关键要素摘要（附进决策 note/trace 留痕对照）。"""
+    parts = []
+    terms = [t["term"] for t in (view.get("key_terms") or []) if t.get("term")]
+    nums = [n["value"] for n in (view.get("key_numbers") or []) if n.get("value")]
+    if terms:
+        parts.append("关键要素：" + "、".join(terms))
+    if nums:
+        parts.append("关键数字：" + "、".join(nums))
+    return ("；" + "；".join(parts)) if parts else ""
+
+
+def _release_block_reason(view) -> str:
+    """有限放权复核未通过的可读原因（落 reasons / trace）。"""
+    if not view:
+        return "LLM 未给出独立重大性视图 materiality_view"
+    if not view.get("is_material"):
+        return "LLM 独立视图判未达门槛"
+    if view.get("confidence") != "high":
+        return f"LLM 置信度 {view.get('confidence')} 未达 high"
+    if not view.get("basis"):
+        return "materiality_view.basis 为空，缺少可复核的事实依据"
+    return ""
+
+
+def _released_materiality(base: dict, note: str, source: str) -> dict:
+    """复核放行：把未达门槛的 materiality 标为重大，清理矛盾文案并追加减放行依据。
+
+    score/threshold 保持规则打分的诚实原值（不伪造分数越过门槛）；
+    is_material=True 由策略放行决定，下游幅度/建档按此正常走。
+    """
+    mat = dict(base)
+    if not mat.get("is_material"):
+        mat["is_material"] = True
+        mat["reasons"] = [r for r in (base.get("reasons") or [])
+                          if not str(r).startswith("未达重大门槛")] + [note]
+    else:
+        mat["reasons"] = list(base.get("reasons") or []) + [note]
+    mat["decided_by"] = source
+    return mat
 
 # ---------------------------------------------------------------------------
 # 总装：重大性 → 温度 → 置信度融合
@@ -36,56 +168,234 @@ _TERMINAL_DEFAULT_DAYS = 30
 def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                metrics: dict = None, entities: dict = None,
                kb_sources: list = None, kb_search_info: dict = None,
-               source_region: str = "") -> dict:
+               source_region: str = "", policy: str = None) -> dict:
     """自研评判机制总入口。
 
     source_region：新闻来源地域 domestic/international，幅度乘地域因子
     （国内打折/国际放大）；缺省/未知 → 1.0 中性，旧调用方行为不变。
+    policy：重大性判决策略 rule_only / hybrid / llm_primary；缺省走 calibration 默认
+    （MATERIALITY_POLICY，默认 llm_primary LLM 主导）；未知值回落默认。
 
     Returns: {materiality, star50_impact, judgment_trace, confidence_fused}
     star50_impact 为 None 表示未达重大门槛（诚实：不给幅度）。
     """
     structured = structured or {}
+    policy = normalize_materiality_policy(policy)
     rule_event, matched = classify_event(text)
-    event_type = rule_event
     # LLM 给的 event_type 优先（它读得懂语义），但必须在白名单内
     llm_event = (structured.get("event_type") or "").strip()
-    if llm_event in EVENT_TYPES:
-        event_type = llm_event
+    llm_event_valid = llm_event in EVENT_TYPES
+    event_type = llm_event if llm_event_valid else rule_event
 
     # 前置门槛用规则分类打分（注入 prompt 的那份口径）
     rule_materiality = score_materiality(text, metrics, rule_event)
-    materiality = (score_materiality(text, metrics, event_type)
-                   if event_type != rule_event else rule_materiality)
+    event_materiality = (score_materiality(text, metrics, event_type)
+                         if event_type != rule_event else rule_materiality)
+    rule_mat = bool(rule_materiality["is_material"])
+    event_mat = bool(event_materiality["is_material"])
 
-    # 前后置口径一致性（2026-12 修复）：前置门槛（注入 prompt 的那份）用规则分类，
-    # 后置采纳 LLM 事件类型；但前置未过门槛时，后置不得仅凭 LLM 改写事件类型翻为重大
-    # （拦截侧修复 2026-12：防止低权重信息靠“换个事件类型”绕过硬门槛）。
-    gate_mismatch = None
-    if event_type != rule_event:
-        rule_only = rule_materiality
-        if rule_only["is_material"] != materiality["is_material"]:
-            blocked_flip = (not rule_only["is_material"]) and materiality["is_material"]
-            gate_mismatch = {
-                "rule_event": rule_event, "rule_score": rule_only["score"],
-                "rule_material": rule_only["is_material"],
-                "final_event": event_type, "final_score": materiality["score"],
-                "final_material": materiality["is_material"],
-                "llm_event": llm_event,
-                "blocked_flip": blocked_flip,
-            }
-            logger.warning(
-                f"[Judgment] 重大性前后置口径不一致: 规则「{rule_event}」"
-                f"{rule_only['score']}分(material={rule_only['is_material']}) → "
-                f"LLM「{event_type}」{materiality['score']}分(material={materiality['is_material']})"
-                + ("（前置未过门槛，后置翻重大被拦截，回退规则分类）" if blocked_flip else ""))
-            if blocked_flip:
-                materiality = dict(rule_only)
-                materiality["reasons"] = list(rule_only.get("reasons") or []) + [
-                    f"LLM 将事件类型改写为「{EVENT_TYPES.get(event_type, ('其他',))[0]}」"
-                    f"（{gate_mismatch['final_score']} 分）但前置规则分类「{rule_only['event_label']}」"
-                    f"未达门槛，后置不允许翻为重大"]
+    # LLM 独立重大性视图（additive 可选字段，全软错）：缺失/非法 → None（回落规则口径）
+    materiality_view = normalize_materiality_view(structured.get("materiality_view"))
+    view_claims_material = bool(materiality_view and materiality_view["is_material"])
+    view_release_ok = bool(view_claims_material
+                           and materiality_view["confidence"] == "high"
+                           and materiality_view["basis"])
+
+    decision_source = "rule"
+    decision_reason = ""
+    blocked_up_flip = False
+    materiality = dict(event_materiality)
+    llm_label = EVENT_TYPES.get(llm_event, ("其他",))[0] if llm_event_valid else llm_event
+
+    if policy == "rule_only":
+        # 门槛只认规则分类打分；LLM 改写事件/独立视图仅留痕不翻案
+        decision_source = "rule"
+        if not rule_mat and event_mat:
+            blocked_up_flip = True
+            materiality = dict(rule_materiality)
+            extra = (f"LLM 将事件类型改写为「{llm_label}」（{event_materiality['score']} 分）"
+                     f"但 rule_only 策略只认规则门槛（「{rule_materiality['event_label']}」"
+                     f"{rule_materiality['score']} 分未达门槛），拦截")
+            materiality["reasons"] = list(rule_materiality.get("reasons") or []) + [extra]
+            materiality["decided_by"] = "rule"
+            event_type = rule_event
+            decision_reason = extra
+        elif rule_mat and not event_mat:
+            materiality = dict(rule_materiality)
+            extra = (f"rule_only 策略只认规则门槛：LLM 将事件类型改写为「{llm_label}」"
+                     f"（{event_materiality['score']} 分，未达门槛）仅留痕，不翻案")
+            materiality["reasons"] = list(rule_materiality.get("reasons") or []) + [extra]
+            materiality["decided_by"] = "rule"
+            event_type = rule_event
+            decision_reason = extra
+        else:
+            materiality = dict(event_materiality)
+            materiality["decided_by"] = "rule"
+            decision_reason = ("规则与 LLM 独立视图一致判重大" if rule_mat
+                               else "规则判未达门槛")
+        if materiality_view is not None and materiality_view["is_material"] != rule_mat:
+            extra = (f"rule_only 策略：LLM 独立视图判"
+                     f"{'重大' if materiality_view['is_material'] else '未达门槛'}"
+                     f"（confidence={materiality_view['confidence']}）仅留痕，不翻案")
+            materiality["reasons"] = list(materiality.get("reasons") or []) + [extra]
+            decision_reason = f"{decision_reason}；{extra}" if decision_reason else extra
+
+    elif policy == "llm_primary":
+        # LLM 独立重大性视图主导；无视图时回落规则口径（不凭事件改写翻重大）
+        if materiality_view is None:
+            decision_source = "rule"
+            if not rule_mat and event_mat:
+                blocked_up_flip = True
+                materiality = dict(rule_materiality)
+                extra = (f"llm_primary 无独立重大性视图，回落规则口径：LLM 改写事件「{llm_label}」"
+                         f"（{event_materiality['score']} 分）未达前置门槛，拦截")
+                materiality["reasons"] = list(rule_materiality.get("reasons") or []) + [extra]
+                materiality["decided_by"] = "rule"
                 event_type = rule_event
+                decision_reason = extra
+            elif rule_mat and not event_mat:
+                materiality = dict(rule_materiality)
+                extra = (f"llm_primary 无独立重大性视图，回落规则口径：规则判重大为底线，"
+                         f"LLM 改写事件「{llm_label}」（{event_materiality['score']} 分，未达门槛）仅留痕，不翻案")
+                materiality["reasons"] = list(rule_materiality.get("reasons") or []) + [extra]
+                materiality["decided_by"] = "rule"
+                event_type = rule_event
+                decision_reason = extra
+            else:
+                materiality = dict(event_materiality)
+                materiality["decided_by"] = "rule"
+                decision_reason = "LLM 未给出独立重大性视图 materiality_view，回落规则口径"
+        else:
+            decision_source = "llm_primary"
+            conf = materiality_view["confidence"]
+            basis = materiality_view["basis"] or "未给依据"
+            if materiality_view["is_material"]:
+                note = (f"LLM 主导策略判重大（confidence={conf}）：{basis}"
+                        f"{_view_elements_note(materiality_view)}")
+                materiality = _released_materiality(event_materiality, note, "llm_primary")
+                decision_reason = f"llm_primary：采用 LLM 独立视图判重大（confidence={conf}）"
+            else:
+                note = (f"LLM 主导策略判未达重大门槛（confidence={conf}）：{basis}"
+                        f"{_view_elements_note(materiality_view)}")
+                materiality = dict(event_materiality)
+                materiality["is_material"] = False
+                materiality["reasons"] = list(event_materiality.get("reasons") or []) + [note]
+                materiality["decided_by"] = "llm_primary"
+                decision_reason = f"llm_primary：采用 LLM 独立视图判未达门槛（confidence={conf}）"
+
+    else:
+        # hybrid（默认，有限放权）：规则判重大为底线；规则未过门槛时 LLM 高置信+有事实依据可复核放行
+        if rule_mat:
+            decision_source = "rule"
+            if not event_mat:
+                materiality = dict(rule_materiality)
+                extra = (f"规则判重大为底线（hybrid）：LLM 将事件类型改写为「{llm_label}」"
+                         f"（{event_materiality['score']} 分，未达门槛）仅留痕，不翻案")
+                materiality["reasons"] = list(rule_materiality.get("reasons") or []) + [extra]
+                materiality["decided_by"] = "rule"
+                event_type = rule_event
+                decision_reason = extra
+            else:
+                materiality = dict(event_materiality)
+                materiality["decided_by"] = "rule"
+                if materiality_view is not None and not materiality_view["is_material"]:
+                    extra = (f"规则判重大为底线：LLM 独立视图反对（不重大，"
+                             f"confidence={materiality_view['confidence']}）仅留痕，不翻案")
+                    materiality["reasons"] = list(materiality.get("reasons") or []) + [extra]
+                    decision_reason = extra
+                elif materiality_view is not None:
+                    decision_reason = "规则与 LLM 独立视图一致判重大"
+                else:
+                    decision_reason = "规则判重大（LLM 未给独立重大性视图）"
+        elif event_mat:
+            # LLM 改写事件类型后过门槛：需有限放权复核（高置信 + 有事实依据）才放行
+            if view_release_ok:
+                decision_source = "llm_review"
+                note = (f"前置规则分类「{rule_materiality['event_label']}」未达门槛"
+                        f"（{rule_materiality['score']} 分），LLM 高置信复核放行：{materiality_view['basis']}")
+                materiality = _released_materiality(event_materiality, note, "llm_review")
+                decision_reason = note
+            else:
+                blocked_up_flip = True
+                decision_source = "rule"
+                why = _release_block_reason(materiality_view)
+                materiality = dict(rule_materiality)
+                extra = (f"LLM 将事件类型改写为「{llm_label}」（{event_materiality['score']} 分）"
+                         f"但前置规则分类「{rule_materiality['event_label']}」未达门槛，"
+                         f"有限放权复核未通过（{why}），后置不允许翻为重大")
+                materiality["reasons"] = list(rule_materiality.get("reasons") or []) + [extra]
+                materiality["decided_by"] = "rule"
+                event_type = rule_event
+                decision_reason = f"上翻拦截：{why}"
+        else:
+            decision_source = "rule"
+            if view_release_ok:
+                decision_source = "llm_review"
+                note = (f"LLM 高置信复核放行（规则 {rule_materiality['score']} 分 < 门槛 "
+                        f"{rule_materiality['threshold']}）：{materiality_view['basis']}")
+                materiality = _released_materiality(event_materiality, note, "llm_review")
+                decision_reason = note
+            else:
+                materiality = dict(event_materiality)
+                materiality["decided_by"] = "rule"
+                if materiality_view is not None and materiality_view["is_material"]:
+                    why = _release_block_reason(materiality_view)
+                    extra = f"LLM 独立视图判重大但有限放权复核未通过（{why}），维持未达门槛"
+                    materiality["reasons"] = list(event_materiality.get("reasons") or []) + [extra]
+                    decision_reason = extra
+                elif materiality_view is not None:
+                    decision_reason = "规则与 LLM 独立视图一致未达门槛"
+                else:
+                    decision_reason = "规则判未达门槛（LLM 未给独立重大性视图）"
+
+    # 前后置口径不一致（兼容字段）：LLM 事件类型与规则分类结论相反时记录，resolution 标处理方式
+    # final_* = 最终结论（event_type / materiality，与 decision.final 一致）；LLM 提议值另存 llm_event_*
+    gate_mismatch = None
+    if llm_event_valid and llm_event != rule_event and rule_mat != event_mat:
+        gate_mismatch = {
+            "rule_event": rule_event, "rule_score": rule_materiality["score"],
+            "rule_material": rule_mat,
+            "final_event": event_type, "final_score": materiality["score"],
+            "final_material": materiality["is_material"],
+            "llm_event": llm_event, "llm_event_score": event_materiality["score"],
+            "llm_event_material": event_mat,
+            "blocked_flip": blocked_up_flip,
+        }
+        if blocked_up_flip:
+            gate_mismatch["resolution"] = "blocked"
+        elif decision_source == "llm_review":
+            gate_mismatch["resolution"] = "released"
+        elif decision_source == "llm_primary":
+            gate_mismatch["resolution"] = "llm_primary"
+        elif (rule_mat and not event_mat and event_type == rule_event
+              and materiality.get("is_material") == rule_mat):
+            gate_mismatch["resolution"] = "rule_floor"
+        else:
+            gate_mismatch["resolution"] = "llm_adopted"
+        logger.warning(
+            f"[Judgment] 重大性前后置口径不一致(policy={policy}): 规则「{rule_event}」"
+            f"{rule_materiality['score']}分(material={rule_mat}) ↔ LLM「{llm_event}」"
+            f"{event_materiality['score']}分(material={event_mat}) → "
+            f"source={decision_source} resolution={gate_mismatch['resolution']}"
+            f" blocked={blocked_up_flip} | {decision_reason}")
+
+    decision = {
+        "policy": policy,
+        "source": decision_source,
+        "reason": decision_reason,
+        "flipped": materiality["is_material"] != rule_mat,
+        "flip_direction": ("up" if (materiality["is_material"] and not rule_mat)
+                           else "down" if (rule_mat and not materiality["is_material"]) else None),
+        "llm_disagrees": bool(materiality_view is not None
+                              and materiality_view["is_material"] != rule_mat),
+        "rule": {"event_type": rule_event, "score": rule_materiality["score"],
+                 "threshold": rule_materiality["threshold"], "is_material": rule_mat},
+        "llm": {"event_type": llm_event if llm_event_valid else None,
+                "view": materiality_view},
+        "final": {"event_type": event_type, "score": materiality["score"],
+                  "threshold": materiality["threshold"],
+                  "is_material": materiality["is_material"]},
+    }
 
     kb_support = score_kb_support(kb_sources, kb_search_info)
     rule_quality = score_rule_quality(text, metrics, structured)
@@ -127,6 +437,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                   "source": "llm" if llm_event in EVENT_TYPES and event_type == llm_event else "rule",
                   "rule_type": rule_event, "clarification": materiality.get("clarification", False)},
         "gate_mismatch": gate_mismatch,
+        "decision": decision,
         "contradiction": contradiction,
         "confidence_score": conf_score,
         "confidence_fused": confidence_label(conf_score),
