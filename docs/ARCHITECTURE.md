@@ -216,11 +216,14 @@ analysis_router.api_analyze_news
 ```
 GET    /api/verdicts?status=&limit=     → verdict.list_entries + summarize（按口径分列）
 GET    /api/verdicts/{id}               → get_entry（status/days_left/terminal_* 读取时派生，不落盘）
+POST   /api/verdicts/auto-adjudicate    → auto_adjudicate_verdicts（到期未裁决自动补当前口径行情，同步 def 进线程池；只补证据不写裁决）
 POST   /api/verdicts/{id}/price-ref     → fetch_verdict_price_ref（同步 def 进线程池，phase=reaction|fermentation）
-POST   /api/verdicts/{id}/review        → review_news_verdict（correct/wrong/inconclusive/unfermented/superseded）
+POST   /api/verdicts/{id}/review        → review_news_verdict（correct/wrong/inconclusive/unfermented/superseded；confirm_machine 留痕机器预裁确认）
 POST   /api/verdicts/{id}/window        → update_window（target=observation|terminal，重算到期日，已裁决拒改，原窗口留证）
 POST   /api/verdicts/{id}/chain         → link_verdict_chain（人工关联前情，机器漏连时人补上）
 DELETE /api/verdicts/{id}/chain         → unlink_verdict_chain（解除关联，双向摘链）
+POST   /api/verdicts/{id}/deprecate     → deprecate（废弃卡片：记录与证据原样保留，只打 deprecated 标记；不计统计/不自动裁断/不注入分析，直调 service）
+DELETE /api/verdicts/{id}/deprecate     → restore（恢复废弃：摘标记，重新计入统计与裁断）
 ```
 
 **预测与裁决锚定终局窗**（`services/verdict.py`）：
@@ -234,16 +237,18 @@ DELETE /api/verdicts/{id}/chain         → unlink_verdict_chain（解除关联�
 | `p_big_move` 大波动阈值 | 累计 \|涨跌\| ≥ **3%** | ≥ 1% |
 
 - `record()`：新条目一律落 `caliber="terminal"`；`fermentation` 缺失补默认 90 自然日（`source="default"`，criteria 留空不编造兑现判据）；去重只在**同口径内**复用（旧条目幅度是短期量级，拿终局结论刷新会造成口径错位）。
-- `_decorate()` 派生：`caliber` / `status` / `days_left` / `ferment_days_left` / `terminal_due_at` / `terminal_days_left`；`caliber` 缺失的旧条目推导为 `reaction_v1`，**不回写历史文件**。
+- `_decorate()` 派生：`caliber` / `status` / `days_left` / `ferment_days_left` / `terminal_due_at` / `terminal_days_left`，未裁决且未废弃条目另附 `machine_review`（机器预裁决建议，纯派生不落盘）；`caliber` 缺失的旧条目推导为 `reaction_v1`，**不回写历史文件**。
+- 废弃（`deprecate`/`restore`）：人工数据治理标记 `entry.deprecated`（时间+原因），派生状态 `deprecated`（优先于 reviewed/due/pending）；废弃条目不进 `summarize` 任何统计（仅 `summary.deprecated` 计数）、不自动补行情/机器裁断、不进历史佐证/在途前情/同资料去重，也不可裁决/改窗口（需先恢复）；原记录与证据保留，可恢复。
+- 机器预裁决 `machine_suggest(entry)`：仅对已到期未裁决条目给建议（方向相反→wrong；方向一致且落在预期区间→correct；幅度低于预期近端→unfermented；中性→inconclusive；同链 override→superseded）；行情不可用/mock/窗口未走完 → `verdict=None` + 诚实原因；只给建议不写人工裁决，人一键确认（`review.machine_confirmed` 留痕）或改判。
 - `update_window(target=...)`：缺省按条目口径（终局条目 → terminal，旧条目 → observation）；终局窗固定自然日、clamp 30-180，留 `original_fermentation` 作证。
 - 到期计算 `compute_due(created_at, window, calendar, max_days)`：`calendar` 精确加天数；`trading` 用交易日历（`market.trading_calendar`，指数 K 线行反推）数真实交易日，`user_feed` 覆盖到期日 → 精确，mock 日历/无日历 → `ceil(days*7/5)+1` 近似 + `due_is_estimate` 标记。`max_days` 默认 60（过程观察窗），终局窗传 180。
-- 事件链：分析时 `find_active_related` 全量注入在途前情（不预筛，相关性由 LLM 判）→ `chain_relation`（reinforce/weaken/override/independent）→ 建档落 `chain` + 被关联条目 `chain_links` 反向链接；override 不自动关闭旧条目（人裁决 superseded）；人工 link/unlink 兜底（已裁决条目也可关联，不影响命中率）。
+- 事件链：分析时 `find_active_related` 全量注入在途前情（不预筛，相关性由 LLM 判）→ `chain_relation`（reinforce/weaken/override/independent）→ 建档落 `chain` + 被关联条目 `chain_links` 反向链接；override 不自动关闭旧条目（机器仅给 superseded 建议，人确认）；人工 link/unlink 兜底（已裁决条目也可关联，不影响命中率）。
 - 标的：`resolve_target` 反查 `stocks_extended.json` + `STOCK_MAP` → A / HK / UNLISTED / UNKNOWN（不猜代码）。
 - 存储：`source/verdict_ledger.json`（source 层·不可再生：人工裁决与行情快照是观测事实），单文件 JSON + RLock + 原子写。
 
 ### 3.3 口径分列统计（不跨口径混算）
 
-`summarize()` 顶层 `hit_rate` / `calibration` / `magnitude` 一律为 `None`，统计读 `by_caliber.terminal` 与 `by_caliber.reaction_v1`：
+`summarize()` 顶层 `hit_rate` / `calibration` / `magnitude` 一律为 `None`，统计读 `by_caliber.terminal` 与 `by_caliber.reaction_v1`（已废弃条目不进任何统计，仅 `deprecated` 字段计数）：
 
 - **命中率** = `correct / (correct + wrong)`；`inconclusive` / `unfermented` / `superseded` 单列不进分母（不美化数字），无裁决时为 `null`。
 - **概率校准**：Brier + 可靠性分箱，只用已兑现样本；`p_big_move` 的大波动阈值按口径取（终局 3% / 旧 1%）；样本为空时 `brier=None`，不给虚假精度。

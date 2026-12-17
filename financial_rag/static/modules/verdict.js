@@ -6,7 +6,8 @@
 // 列表卡片默认只显一行摘要（方向/标题/幅度/状态/到期 + 主行动），点开看编号分段手风琴（默认只开①结论）；
 // 统计与预测质量对账收进折叠区；事件链渲染成带关系标签的时间轴，不是两张卡粘一起；
 // 链接成组的事件即事件集：行情证据合并成组顶一张共用表，卡片内不再各显各的。
-// 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）。
+// 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）；
+// 🗑 废弃写入台账 deprecated 标记（保留原记录，不计入任何统计、不自动裁断、不注入分析，「已废弃」里可恢复）。
 import { api, apiGet, apiDelete } from './api.js';
 import { store, toast, openChat } from './store.js';
 import { star50Magnitude } from './render.js';
@@ -26,13 +27,14 @@ const CHAIN_MAP = {
   override: ['覆盖', 'var(--danger)'],
   independent: ['独立', 'var(--text2)'],
 };
-const STATUS_MAP = { pending: '窗口内', due: '已到期待裁决', reviewed: '已裁决' };
+const STATUS_MAP = { pending: '窗口内', due: '已到期待裁决', reviewed: '已裁决', deprecated: '已废弃' };
 const MARKET_MAP = { A: 'A股', HK: '港股', UNLISTED: '未上市', UNKNOWN: '未识别标的' };
 const FILTERS = [
   { status: 'all', label: '全部' },
   { status: 'due', label: '已到期待裁决' },
   { status: 'pending', label: '窗口内' },
   { status: 'reviewed', label: '已裁决' },
+  { status: 'deprecated', label: '已废弃' },
 ];
 
 export const VerdictPanel = {
@@ -49,6 +51,8 @@ export const VerdictPanel = {
     const reReview = reactive({});
     const busy = reactive({});
     const fetching = reactive({});
+    const manualOpen = reactive({});   // 机器预裁断确认前的「改判」展开态（默认折叠 5 按钮）
+    const discardForm = reactive({});   // 卡片废弃原因输入（id → reason；undefined=未展开）
     const linkForm = reactive({});   // 手动关联前情表单（机器漏连时人补上）
 
     // ── 单条隐藏：卡片头部 ✕ 关掉这条，按条目 id 记住偏好（localStorage），列表上方可一键恢复 ──
@@ -61,8 +65,10 @@ export const VerdictPanel = {
     } catch { /* 存储不可用或内容被污染：按未隐藏处理 */ }
     const persistHidden = () => { try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(hiddenIds.value)); } catch { /* ignore */ } };
     const isHidden = (id) => hiddenIds.value.includes(id);
-    const visibleEntries = computed(() => entries.value.filter(e => !isHidden(e.id)));
-    const hiddenCount = computed(() => entries.value.length - visibleEntries.value.length);
+    // 「全部」只展示有效研判（已废弃收进「已废弃」筛选，避免旧调试卡片干扰）；已废弃筛选只显废弃条目
+    const visibleEntries = computed(() => entries.value.filter(e => !isHidden(e.id)
+      && (status.value === 'deprecated' ? e.status === 'deprecated' : e.status !== 'deprecated')));
+    const hiddenCount = computed(() => entries.value.filter(e => isHidden(e.id)).length);
     function hideCard(id) {
       if (!isHidden(id)) { hiddenIds.value = [...hiddenIds.value, id]; persistHidden(); }
       if (focusId.value === id) focusId.value = null;
@@ -75,6 +81,27 @@ export const VerdictPanel = {
       toast('已恢复全部隐藏的研判', 'success');
     }
 
+    // ── 卡片废弃（数据治理）：写台账 deprecated 标记；原记录保留，不计入任何统计，可恢复 ──
+    function openDeprecate(id) { discardForm[id] = ''; }
+    function cancelDeprecate(id) { delete discardForm[id]; }
+    function confirmDeprecate(id) {
+      const reason = (discardForm[id] || '').trim();
+      return run(id, async () => {
+        const d = await api(`/api/verdicts/${id}/deprecate`, { reason });
+        if (d && d.detail) throw new Error(d.detail);
+        delete discardForm[id];
+        if (focusId.value === id) focusId.value = null;
+        toast('已废弃这条研判：不计入统计与裁断，可在「已废弃」里恢复', 'success');
+      });
+    }
+    function restoreDeprecated(id) {
+      return run(id, async () => {
+        const d = await apiDelete(`/api/verdicts/${id}/deprecate`);
+        if (d && d.detail) throw new Error(d.detail);
+        toast('已恢复这条研判：重新进入统计与裁断流程', 'success');
+      });
+    }
+
     // ── 口径助手：终局口径（terminal）裁决与统计锚终局窗；旧条目（reaction_v1）行为不变 ──
     const isTerminal = (e) => !!e && e.caliber === 'terminal';
     const mainPhase = (e) => (isTerminal(e) ? 'fermentation' : 'reaction');
@@ -83,6 +110,13 @@ export const VerdictPanel = {
       ? (e.terminal_due_at || e.ferment_due_at || e.due_at || '') : (e.due_at || ''));
     const adjCriteria = (e) => (isTerminal(e)
       ? ((e.fermentation || {}).criteria || '') : ((e.verification || {}).criteria || ''));
+
+    // 到期条目先静默自动补当前口径行情（供机器预裁决，只补证据不写人工裁决），再读列表
+    async function autoAdjudicate() {
+      try {
+        await api('/api/verdicts/auto-adjudicate', {});
+      } catch { /* 静默：自动补行情失败不挡列表，仍可手动拉行情 */ }
+    }
 
     async function load() {
       loading.value = true;
@@ -110,10 +144,15 @@ export const VerdictPanel = {
       loading.value = false;
     }
 
+    async function refreshAll() {
+      await autoAdjudicate();
+      await load();
+    }
+
     function filter(s) { status.value = s; load(); }
 
-    watch(() => store.verdictReload, load);
-    onActivated(load);
+    watch(() => store.verdictReload, refreshAll);
+    onActivated(refreshAll);
 
     // ── 动作（在途守卫防重复点击）──
     async function run(id, fn) {
@@ -249,22 +288,33 @@ export const VerdictPanel = {
       });
     }
 
-    function review(id, humanVerdict) {
+    function review(id, humanVerdict, fromMachine = false) {
       const note = (forms[id] || {}).note || '';
+      const body = { human_verdict: humanVerdict, note: note.trim() };
+      if (fromMachine) body.confirm_machine = true;
       return run(id, async () => {
-        await api(`/api/verdicts/${id}/review`, { human_verdict: humanVerdict, note: note.trim() });
+        await api(`/api/verdicts/${id}/review`, body);
         delete reReview[id];
+        delete manualOpen[id];
         const [label] = REVIEW_MAP[humanVerdict] || ['已裁决'];
-        toast(`裁决已记录：${label}`, 'success');
+        toast(fromMachine ? `已确认机器裁断：${label}` : `裁决已记录：${label}`, 'success');
       }).then(() => {
         // 工作台：裁决成功才自动跳下一条（失败留在原条，不静默前进）
         if (focusId.value !== id) return;
         const done = entries.value.find(x => x.id === id);
         if (!done || !done.review) return;
-        const next = visibleEntries.value.find(e => !e.review && e.id !== id);
+        const next = visibleEntries.value.find(e => !e.review && e.status !== 'deprecated' && e.id !== id);
         if (next) focusOn(next.id);
         else { focusId.value = null; toast('当前列表已全部裁决完成', 'success'); }
       });
+    }
+
+    // 一键确认机器预裁决建议：后端 review 留 machine_confirmed 痕
+    function confirmMachine(id) {
+      const e = entries.value.find(x => x.id === id) || {};
+      const v = machineVerdictOf(e);
+      if (!v) { toast('当前没有可确认的机器裁断', 'info'); return; }
+      return review(id, v, true);
     }
 
     function saveWindow(id) {
@@ -294,6 +344,16 @@ export const VerdictPanel = {
 
     const reviewMeta = (v) => REVIEW_MAP[v] || ['已裁决', 'var(--text2)'];
     const chainMeta = (r) => CHAIN_MAP[r] || [r || '关联', 'var(--text2)'];
+
+    // ── 机器预裁决：后端按现有行情/预测/事件链裁断一次给建议（纯派生），人只需确认或改判 ──
+    const machineOf = (e) => (e && e.machine_review) || null;
+    const machineVerdictOf = (e) => (machineOf(e) || {}).verdict || null;
+    const machineShort = (e) => {
+      if (!e || e.review || e.status === 'deprecated') return null;
+      const v = machineVerdictOf(e);
+      return v ? { text: `🤖 机器裁断：${reviewMeta(v)[0]}`, color: reviewMeta(v)[1] } : null;
+    };
+    const machineReadyCount = computed(() => visibleEntries.value.filter(e => e.status === 'due' && !e.review && machineVerdictOf(e)).length);
 
     // ── 统计按口径分列：终局累计口径（新）与旧短期窗口径的窗口长度、幅度量级都不同，不混算 ──
     const byCal = computed(() => summary.value.by_caliber || {});
@@ -398,6 +458,7 @@ export const VerdictPanel = {
     const consoleSub = computed(() => {
       const parts = [`窗口内 ${summary.value.pending || 0} 条`, `已裁决 ${reviewedCount.value} 条`,
         `终局口径命中率 ${hitRateOf(termStat.value)}`];
+      if (machineReadyCount.value) parts.unshift(`🤖 机器已预裁断 ${machineReadyCount.value} 条，待你确认`);
       if ((legacyStat.value.total || 0) > 0) parts.push(`旧口径命中率 ${hitRateOf(legacyStat.value)}`);
       if (fermentDueCount.value) parts.push(`🌱 ${fermentDueCount.value} 条旧口径发酵窗已到期`);
       return parts.join(' · ');
@@ -410,7 +471,7 @@ export const VerdictPanel = {
       });
     }
     function startReview() {
-      const t = visibleEntries.value.find(e => e.status === 'due' && !e.review) || visibleEntries.value.find(e => !e.review);
+      const t = visibleEntries.value.find(e => e.status === 'due' && !e.review) || visibleEntries.value.find(e => !e.review && e.status !== 'deprecated');
       if (!t) { toast('当前列表没有待裁决的研判', 'info'); return; }
       focusOn(t.id);
     }
@@ -423,6 +484,7 @@ export const VerdictPanel = {
       if (s === 'all') return summary.value.total || 0;
       if (s === 'due') return summary.value.due || 0;
       if (s === 'pending') return summary.value.pending || 0;
+      if (s === 'deprecated') return summary.value.deprecated || 0;
       return reviewedCount.value;
     };
     // 工作台证据区：已拉行情 / 未拉 / 不可用，三态都给下一步动作
@@ -477,10 +539,15 @@ export const VerdictPanel = {
         mock: p.data_source === 'mock',
       };
     };
-    // 主行动：到期待裁决 → 进工作台；还没客观证据 → 先拉该口径的行情；其余 → 展开详情
+    // 主行动：到期未裁决 → 进工作台（有机器预裁断则一键确认/改判）；还没客观证据 → 先拉该口径行情；其余 → 展开详情
     const cardAct = (e) => {
       if (cardOpen[e.id]) return { label: '▾ 收起', kind: 'ghost' };
-      if (!e.review && e.status === 'due') return { label: '⚖️ 裁决', kind: 'primary' };
+      if (e.status === 'deprecated') return { label: '▸ 详情', kind: 'ghost' };
+      if (!e.review && e.status === 'due') {
+        return machineVerdictOf(e)
+          ? { label: '🤖 确认裁断', kind: 'primary' }
+          : { label: '⚖️ 裁决', kind: 'primary' };
+      }
       if (!e.review && !adjRef(e).available) return { label: isTerminal(e) ? '🏁 拉终局行情' : '📈 拉行情', kind: 'warn' };
       return { label: '▸ 详情', kind: 'ghost' };
     };
@@ -492,8 +559,10 @@ export const VerdictPanel = {
     }
 
     return {
-      status, entries, groups, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm,
-      load, filter, fetchPriceRef, review, saveWindow, reviewMeta, chainMeta, jumpTo,
+      status, entries, groups, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm, manualOpen, discardForm,
+      load, refreshAll, filter, fetchPriceRef, review, confirmMachine, saveWindow, reviewMeta, chainMeta, jumpTo,
+      openDeprecate, confirmDeprecate, cancelDeprecate, restoreDeprecated,
+      machineOf, machineVerdictOf, machineShort, machineReadyCount,
       isTerminal, mainPhase, adjRef, adjDue, adjCriteria, evidenceBlocks,
       entryLabel, entryLabelById, linkCandidates, openLink, submitLink, unlink,
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint, linkedIds,
@@ -514,8 +583,8 @@ export const VerdictPanel = {
   template: `
   <div class="panel active vd-root">
     <div class="panel-header">
-      <h2>研判复盘 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>重大新闻研判建档 · 预测与裁决锚定<strong>终局结算窗</strong> · 短期反应窗仅作过程观察 · 到期拉科创50涨跌作证据 · 判对判错由你裁决</p>
+      <h2>研判复盘 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="refreshAll">刷新</button></h2>
+      <p>重大新闻研判建档 · 预测与裁决锚定<strong>终局结算窗</strong> · 短期反应窗仅作过程观察 · 到期自动补科创50行情并先由机器裁断一次 · 判对判错由你确认或改判</p>
     </div>
 
     <!-- 现在该做什么：一个主行动，统计与对账收进折叠 -->
@@ -528,13 +597,13 @@ export const VerdictPanel = {
         <div class="vd-console-sub">{{ consoleSub }}</div>
       </div>
       <div class="vd-console-act">
-        <button class="btn btn-primary vd-console-go" :disabled="!visibleEntries.some(e => !e.review)" @click="startReview">⚖️ 开始裁决</button>
+        <button class="btn btn-primary vd-console-go" :disabled="!visibleEntries.some(e => !e.review && e.status !== 'deprecated')" @click="startReview">⚖️ 开始裁决</button>
         <button class="vd-mini-btn" @click="filter('due')">只看待裁决</button>
         <button class="vd-mini-btn" :class="{ active: statsOpen }" @click="statsOpen = !statsOpen">📐 统计与质量对账</button>
       </div>
     </div>
 
-    <div class="vd-oneliner">⚖️ 指数涨跌 ≠ 判断对错（利好出尽也会跌）。行情只作证据，裁决权在你；「无法判定/未发酵/被覆盖」不计入命中率。新条目按<strong>终局结算窗</strong>裁决与统计，旧条目保留短期窗口径，两者分列不混算。</div>
+    <div class="vd-oneliner">🤖 到期自动补行情 + 机器先裁断一次，你确认或改判即可。⚖️ 指数涨跌 ≠ 判断对错（利好出尽也会跌）。行情只作证据，裁决权在你；「无法判定/未发酵/被覆盖」不计入命中率。新条目按<strong>终局结算窗</strong>裁决与统计，旧条目保留短期窗口径，两者分列不混算。</div>
     <div v-if="showChainHint" class="vd-oneliner vd-oneliner-chain">💡 还有 <b>{{ unlinkedCount }}</b> 条没串进事件链：同一件事的进展（先政策后细则、先订单后取消），在<b>较新那条</b>上点「🔗 关联前情」。</div>
 
     <!-- 裁决工作台：一次一条，当时判断 / 客观证据 / 裁决按钮同屏，判完自动跳下一条 -->
@@ -623,21 +692,42 @@ export const VerdictPanel = {
         <div v-if="!focusEntry.review && focusEntry.status === 'pending'" class="vd-focus-pending">⏳ {{ isTerminal(focusEntry) ? '终局结算窗' : '窗口' }}还没走完：现在裁决算「提前判」，也会计入命中率。不确定的话先拉行情看走势，或等到期再判。</div>
         <div v-if="focusEntry.review && !reReview[focusEntry.id]" class="vd-focus-done">
           已裁决：<strong :style="{ color: reviewMeta(focusEntry.review.human_verdict)[1] }">{{ reviewMeta(focusEntry.review.human_verdict)[0] }}</strong>
+          <span v-if="focusEntry.review.machine_confirmed" class="vd-machine-tag">🤖 机器预裁已确认</span>
           <span v-if="focusEntry.review.note"> · 📝 {{ focusEntry.review.note }}</span>
           <button class="vd-mini-btn" @click="reReview[focusEntry.id] = true">改判</button>
         </div>
         <template v-else>
-          <div class="vd-focus-btns">
-            <button class="vd-decide vd-decide-ok" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'correct')"><b>✅ 判对</b><span>影响按预期兑现</span></button>
-            <button class="vd-decide vd-decide-bad" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'wrong')"><b>❌ 判错</b><span>方向或幅度明显不符</span></button>
-            <button class="vd-decide" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'inconclusive')"><b>🤷 无法判定</b><span>证据不足，不计命中率</span></button>
-            <button class="vd-decide vd-decide-warn" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'unfermented')"><b>🧊 未发酵</b><span>没兑现/被降温，不计命中率</span></button>
-            <button class="vd-decide" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'superseded')"><b>🔁 被覆盖</b><span>被同链后续事件取代</span></button>
+          <!-- 机器预裁决建议：按已有行情+预测自动裁断一次，人只需确认（或展开手动改判） -->
+          <div v-if="!focusEntry.review && machineVerdictOf(focusEntry) && !manualOpen[focusEntry.id]" class="vd-machine">
+            <div class="vd-machine-head">
+              <span class="vd-machine-tag">🤖 机器预裁决</span>
+              <strong :style="{ color: reviewMeta(machineVerdictOf(focusEntry))[1] }">{{ reviewMeta(machineVerdictOf(focusEntry))[0] }}</strong>
+              <span class="vd-chip-sub">已按当前口径行情与预测依据自动裁断一次，请你确认</span>
+            </div>
+            <div class="vd-machine-reason">{{ machineOf(focusEntry).reason }}</div>
+            <div class="vd-focus-note-row">
+              <input class="input" v-model="forms[focusEntry.id].note" placeholder="确认备注（可选）" />
+              <button class="btn btn-primary btn-xs" :disabled="busy[focusEntry.id]" @click="confirmMachine(focusEntry.id)">✅ 确认机器裁断</button>
+              <button class="vd-mini-btn" @click="manualOpen[focusEntry.id] = true">✏️ 改判（手动选择）</button>
+            </div>
           </div>
-          <div class="vd-focus-note-row">
-            <input class="input" v-model="forms[focusEntry.id].note" placeholder="裁决备注（可选）：兑现了什么 / 为什么判错" />
-            <button v-if="focusEntry.review" class="vd-mini-btn" @click="delete reReview[focusEntry.id]">取消改判</button>
-          </div>
+          <template v-else>
+            <div v-if="!focusEntry.review && focusEntry.status === 'due' && machineOf(focusEntry) && !machineVerdictOf(focusEntry)" class="vd-machine vd-machine-none">
+              <span class="vd-machine-tag">🤖 机器裁断</span> {{ machineOf(focusEntry).reason }}
+            </div>
+            <div class="vd-focus-btns">
+              <button class="vd-decide vd-decide-ok" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'correct')"><b>✅ 判对</b><span>影响按预期兑现</span></button>
+              <button class="vd-decide vd-decide-bad" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'wrong')"><b>❌ 判错</b><span>方向或幅度明显不符</span></button>
+              <button class="vd-decide" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'inconclusive')"><b>🤷 无法判定</b><span>证据不足，不计命中率</span></button>
+              <button class="vd-decide vd-decide-warn" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'unfermented')"><b>🧊 未发酵</b><span>没兑现/被降温，不计命中率</span></button>
+              <button class="vd-decide" :disabled="busy[focusEntry.id]" @click="review(focusEntry.id, 'superseded')"><b>🔁 被覆盖</b><span>被同链后续事件取代</span></button>
+            </div>
+            <div class="vd-focus-note-row">
+              <input class="input" v-model="forms[focusEntry.id].note" placeholder="裁决备注（可选）：兑现了什么 / 为什么判错" />
+              <button v-if="focusEntry.review" class="vd-mini-btn" @click="delete reReview[focusEntry.id]">取消改判</button>
+              <button v-if="!focusEntry.review && machineVerdictOf(focusEntry)" class="vd-mini-btn" @click="manualOpen[focusEntry.id] = false">← 回到机器裁断</button>
+            </div>
+          </template>
         </template>
       </div>
     </div>
@@ -653,6 +743,7 @@ export const VerdictPanel = {
         <div class="vd-chip">无法判定<strong>{{ summary.inconclusive || 0 }}</strong></div>
         <div class="vd-chip">未发酵<strong>{{ summary.unfermented || 0 }}</strong></div>
         <div class="vd-chip">被覆盖<strong>{{ summary.superseded || 0 }}</strong></div>
+        <div v-if="summary.deprecated" class="vd-chip">已废弃（不计统计）<strong>{{ summary.deprecated }}</strong></div>
         <div v-for="g in statGroups" :key="'hr-' + g.key" class="vd-chip vd-chip-rate">{{ g.label }}命中率<strong>{{ hitRateOf(g.stat) }}</strong><span class="vd-chip-sub">{{ rateSubOf(g.stat) }}</span></div>
       </div>
 
@@ -732,7 +823,7 @@ export const VerdictPanel = {
     </div>
 
     <div v-if="visibleEntries.length || hiddenCount" class="vd-list-tools">
-      <span class="vd-chip-sub">当前 {{ visibleEntries.length }} 条 · 点卡片看详情，「⚖️ 裁决」进工作台一次判一条 · 不想看的卡片点右上 ✕ 隐藏（可一键恢复，不影响台账与命中率）</span>
+      <span class="vd-chip-sub">当前 {{ visibleEntries.length }} 条 · 点卡片看详情，「⚖️ 裁决」进工作台一次判一条 · 不想看的点右上 ✕ 隐藏（纯展示，可恢复）· 前期调试试错无效卡片点 🗑 废弃（不计入任何统计，可在「已废弃」恢复）</span>
       <span class="vd-story-spacer"></span>
       <template v-if="hiddenCount">
         <span class="vd-chip-sub">已隐藏 {{ hiddenCount }} 条</span>
@@ -746,8 +837,8 @@ export const VerdictPanel = {
     <div v-if="error" class="vd-price-na">❌ 读取台账失败：{{ error }}</div>
 
     <empty-state v-if="!loading && !visibleEntries.length && !error" icon="🎯"
-      :text="hiddenCount ? '已隐藏 ' + hiddenCount + ' 条研判' : (status === 'all' ? '台账还没有研判记录' : '该状态下没有记录')"
-      :hint="hiddenCount ? '隐藏只是不再显示，台账与命中率不受影响' : '在「深度分析」解读一条重大新闻，结论会自动建档并给出终局结算窗（非重大不建档）'"></empty-state>
+      :text="hiddenCount ? '已隐藏 ' + hiddenCount + ' 条研判' : (status === 'deprecated' ? '没有已废弃的研判' : (status === 'all' ? '台账还没有研判记录' : '该状态下没有记录'))"
+      :hint="hiddenCount ? '隐藏只是不再显示，台账与命中率不受影响' : (status === 'deprecated' ? '在「全部」里对前期调试试错、无意义的旧卡片点 🗑 废弃，废弃后不计入统计，可随时恢复' : '在「深度分析」解读一条重大新闻，结论会自动建档并给出终局结算窗（非重大不建档）')"></empty-state>
     <div v-if="!loading && !visibleEntries.length && hiddenCount" style="text-align:center;margin-top:8px">
       <button class="vd-mini-btn" @click="restoreAll">↺ 恢复全部隐藏</button>
     </div>
@@ -801,7 +892,7 @@ export const VerdictPanel = {
         <span class="vd-edge-reason">{{ e.edge.reason || '未给关系说明' }}</span>
         <span v-if="e.edge.branch" class="vd-edge-branch">↳ 接 {{ e.edge.branch }} 那条（分支，不是上一条）</span>
       </div>
-      <div :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due' && !e.review, 'vd-card-reviewed': !!e.review, 'vd-card-open': cardOpen[e.id], 'vd-card-focus': focusId === e.id }">
+      <div :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due' && !e.review, 'vd-card-reviewed': !!e.review, 'vd-card-deprecated': e.status === 'deprecated', 'vd-card-open': cardOpen[e.id], 'vd-card-focus': focusId === e.id }">
       <div class="vd-card-head" @click="toggleCard(e.id)">
         <span class="vd-caret" :class="{ 'vd-caret-open': cardOpen[e.id] }">▸</span>
         <verdict-badge :value="e.verdict"></verdict-badge>
@@ -810,21 +901,41 @@ export const VerdictPanel = {
         <span class="vd-chip-sub" title="新闻来源地域">🌏 {{ regionLabel(e.source_region) }}</span>
         <span class="vd-chip-sub" title="建档时行情分档（近20日±10%）；下跌市仓位封顶25%">🌡 {{ regimeLabel(e.market_regime) }}</span>
         <span v-if="e.trend_view && e.trend_view.stance" class="vd-chip-sub" :title="e.trend_view.basis || ''">{{ TREND_VIEW_LABELS[e.trend_view.stance] || e.trend_view.stance }}</span>
-        <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
-        <span v-else class="vd-status" :class="'vd-status-' + e.status">{{ STATUS_MAP[e.status] || e.status }}</span>
+        <span v-if="e.status === 'deprecated'" class="vd-status vd-status-deprecated" title="已废弃：保留原始记录，不计入任何统计、不自动裁断、不注入分析">🗑 已废弃</span>
+        <template v-else>
+          <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
+          <span v-else class="vd-status" :class="'vd-status-' + e.status">{{ STATUS_MAP[e.status] || e.status }}</span>
+          <span v-if="e.review && e.review.machine_confirmed" class="vd-machine-tag" title="人工一键确认了机器预裁决建议">🤖 机器预裁已确认</span>
+        </template>
         <button class="vd-card-act" :class="'vd-card-act-' + cardAct(e).kind" :disabled="busy[e.id]" @click.stop="runCardAct(e)">{{ cardAct(e).label }}</button>
-        <button class="vd-mini-btn vd-card-hide" title="隐藏这条卡片：不再出现在列表与裁决流，列表上方可一键恢复；不影响台账与命中率" @click.stop="hideCard(e.id)">✕ 隐藏</button>
+        <template v-if="e.status === 'deprecated'">
+          <button class="vd-mini-btn vd-card-restore" title="恢复这条研判：摘掉废弃标记，重新进入统计与裁断流程" :disabled="busy[e.id]" @click.stop="restoreDeprecated(e.id)">↺ 恢复</button>
+        </template>
+        <template v-else>
+          <button class="vd-mini-btn vd-card-deprecate" title="废弃这条卡片：前期调试试错样本不再计入统计，保留原记录可恢复" @click.stop="openDeprecate(e.id)">🗑 废弃</button>
+          <button class="vd-mini-btn vd-card-hide" title="隐藏这条卡片：不再出现在列表与裁决流，列表上方可一键恢复；不影响台账与命中率" @click.stop="hideCard(e.id)">✕ 隐藏</button>
+        </template>
+      </div>
+      <div v-if="discardForm[e.id] !== undefined" class="vd-discard-row" @click.stop>
+        <input class="input" v-model="discardForm[e.id]" placeholder="废弃原因（可选）：例如 前期算法调试期样本 / 口径已过时" @keyup.enter="confirmDeprecate(e.id)" />
+        <button class="btn btn-secondary btn-xs" :disabled="busy[e.id]" @click.stop="confirmDeprecate(e.id)">确认废弃</button>
+        <button class="vd-mini-btn" @click.stop="cancelDeprecate(e.id)">取消</button>
       </div>
       <div v-if="!cardOpen[e.id]" class="vd-card-sub">
         <span v-if="magShort(e)" class="vd-card-mag" :style="{ color: magShort(e).color }" :title="magShort(e).title">{{ magShort(e).text }}</span>
         <span>🗓 {{ day(e.created_at) }} 研判 → {{ day(adjDue(e)) }} {{ isTerminal(e) ? '终局到期' : '到期' }}</span>
-        <span v-if="!e.review" class="vd-due-left">{{ dueText(e) }}</span>
+        <span v-if="!e.review && e.status !== 'deprecated'" class="vd-due-left">{{ dueText(e) }}</span>
+        <span v-if="machineShort(e)" class="vd-card-machine" :style="{ color: machineShort(e).color }" :title="(machineOf(e) || {}).reason">{{ machineShort(e).text }}</span>
         <span v-if="priceShort(e)" class="vd-card-price" :class="priceShort(e).up ? 'vd-price-up' : 'vd-price-down'">{{ priceShort(e).text }}<template v-if="priceShort(e).mock"> · 模拟</template></span>
         <span v-if="!isTerminal(e) && e.fermentation && !e.review && e.ferment_days_left != null" class="vd-card-ferment">🌱 发酵窗{{ fermentText(e) }}</span>
         <span class="vd-card-crit">{{ isTerminal(e) ? '🏁' : '🎯' }} {{ oneLine(adjCriteria(e)) || '口径未给，详情里可补' }}</span>
       </div>
 
       <div v-if="cardOpen[e.id]" class="vd-card-body">
+      <div v-if="e.status === 'deprecated'" class="vd-deprecated-note">
+        <span>🗑 已废弃（{{ (e.deprecated || {}).deprecated_at || '' }}）{{ (e.deprecated || {}).reason ? '：' + e.deprecated.reason : '（未填原因）' }} · 保留原始记录，不计入任何统计、不自动补行情/机器裁断、不注入分析</span>
+        <button class="vd-mini-btn" :disabled="busy[e.id]" @click.stop="restoreDeprecated(e.id)">↺ 恢复</button>
+      </div>
       <!-- 编号分段手风琴：①当时怎么判默认展开，②行情证据/③技术明细/④裁决与改窗口按需展开（信息减负，数据都在） -->
       <div class="vd-sec">
         <div class="vd-sec-head" @click="toggleSec(e.id, 'verdict')">
@@ -1011,15 +1122,23 @@ export const VerdictPanel = {
         </div>
         <div v-show="secIsOpen(e.id, 'misc')" class="vd-sec-body">
       <!-- 改窗口：终局条目终局结算窗固定 30 自然日，旧条目改短期反应窗（1-60） -->
-      <div class="vd-review">
+      <div v-if="e.status !== 'deprecated'" class="vd-review">
         <template v-if="e.review && !reReview[e.id]">
           <div class="vd-review-done">人工裁决：<span class="vd-review-verdict" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
+            <span v-if="e.review.machine_confirmed" class="vd-machine-tag">🤖 机器预裁已确认</span>
             <button class="vd-toggle" @click="reReview[e.id] = true">改判</button>
           </div>
           <div v-if="e.review.note" class="vd-review-note">📝 {{ e.review.note }}</div>
           <div class="vd-review-time">裁决于 {{ e.review.reviewed_at || '' }}</div>
         </template>
         <template v-else>
+          <div v-if="!e.review && machineVerdictOf(e)" class="vd-machine vd-machine-inline">
+            <span class="vd-machine-tag">🤖 机器预裁</span>
+            <strong :style="{ color: reviewMeta(machineVerdictOf(e))[1] }">{{ reviewMeta(machineVerdictOf(e))[0] }}</strong>
+            <span class="vd-chip-sub">{{ machineOf(e).reason }}</span>
+            <button class="btn btn-primary btn-xs" :disabled="busy[e.id]" @click="confirmMachine(e.id)">✅ 确认机器裁断</button>
+            <button class="vd-mini-btn" @click="focusOn(e.id)">去工作台查看依据</button>
+          </div>
           <button class="vd-mini-btn vd-mini-primary vd-review-cta" @click="focusOn(e.id)">⚖️ 去工作台裁决（当时判断与证据同屏）</button>
           <div v-if="e.review" class="vd-chip-sub" style="margin-bottom:6px">改判会覆盖原裁决，命中率随之重算</div>
           <div v-else-if="e.status === 'pending'" class="vd-chip-sub" style="margin-bottom:6px">{{ isTerminal(e) ? '终局窗' : '窗口' }}未走完，提前裁决也会计入命中率</div>
@@ -1036,7 +1155,8 @@ export const VerdictPanel = {
       </div>
 
       <!-- 改窗口：终局条目终局结算窗固定 30 自然日，旧条目改短期反应窗（1-60） -->
-      <template v-if="!e.review">
+      <div v-if="e.status === 'deprecated'" class="vd-chip-sub vd-deprecated-hint">🗑 已废弃：不参与裁决与统计，需要时点卡片右上「↺ 恢复」。</div>
+      <template v-if="!e.review && e.status !== 'deprecated'">
         <div class="vd-form">
           <span class="vd-form-label">{{ isTerminal(e) ? '改终局窗' : '改窗口' }}</span>
           <input class="input vd-days" type="number" :min="isTerminal(e) ? 30 : 1" :max="isTerminal(e) ? 30 : 60" v-model="forms[e.id].days" />

@@ -4,6 +4,7 @@
 提供:
 - record_news_verdict: 研判结论建档（终局结算窗 + 过程观察窗 + 口径 + 标的 + 到期日），非重大新闻不建档
 - fetch_verdict_price_ref: 指数级验证（主口径，双窗 phase）+ 个股辅助参考 + 预期幅度偏差对照
+- auto_adjudicate_verdicts: 到期未裁决条目自动补当前口径行情证据（机器预裁决前置，只补证据不写裁决）
 - review_news_verdict: 人工裁决落盘（判对/判错/无法判定/未发酵/被覆盖）
 - link_verdict_chain / unlink_verdict_chain: 人工关联/解除事件链（机器漏连时人补上）
 
@@ -15,6 +16,7 @@
 - 幅度对照只在「预测所锚定的那个窗」做：终局口径 → fermentation，旧短期口径 → reaction
 """
 import logging
+from datetime import date
 from typing import Dict, Any
 
 import pandas as pd
@@ -125,6 +127,9 @@ def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH",
         return {"error": "该研判无终局结算窗（早期建档），仅支持过程观察窗验证"}
 
     ref = _fetch_index_ref(entry, index_code, phase=phase)
+    if not ref.get("available"):
+        # 不可用快照也记时间戳：自动补行情按日重试，不每次页面激活重复写台账
+        ref["fetched_at"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # 个股辅助参考：仅短期反应窗且 A 股有代码才拉；不可用只给原因，不拖累指数主口径
     stock_ref = None
@@ -136,6 +141,38 @@ def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH",
 
     saved = ledger.save_price_ref(verdict_id, ref, phase=phase)
     return {"verdict_id": verdict_id, "phase": phase, "price_ref": ref, "entry": saved or entry}
+
+
+def auto_adjudicate_verdicts() -> Dict[str, Any]:
+    """到期未裁决条目自动补当前口径行情证据（供机器预裁决，人只需确认或改判）。
+
+    只补行情快照、不写人工裁决（裁决权在人）；只读本地每日 feed / mock，不触网。
+    当前口径：终局条目 → fermentation，旧条目 → reaction。
+    已有可用且窗口走完的快照不重拉；不可用或窗口未走完的当天已拉过也不重拉
+    （feed 按日更新，次日自动重试）。
+    """
+    today = date.today().strftime("%Y-%m-%d")
+    due_entries = [e for e in ledger.list_entries("due", 0) if not e.get("review")]
+    refreshed, failed = 0, []
+    for e in due_entries:
+        phase = "fermentation" if e.get("caliber") == ledger.CALIBER_TERMINAL else "reaction"
+        ref = (e.get("ferment_price_ref") if phase == "fermentation" else e.get("price_ref")) or {}
+        if ref.get("available"):
+            wc = ref.get("window_complete")
+            if wc is None:
+                wc = (ref.get("trading_days_covered") or 0) >= (ref.get("horizon_days") or 0)
+            if wc:
+                continue
+        if (ref.get("fetched_at") or "")[:10] == today:
+            continue
+        res = fetch_verdict_price_ref(verdict_id=e["id"], phase=phase)
+        if isinstance(res, dict) and res.get("error"):
+            failed.append({"id": e["id"], "error": res["error"]})
+        else:
+            refreshed += 1
+    if due_entries:
+        logger.info(f"[auto_adjudicate] 到期未裁决 {len(due_entries)} 条 · 补行情 {refreshed} 条 · 失败 {len(failed)} 条")
+    return {"due": len(due_entries), "refreshed": refreshed, "failed": failed}
 
 
 def _magnitude_check(entry: dict, actual_pct: float) -> dict:
@@ -457,14 +494,16 @@ def review_news_verdict(
     verdict_id: str = "",
     human_verdict: str = "",
     note: str = "",
+    machine_confirmed: bool = False,
 ) -> Dict[str, Any]:
     """记录人工裁决：correct（判对）/ wrong（判错）/ inconclusive（无法判定）/
     unfermented（未发酵/被降温）/ superseded（被后续事件覆盖）。
 
     inconclusive/unfermented/superseded 不进命中率分母——不美化数字。
+    machine_confirmed=True 表示一键确认了机器预裁决建议（review.machine_confirmed 留痕）。
     """
     try:
-        entry = ledger.save_review(verdict_id, human_verdict, note)
+        entry = ledger.save_review(verdict_id, human_verdict, note, machine_confirmed=machine_confirmed)
     except ValueError as e:
         return {"error": str(e)}
     except Exception as e:
@@ -568,6 +607,7 @@ VERDICT_TOOLS = [
                                   "enum": ["correct", "wrong", "inconclusive", "unfermented", "superseded"],
                                   "description": "裁决结论"},
                 "note": {"type": "string", "description": "裁决备注（可选）"},
+                "machine_confirmed": {"type": "boolean", "description": "是否一键确认了机器预裁决建议（留痕，可选）"},
             },
             "required": ["verdict_id", "human_verdict"],
         },

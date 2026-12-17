@@ -89,6 +89,12 @@ class ChunkDemoRequest(BaseModel):
 class VerdictReviewRequest(BaseModel):
     human_verdict: str      # correct | wrong | inconclusive | unfermented | superseded
     note: str = ""
+    confirm_machine: bool = False   # 一键确认机器预裁决建议（review.machine_confirmed 留痕）
+
+
+class VerdictDeprecateRequest(BaseModel):
+    """废弃研判卡片（人工数据治理）：保留原记录，不计入统计/不注入分析，可恢复。"""
+    reason: str = ""
 
 
 class VerdictChainLinkRequest(BaseModel):

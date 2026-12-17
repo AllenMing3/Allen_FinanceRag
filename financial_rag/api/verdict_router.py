@@ -4,14 +4,17 @@
 Endpoints:
 - GET  /api/verdicts                      台账列表 + 命中率汇总（按口径分列）
 - GET  /api/verdicts/{id}                 单条详情
+- POST /api/verdicts/auto-adjudicate      到期未裁决条目自动补当前口径行情（机器预裁决前置，只补证据）
 - POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池；phase 双窗）
-- POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定/未发酵/被覆盖）
+- POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定/未发酵/被覆盖；可一键确认机器预裁）
 - POST /api/verdicts/{id}/window          改窗口/口径，重算到期日（target 指定改哪个窗）
 - POST /api/verdicts/{id}/chain           人工关联事件链（机器漏连时人补上）
 - DELETE /api/verdicts/{id}/chain         人工解除事件链
+- POST /api/verdicts/{id}/deprecate       废弃研判卡片（不计入统计/不注入分析，可恢复）
+- DELETE /api/verdicts/{id}/deprecate     恢复被废弃的研判
 
 写端点经注册工具委托（与 /api/chat/followup 同 precedent）；
-台账读取与改窗口是纯持久化，直调 service。
+台账读取、改窗口与废弃/恢复是纯持久化，直调 service；自动补行情直调 verdict_tools（不进 LLM 工具注册）。
 """
 import asyncio
 import logging
@@ -19,8 +22,11 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 from financial_rag.api.app_state import _state, _ensure_init
-from financial_rag.api.models import VerdictReviewRequest, VerdictWindowRequest, VerdictChainLinkRequest
+from financial_rag.api.models import (
+    VerdictReviewRequest, VerdictWindowRequest, VerdictChainLinkRequest, VerdictDeprecateRequest,
+)
 from financial_rag.services import verdict as ledger
+from financial_rag.tools.analysis import verdict_tools
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +76,18 @@ async def api_get_verdict(verdict_id: str):
 # ===================== 行情参考（重端点） =====================
 
 
+@router.post("/api/verdicts/auto-adjudicate")
+def api_auto_adjudicate_verdicts():
+    """到期未裁决条目自动补当前口径行情证据，供机器预裁决（人只需确认或改判）。
+
+    只补行情快照、不写人工裁决；只读本地 feed/mock，同步 def 进线程池。
+    """
+    _ensure_init()
+    res = verdict_tools.auto_adjudicate_verdicts()
+    logger.info(f"[API] /verdicts/auto-adjudicate → due={res.get('due')} refreshed={res.get('refreshed')}")
+    return res
+
+
 # 重端点用同步 def：拉行情可能数秒，FastAPI 自动扔进线程池，不阻塞事件循环。
 @router.post("/api/verdicts/{verdict_id}/price-ref")
 def api_verdict_price_ref(verdict_id: str, phase: str = "reaction"):
@@ -95,6 +113,7 @@ async def api_review_verdict(verdict_id: str, req: VerdictReviewRequest):
     result = await asyncio.to_thread(
         _call_tool, "review_news_verdict",
         verdict_id=verdict_id, human_verdict=req.human_verdict, note=req.note,
+        machine_confirmed=req.confirm_machine,
     )
     all_entries = await asyncio.to_thread(ledger.list_entries, "all", 0)
     result["summary"] = ledger.summarize(all_entries)
@@ -146,3 +165,30 @@ async def api_unlink_verdict_chain(verdict_id: str):
     result = await asyncio.to_thread(_call_tool, "unlink_verdict_chain", verdict_id=verdict_id)
     result["entries"] = await asyncio.to_thread(ledger.list_entries, "all", 0)
     return result
+
+
+# ===================== 卡片废弃（数据治理） =====================
+
+
+@router.post("/api/verdicts/{verdict_id}/deprecate")
+async def api_deprecate_verdict(verdict_id: str, req: VerdictDeprecateRequest):
+    """废弃一条研判：保留原始记录与证据，只打 deprecated 标记。
+
+    废弃后不计入任何统计、不自动补行情/机器裁断、不注入同类历史佐证与在途前情；
+    纯台账持久化直调 service（与改窗口同 precedent），可 DELETE 恢复。
+    """
+    entry = await asyncio.to_thread(ledger.deprecate, verdict_id, req.reason)
+    if not entry:
+        raise HTTPException(404, f"研判记录不存在: {verdict_id}")
+    logger.info(f"[API] /verdicts/{verdict_id}/deprecate")
+    return {"verdict_id": verdict_id, "entry": entry}
+
+
+@router.delete("/api/verdicts/{verdict_id}/deprecate")
+async def api_restore_verdict(verdict_id: str):
+    """恢复被废弃的研判：摘掉 deprecated 标记，重新进入统计与裁断流程。"""
+    entry = await asyncio.to_thread(ledger.restore, verdict_id)
+    if not entry:
+        raise HTTPException(404, f"研判记录不存在: {verdict_id}")
+    logger.info(f"[API] DELETE /verdicts/{verdict_id}/deprecate → 恢复")
+    return {"verdict_id": verdict_id, "entry": entry}

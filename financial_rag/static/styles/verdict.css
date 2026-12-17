@@ -13,6 +13,18 @@
 .vd-card-hide { flex: none; opacity: .85; }
 .vd-card-hide:hover:not(:disabled) { color: var(--danger); border-color: rgba(239,106,117,.5); background: rgba(239,106,117,.08); opacity: 1; }
 
+/* 卡片废弃（数据治理）：保留原始记录，不计入统计；在「已废弃」筛选里可恢复 */
+.vd-card-deprecated { opacity: .62; border-style: dashed; }
+.vd-card-deprecated:hover { opacity: .85; }
+.vd-card-deprecate { flex: none; opacity: .85; }
+.vd-card-deprecate:hover:not(:disabled) { color: var(--warn); border-color: rgba(227,179,65,.5); background: rgba(227,179,65,.08); opacity: 1; }
+.vd-card-restore { flex: none; color: var(--ok); border-color: rgba(95,191,127,.45); }
+.vd-status-deprecated { background: var(--surface2); color: var(--text3); border: 1px dashed var(--border-hover); }
+.vd-discard-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 0 14px 10px 32px; }
+.vd-discard-row .input { flex: 1; min-width: 200px; font-size: var(--fs-1); padding: 4px 8px; }
+.vd-deprecated-note { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; background: var(--surface2); border: 1px dashed var(--border-hover); border-radius: var(--radius-sm); padding: 6px 12px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vd-deprecated-hint { margin-bottom: 8px; }
+
 .vd-note { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; background: var(--surface2); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 12px; }
 .vd-note-chain { border-left-color: var(--accent2); }
 .vd-note-chain b { color: var(--text); }
@@ -207,6 +219,16 @@
 .vd-focus-btns { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .vd-focus-note-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .vd-focus-note-row .input { flex: 1; }
+
+/* 机器预裁决：到期自动裁断一次，人只需确认或改判 */
+.vd-machine { border: 1px solid rgba(95,191,127,.35); border-radius: var(--radius); background: rgba(95,191,127,.07); padding: 10px 12px; margin-bottom: 10px; font-size: var(--fs-2); color: var(--text1); line-height: 1.7; }
+.vd-machine-none { border-color: var(--border); background: var(--surface2); font-size: var(--fs-1); color: var(--text2); }
+.vd-machine-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.vd-machine-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.vd-machine-head strong { font-size: var(--fs-3); }
+.vd-machine-reason { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; }
+.vd-machine-tag { font-size: var(--fs-1); font-weight: 700; color: var(--accent2); white-space: nowrap; }
+.vd-card-machine { font-size: var(--fs-1); font-weight: 700; white-space: nowrap; }
 
 .vd-decide { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 12px; text-align: left; cursor: pointer; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius); transition: all var(--transition); }
 .vd-decide b { font-size: var(--fs-3); color: var(--text); }

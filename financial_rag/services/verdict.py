@@ -8,7 +8,9 @@ Financial RAG — 研判台账（新闻解读闭环）
 存储归 source 层（不可再生）：人工裁决与行情快照是观测事实，
 state 层"可删"会丢证据。单文件 JSON dict + RLock + 原子写，与 kb_docs 同模式。
 
-status 不落盘，读取时派生（reviewed / due / pending），避免状态漂移。
+status 不落盘，读取时派生（reviewed / due / pending / deprecated），避免状态漂移。
+废弃（deprecated）是人工数据治理标记：保留原记录与证据，但不进任何统计、
+不自动补行情/机器裁断、不注入分析与同资料去重；可恢复。
 """
 import os
 import json
@@ -31,7 +33,7 @@ _lock = threading.RLock()
 # 裁决枚举：inconclusive/unfermented/superseded 单列，不进命中率分母（不美化数字）
 # unfermented=未发酵/被降温（方向可能对但影响未兑现）；superseded=被后续事件覆盖
 REVIEW_ENUM = {"correct", "wrong", "inconclusive", "unfermented", "superseded"}
-STATUS_ENUM = {"pending", "due", "reviewed"}
+STATUS_ENUM = {"pending", "due", "reviewed", "deprecated"}
 _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
 
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
@@ -202,7 +204,9 @@ def _price_ref(entry: dict) -> dict:
 
 
 def derive_status(entry: dict, today: str = None) -> str:
-    """reviewed（已裁决）> due（裁决窗到期）> pending（未到期）。today == 裁决窗算到期。"""
+    """deprecated（已废弃）> reviewed（已裁决）> due（裁决窗到期）> pending（未到期）。today == 裁决窗算到期。"""
+    if entry.get("deprecated"):
+        return "deprecated"
     if entry.get("review"):
         return "reviewed"
     due = _adjudicate_due(entry)
@@ -217,6 +221,117 @@ def days_left(entry: dict, today: str = None) -> int:
         return 0
     today = today or date.today().strftime("%Y-%m-%d")
     return (_parse_dt(due).date() - _parse_dt(today).date()).days
+
+
+def _win_complete(ref: dict) -> bool:
+    """行情快照窗口是否走完：显式 window_complete 优先，旧快照按覆盖交易日数兜底。"""
+    wc = ref.get("window_complete")
+    if wc is not None:
+        return bool(wc)
+    return (ref.get("trading_days_covered") or 0) >= (ref.get("horizon_days") or 0)
+
+
+def machine_suggest(entry: dict) -> dict:
+    """机器预裁决建议（纯派生，不落盘）：按已有行情证据 + 预测方向/幅度 + 事件链裁断一次。
+
+    返回 {"verdict": str|None, "reason": str, "basis": {...}}。
+    - 只对「已到期未裁决」给建议；窗口未走完/行情不可用/mock 行情/证据不足 →
+      verdict=None + 诚实原因（不硬判）；
+    - 只给建议、不写人工裁决：人一键确认或改判，最终裁决权在人。
+    """
+    if entry.get("deprecated"):
+        return {"verdict": None, "reason": "已废弃（不参与统计与机器裁断）", "basis": {}}
+    if entry.get("review"):
+        return {"verdict": None, "reason": "已有人工裁决，不再机器裁断", "basis": {}}
+    status = entry.get("status") or derive_status(entry)
+    if status != "due":
+        due = _adjudicate_due(entry)
+        return {"verdict": None,
+                "reason": f"窗口未走完（到期 {due or '—'}，还剩 {days_left(entry)} 天），到期后自动裁断",
+                "basis": {}}
+
+    # 事件链被后续覆盖：结构性事实优先（仍只作建议，由人确认 superseded）
+    for link in (entry.get("chain_links") or []):
+        if isinstance(link, dict) and link.get("relation") == "override":
+            basis = {"override_id": link.get("id", ""),
+                     "override_date": (link.get("created_at") or "")[:10],
+                     "override_reason": link.get("reason", "")}
+            reason = "同链后续事件覆盖前情"
+            if basis["override_date"]:
+                reason += f"（{basis['override_date']} {basis['override_reason'] or '无说明'}）"
+            return {"verdict": "superseded", "reason": reason, "basis": basis}
+
+    ref = _price_ref(entry)
+    if not ref or not ref.get("available"):
+        return {"verdict": None,
+                "reason": (ref.get("reason") or "行情证据尚未拉取") + "——拉取行情后再裁断",
+                "basis": {}}
+    if ref.get("data_source") == "mock":
+        return {"verdict": None,
+                "reason": "当前仅有模拟行情（source=mock），不用于机器裁断——接入真实每日数据后自动裁断",
+                "basis": {"data_source": "mock"}}
+    if not _win_complete(ref):
+        got, need = ref.get("trading_days_covered"), ref.get("horizon_days")
+        return {"verdict": None,
+                "reason": f"行情窗口未走完（覆盖 {got}/{need}，数据止于 {(ref.get('last_date') or '')[:10] or '—'}），窗口走完后再裁断",
+                "basis": {"data_source": ref.get("data_source", ""), "last_date": ref.get("last_date", ""),
+                          "trading_days_covered": got, "horizon_days": need}}
+
+    verdict = entry.get("verdict") or ""
+    actual = ref.get("change_pct")
+    mc = ref.get("magnitude_check")
+    direction = 1 if verdict == "bullish" else -1 if verdict == "bearish" else 0
+    signed = round(actual * direction, 2) if (actual is not None and direction) else None
+    basis = {
+        "phase": ref.get("phase") or ("fermentation" if _caliber(entry) == CALIBER_TERMINAL else "reaction"),
+        "index_name": ref.get("index_name", ""),
+        "base_date": ref.get("base_date", ""),
+        "last_date": ref.get("last_date", ""),
+        "change_pct": actual,
+        "direction_match": (signed > 0) if signed is not None else None,
+        "magnitude_check": mc,
+        "data_source": ref.get("data_source", ""),
+    }
+    if actual is None:
+        return {"verdict": None, "reason": "行情快照缺少涨跌幅，无法裁断", "basis": basis}
+    if verdict == "neutral":
+        return {"verdict": "inconclusive",
+                "reason": f"中性研判不做方向/区间机械对照（指数累计 {actual:+.2f}% 含市场 beta），请按判据确认或改判",
+                "basis": basis}
+    if direction == 0:
+        return {"verdict": None, "reason": f"预测方向缺失（verdict={verdict!r}），无法机械裁断", "basis": basis}
+    if signed == 0:
+        return {"verdict": "inconclusive",
+                "reason": f"窗口累计涨跌 0.00%（{basis['base_date']} → {basis['last_date']}），方向无变化，请人工确认",
+                "basis": basis}
+    if signed < 0:
+        return {"verdict": "wrong",
+                "reason": (f"预测{'看多' if direction > 0 else '看空'}但窗口累计涨跌 {actual:+.2f}%"
+                           f"（{basis['base_date']} → {basis['last_date']}），方向相反"),
+                "basis": basis}
+    # 方向一致：按预期幅度区间细化
+    rng = (mc or {}).get("expected")
+    if not isinstance(rng, (list, tuple)) or len(rng) != 2:
+        return {"verdict": "correct",
+                "reason": f"方向一致（实际 {actual:+.2f}%，无预期幅度区间，仅按方向核对）",
+                "basis": basis}
+    if mc.get("in_range"):
+        return {"verdict": "correct",
+                "reason": f"方向一致且落在预期区间 [{rng[0]}, {rng[1]}]%（实际 {actual:+.2f}%）",
+                "basis": basis}
+    near = min(abs(float(rng[0])), abs(float(rng[1])))
+    far = max(abs(float(rng[0])), abs(float(rng[1])))
+    if abs(actual) < near:
+        return {"verdict": "unfermented",
+                "reason": f"方向一致但幅度 {actual:+.2f}% 低于预期区间 [{rng[0]}, {rng[1]}]%，影响未充分兑现（被降温）",
+                "basis": basis}
+    if abs(actual) > far:
+        return {"verdict": "correct",
+                "reason": f"方向一致且幅度 {actual:+.2f}% 超出预期区间 [{rng[0]}, {rng[1]}]%（幅度对账另记偏差）",
+                "basis": basis}
+    return {"verdict": "correct",
+            "reason": f"方向一致（实际 {actual:+.2f}%，预期区间 [{rng[0]}, {rng[1]}]%）",
+            "basis": basis}
 
 
 def _decorate(entry: dict, today: str = None) -> dict:
@@ -235,6 +350,8 @@ def _decorate(entry: dict, today: str = None) -> dict:
     is_terminal = out["caliber"] == CALIBER_TERMINAL
     out["terminal_due_at"] = ferment_due if is_terminal else ""
     out["terminal_days_left"] = out["ferment_days_left"] if is_terminal else None
+    # 机器预裁决建议（纯派生，不落盘）：到期条目自动裁断一次，人只需确认或改判
+    out["machine_review"] = None if (entry.get("review") or entry.get("deprecated")) else machine_suggest(out)
     return out
 
 
@@ -324,12 +441,15 @@ def summarize(entries: list) -> dict:
     命中率 = correct/(correct+wrong)，inconclusive/unfermented/superseded 不进分母。
     终局口径（terminal）与旧短期口径（reaction_v1）窗口长度与幅度量级都不同，
     混算命中率、Brier 与幅度中位会失真 → 顶层只给计数，统计一律读 by_caliber。
+    已废弃（deprecated）条目不进任何统计，仅在 deprecated 字段给出条数。
     """
-    by_caliber = {cal: _summarize_group([e for e in entries if _caliber(e) == cal], cal)
+    active = [e for e in entries if not e.get("deprecated")]
+    n_deprecated = len(entries) - len(active)
+    by_caliber = {cal: _summarize_group([e for e in active if _caliber(e) == cal], cal)
                   for cal in _CALIBERS}
     counts = {"pending": 0, "due": 0, "reviewed": 0}
     reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
-    for e in entries:
+    for e in active:
         st = e.get("status") or derive_status(e)
         if st in counts:
             counts[st] += 1
@@ -337,7 +457,8 @@ def summarize(entries: list) -> dict:
         if hv in reviews:
             reviews[hv] += 1
     return {
-        "total": len(entries),
+        "total": len(active),
+        "deprecated": n_deprecated,
         **counts,
         **reviews,
         # 跨口径命中率无意义 → 顶层不给，调用方读 by_caliber
@@ -345,7 +466,7 @@ def summarize(entries: list) -> dict:
         "calibration": None,
         "magnitude": None,
         "by_caliber": by_caliber,
-        "note": "命中率/Brier/幅度对账按口径分列（by_caliber.terminal / by_caliber.reaction_v1），不跨口径混算",
+        "note": "命中率/Brier/幅度对账按口径分列（by_caliber.terminal / by_caliber.reaction_v1），不跨口径混算；已废弃条目不进任何统计",
     }
 
 
@@ -362,6 +483,7 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
     if entries is None:
         with _lock:
             entries = list(load_ledger(path)["entries"].values())
+    entries = [e for e in entries if not e.get("deprecated")]
 
     devs, biases, widths, actuals = [], [], [], []
     n = n_in = n_mock = n_bias = 0
@@ -439,6 +561,7 @@ def trade_stats(entries: list) -> dict:
     胜率 = hit/(hit+miss)，pending 不进分母；无样本全 None，零编造。
     推荐可能错——落盘就是为了统计胜率，不是投资建议。
     """
+    entries = [e for e in entries if not e.get("deprecated")]
     n_hit = n_miss = n_pending = 0
     for e in entries:
         tc = _price_ref(e).get("trade_check")
@@ -470,6 +593,7 @@ def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
     n 只统计窗口走完且有 magnitude_check 的样本；无样本全 None，零编造。
     人工裁决只锚定终局口径，过程窗没有独立裁决 → 这里只给数据化区间命中率。
     """
+    entries = [e for e in entries if not e.get("deprecated")]
     today = today or date.today().strftime("%Y-%m-%d")
     due_key = "ferment_due_at" if phase == "terminal" else "due_at"
     ref_key = "ferment_price_ref" if phase == "terminal" else "price_ref"
@@ -573,6 +697,7 @@ def means_stats(entries: list) -> dict:
     窗口走完且有 magnitude_check 的样本（快照按口径取，与 magnitude_stats 一致）。
     无样本的比率一律 None，前端灰显「样本不足」，零编造。
     """
+    entries = [e for e in entries if not e.get("deprecated")]
     dims = {d: {} for d in _MEANS_DIMS}
     for e in entries:
         buckets = _means_buckets(e)
@@ -616,6 +741,7 @@ def region_stats(entries: list) -> dict:
     固定行序 domestic→international→unlabeled 便于对比；旧条目无 source_region
     归 unlabeled 单列，不回填国内；无样本比率全 None，零编造。
     """
+    entries = [e for e in entries if not e.get("deprecated")]
     order = ("domestic", "international", "unlabeled")
     buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
                    "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0} for k in order}
@@ -669,6 +795,7 @@ def regime_stats(entries: list) -> dict:
     固定行序 up→range→down→unknown；旧条目无 market_regime 归 unknown 单列不回填；
     无样本比率全 None，零编造。
     """
+    entries = [e for e in entries if not e.get("deprecated")]
     order = ("up", "range", "down", "unknown")
     buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
                    "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0,
@@ -765,6 +892,7 @@ def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
     if entries is None:
         with _lock:
             entries = list(load_ledger(path)["entries"].values())
+    entries = [e for e in entries if not e.get("deprecated")]
 
     hit_pairs, move_pairs = [], []
     for e in entries:
@@ -894,6 +1022,8 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
 
     scored = []
     for e in entries:
+        if e.get("deprecated"):
+            continue
         mat = e.get("materiality") or {}
         if (mat.get("event_type") or "") != et:
             continue
@@ -940,6 +1070,8 @@ def _base_rate_stats(entries: list, et: str, fingerprint: str, shingles: list,
     n_total = n_resolved = n_correct = n_actual = n_actual_mock = 0
     pred_abs, act_abs = [], []
     for e in entries:
+        if e.get("deprecated"):
+            continue
         if ((e.get("materiality") or {}).get("event_type") or "") != et:
             continue
         if _same_material(e, fingerprint, shingles, excerpt):
@@ -1044,7 +1176,7 @@ def find_active_related(news_text: str = "",
     today = date.today().strftime("%Y-%m-%d")
     matched = []
     for e in entries:
-        if e.get("review"):
+        if e.get("review") or e.get("deprecated"):
             continue
         created = (e.get("created_at") or "")[:10]
         if not created or created < cutoff:
@@ -1177,6 +1309,41 @@ def unlink_chain(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
     return _decorate(entry)
 
 
+def deprecate(verdict_id: str, reason: str = "",
+              path: str = VERDICT_LEDGER_PATH) -> dict:
+    """废弃一条研判（人工数据治理）：记录与证据原样保留，只打 deprecated 标记。
+
+    废弃后派生状态为 deprecated：不进 summarize 与所有分项统计（命中率/校准/幅度/
+    里程碑/手段/地域/行情分档/买卖点）、不自动补行情与机器裁断、不注入同类历史佐证
+    与在途前情、不参与同资料去重；可 restore 恢复。记录不存在返回 {}。
+    """
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        entry["deprecated"] = {
+            "deprecated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "reason": (reason or "").strip()[:200],
+        }
+        _save_ledger(data, path)
+    logger.info(f"[Verdict] 废弃研判: {verdict_id} {reason!r}")
+    return _decorate(entry)
+
+
+def restore(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
+    """恢复被废弃的研判：摘掉 deprecated 标记，恢复后重新进入统计与裁断流程。"""
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        if entry.pop("deprecated", None) is not None:
+            _save_ledger(data, path)
+    logger.info(f"[Verdict] 恢复废弃研判: {verdict_id}")
+    return _decorate(entry)
+
+
 def record(session_id: str, topic: str, news_text: str, structured: dict,
            assessment: str = "", confidence: str = "", analysis_path: str = "",
            entities: dict = None, materiality: dict = None,
@@ -1292,7 +1459,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         dup = None
         if fingerprint or shingles:
             candidates = [e for e in data["entries"].values()
-                          if not e.get("review")
+                          if not e.get("review") and not e.get("deprecated")
                           and _caliber(e) == CALIBER_TERMINAL
                           and _same_material(e, fingerprint, shingles, excerpt)]
             if candidates:
@@ -1346,8 +1513,12 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
 
 
 def save_review(verdict_id: str, human_verdict: str, note: str = "",
-                path: str = VERDICT_LEDGER_PATH) -> dict:
-    """人工裁决落盘。非法枚举抛 ValueError；条目不存在返回 {}。"""
+                path: str = VERDICT_LEDGER_PATH, machine_confirmed: bool = False) -> dict:
+    """人工裁决落盘。非法枚举抛 ValueError；条目不存在返回 {}。
+
+    machine_confirmed=True 表示人一键确认了机器预裁决建议（review.machine_confirmed 留痕）：
+    仅当当前机器建议与裁决一致时才落痕，防陈旧/伪造确认。
+    """
     if human_verdict not in REVIEW_ENUM:
         raise ValueError(f"非法裁决: {human_verdict!r}（须为 correct/wrong/inconclusive/unfermented/superseded）")
     with _lock:
@@ -1355,11 +1526,16 @@ def save_review(verdict_id: str, human_verdict: str, note: str = "",
         entry = data["entries"].get(verdict_id)
         if not entry:
             return {}
-        entry["review"] = {
+        if entry.get("deprecated"):
+            raise ValueError("已废弃的研判不可裁决，请先恢复")
+        review = {
             "human_verdict": human_verdict,
             "note": (note or "")[:500],
             "reviewed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
+        if machine_confirmed and (machine_suggest(entry) or {}).get("verdict") == human_verdict:
+            review["machine_confirmed"] = True
+        entry["review"] = review
         _save_ledger(data, path)
     logger.info(f"[Verdict] 裁决: {verdict_id} → {human_verdict}")
     return _decorate(entry)
@@ -1379,6 +1555,8 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
         entry = data["entries"].get(verdict_id)
         if not entry:
             return {}
+        if entry.get("deprecated"):
+            raise ValueError("已废弃的研判不可修改验证窗口，请先恢复")
         if entry.get("review"):
             raise ValueError("已裁决的研判不可修改验证窗口")
 
