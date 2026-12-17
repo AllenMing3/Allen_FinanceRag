@@ -145,7 +145,6 @@ class HybridRetriever:
         # 内部状态
         self.documents: List[Dict] = []
         self.doc_embeddings: Optional[List[List[float]]] = None
-        self._last_ingestion_score: Optional[IngestionScoreCard] = None
 
         # 检索质量门控
         self.gate_threshold = cfg.get("gate_threshold", 0.15)  # rerank score 低于此值拦截
@@ -203,13 +202,8 @@ class HybridRetriever:
             logger.info(f"索引评分: {overall:.1%} [{grade.value}] {grade.cn}")
             for line in card._build_lines():
                 logger.debug(line)
-            self._last_ingestion_score = card
         except Exception as e:
             logger.warning(f"IngestionScoreCard failed: {e}")
-
-    def get_ingestion_score(self) -> Optional[IngestionScoreCard]:
-        """Return the last ingestion scorecard (after index() or add())"""
-        return self._last_ingestion_score
 
     def add(self, documents: List[Dict], use_chunker: bool = True):
         """增量添加文档"""
@@ -529,38 +523,6 @@ class HybridRetriever:
         card = PipelineScoreCard(query=query)
         results = self.search(query, top_k=top_k, use_rerank=use_rerank, scorecard=card)
         return results, card
-
-    def llm_rewrite_query(self, query: str, llm, parsed=None) -> str:
-        """
-        LLM 增强层: 对短查询做语义扩展
-
-        仅在以下条件下触发:
-        - query 较短 (< 15 字) 或规则扩展词 < 2 个
-        - LLM 可用
-
-        Returns: 改写后的查询字符串 (原 query + LLM 补充词)
-        """
-        # 条件检查
-        rule_expand_count = len(parsed.expanded_terms) if parsed else 0
-        if len(query) >= 15 and rule_expand_count >= 2:
-            return query  # 查询已足够丰富，不需要 LLM 扩展
-
-        try:
-            from financial_rag.llm.caller import LLMCaller
-            caller = LLMCaller(llm)
-            resp = caller.call(
-                f"查询: {query}\n请生成 2-3 个相关的搜索关键词，用空格分隔。只输出关键词，不要解释。",
-                system="你是搜索查询扩展助手。根据用户查询生成相关搜索词。",
-                max_tokens=50, temperature=0.0,
-            )
-            extra_terms = resp.content.strip()
-            if extra_terms and len(extra_terms) < 100:
-                rewritten = query + " " + extra_terms
-                logger.info(f"LLM query rewrite: '{query}' → '{rewritten}'")
-                return rewritten
-        except Exception as e:
-            logger.debug(f"LLM query rewrite skipped: {e}")
-        return query
 
     def remove(self, indices: List[int]):
         """Remove documents by index positions.

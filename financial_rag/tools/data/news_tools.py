@@ -1,5 +1,5 @@
 """
-新闻工具 — 可注册到 FunctionRegistry 的新闻能力
+新闻工具 — 新闻搜索汇总报告 + 端到端新闻流水线
 
 提供:
 - fetch_news_report: 搜索财经新闻、过滤、保存为 Markdown 报告（纯数据操作）
@@ -11,8 +11,6 @@ import os
 import logging
 from datetime import datetime
 from typing import Dict, List, Optional
-
-from financial_rag.tools.core import FunctionDef
 
 logger = logging.getLogger(__name__)
 
@@ -289,41 +287,3 @@ def run_news_pipeline(
         "summary": summary,
         "has_summary": bool(summary),
     }
-
-
-# ===================== FunctionDef 定义 =====================
-
-NEWS_REPORT_TOOL = FunctionDef(
-    name="fetch_news_report",
-    description="搜索财经新闻并保存为 Markdown 格式化报告。"
-                "当用户问'最近有什么XX新闻'、'搜索XX相关新闻'、'帮我找XX的新闻'时使用。"
-                "返回文件路径和新闻列表，LLM 拿到后可进一步总结分析。",
-    parameters={
-        "type": "object",
-        "properties": {
-            "keyword": {
-                "type": "string",
-                "description": "搜索关键词（中文），如 '央行降准'、'AI人工智能'、'茅台财报'",
-            },
-            "max_news": {
-                "type": "integer",
-                "description": "最大返回条数，默认 30",
-                "default": 30,
-            },
-            "output_dir": {
-                "type": "string",
-                "description": "输出目录路径，默认系统 output 目录",
-                "default": "",
-            },
-            "filename": {
-                "type": "string",
-                "description": "自定义文件名（不含扩展名），默认自动生成",
-                "default": "",
-            },
-        },
-        "required": ["keyword"],
-    },
-    callback=fetch_news_report,
-    category="data",
-    tags=["新闻", "搜索", "报告", "快讯"],
-)

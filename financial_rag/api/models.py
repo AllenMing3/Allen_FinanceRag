@@ -15,30 +15,12 @@ class QueryRequest(BaseModel):
     verbose: bool = False
 
 
-class NewsRequest(BaseModel):
-    query: str
-    summarize: bool = True
-    max_news: int = 30
-
-
 class KlineRequest(BaseModel):
     query: str
     ts_code: str = ""
     name: str = ""
     days: int = 60
     period: str = "daily"
-
-
-class SlotRequest(BaseModel):
-    query: str
-    template: str = "quick_qa"
-    top_k: int = 5
-    no_freeform: bool = False
-
-
-class ScoreRequest(BaseModel):
-    query: str
-    top_k: int = 5
 
 
 class IngestFilesRequest(BaseModel):
@@ -73,17 +55,6 @@ class CreateSessionRequest(BaseModel):
     title: str = ""
     initial_analysis: str = ""
     context: dict = {}
-
-
-class CleanReportRequest(BaseModel):
-    text: str = ""          # 直接传文本（与 doc_index 二选一）
-    doc_index: int = -1     # >= 0 时从 KB 取第 N 篇文档
-
-
-class ChunkDemoRequest(BaseModel):
-    text: str = ""          # 直接传文本（与 doc_index 二选一）
-    doc_index: int = -1     # >= 0 时从 KB 取第 N 篇文档
-    chunk_size: int = 500   # 切片大小
 
 
 class VerdictReviewRequest(BaseModel):

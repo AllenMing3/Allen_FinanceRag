@@ -764,23 +764,4 @@ EXTRACTION_TOOLS: List[FunctionDef] = [
         category="extraction",
         tags=["查询生成", "搜索", "检索"],
     ),
-    FunctionDef(
-        name="compress_news_facts",
-        description="长新闻压缩为已核验事实清单（输入侧可靠性层）。原文超研判 prompt 限额时调用："
-                    "LLM 抽取式压缩，每条事实带原文逐字引文，程序核验引文子串与数字存在性，"
-                    "失败条丢弃。返回 facts/n_raw/n_kept/n_dropped/available；无 LLM 或失败诚实缺席。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "text": {
-                    "type": "string",
-                    "description": "长新闻原文（压缩引擎自动截取前 20000 字，核验对全文）",
-                },
-            },
-            "required": ["text"],
-        },
-        callback=compress_news_facts,
-        category="extraction",
-        tags=["新闻压缩", "事实抽取", "核验", "LLM"],
-    ),
 ]

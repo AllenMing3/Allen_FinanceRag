@@ -71,9 +71,7 @@ def _ensure_init():
             return
         from financial_rag.config import config as _cfg
         from financial_rag.llm import get_llm
-        from financial_rag.core.factory import create_hybrid_retriever
         from financial_rag.tools import create_financial_registry, ToolExecutor, create_tool_session
-        from financial_rag.output.slot_filler import create_slot_filler
 
         _state["cfg"] = _cfg
         _state["has_key"] = bool(_cfg.llm.api_key)
@@ -90,10 +88,11 @@ def _ensure_init():
             except Exception as exc:  # pragma: no cover - 埋点初始化绝不阻断启动
                 logger.warning(f"[observability] 初始化异常，已忽略: {exc}")
 
-        _state["retriever"] = create_hybrid_retriever()
-        _state["registry"] = create_financial_registry(retriever=_state["retriever"], llm=_state["llm"])
+        # retriever / filler 懒加载：默认链路（新闻研判、K线、会话）不依赖混合检索，
+        # 启动时不再创建 retriever 并恢复/重建索引；首次进入 KB 通路时经
+        # _ensure_retriever() / _ensure_filler() 按需创建。
+        _state["registry"] = create_financial_registry(llm=_state["llm"])
         _state["executor"] = ToolExecutor(_state["registry"])
-        _state["filler"] = create_slot_filler(llm=_state["llm"], verbose=False) if _state["llm"] else None
         # orchestrator/scheduler 不再全局单例：两者持实例级可变状态（pipeline/context、
         # config.verbose），并发请求共享会互相覆写。由端点每请求经 factory 新建。
         _state["kb_docs"] = _load_kb()
@@ -101,38 +100,9 @@ def _ensure_init():
 
         # Assign stable doc_ids to all loaded docs (idempotent)
         _assign_doc_ids(_state["kb_docs"])
-
-        # Auto-build or load persisted index
         if _state["kb_docs"]:
-            try:
-                r = _state["retriever"]
-                r.clear()
-                # Try loading saved index (avoids expensive re-embedding)
-                import os as _os
-                if _os.path.exists(_INDEX_PATH):
-                    try:
-                        r.load_index(_INDEX_PATH)
-                        # Validate: index doc count must match KB doc count
-                        if len(r.documents) == len(_state["kb_docs"]):
-                            _state["kb_built"] = True
-                            logger.debug(f"KB index loaded from disk ({len(r.documents)} docs)")
-                        else:
-                            # Stale index — rebuild
-                            r.clear()
-                            raise ValueError("doc count mismatch, rebuilding")
-                    except Exception as e:
-                        logger.debug(f"Saved index not usable ({e}), rebuilding...")
-                        r.clear()
-
-                if not _state["kb_built"]:
-                    r.index(_state["kb_docs"], precompute_embeddings=True)
-                    _state["kb_built"] = True
-                    # Persist index for next startup
-                    r.save_index(_INDEX_PATH)
-                    logger.debug(f"KB built & index saved ({len(_state['kb_docs'])} docs)")
-            except Exception as e:
-                _record_init_error("kb_build", e, "error")
-        elif not _state["kb_docs"]:
+            logger.debug(f"[Init] {len(_state['kb_docs'])} KB docs loaded (index lazy)")
+        else:
             logger.debug("[Init] KB empty — no docs to index")
         _state["kb_path"] = _KB_PATH
         _state["meta_store"] = _load_meta()
@@ -151,7 +121,7 @@ def _ensure_init():
         kb_docs = _state["kb_docs"]
         kb_file_size = os.path.getsize(_KB_PATH) / 1024 if os.path.exists(_KB_PATH) else 0
         source_count = len(set(d.get("meta", {}).get("source", "unknown") for d in kb_docs))
-        idx_status = "已加载" if _state.get("kb_built") else "未索引"
+        idx_status = "已加载" if _state.get("kb_built") else "懒加载"
         logger.info(f"[KB] {len(kb_docs)} 篇文档 ({kb_file_size:.1f} KB), "
                     f"索引 {idx_status}, "
                     f"{len(_state['meta_store'])} 条元数据")
@@ -160,6 +130,74 @@ def _ensure_init():
         _update_stats(kb_docs=_state["kb_docs"])
 
         _state["ready"] = True
+
+
+def _restore_kb_index_locked(retriever) -> None:
+    """恢复持久化索引或全量重建（调用方需持有 _state_lock）。"""
+    try:
+        r = retriever
+        r.clear()
+        # Try loading saved index (avoids expensive re-embedding)
+        if os.path.exists(_INDEX_PATH):
+            try:
+                r.load_index(_INDEX_PATH)
+                # Validate: index doc count must match KB doc count
+                if len(r.documents) == len(_state["kb_docs"]):
+                    _state["kb_built"] = True
+                    logger.debug(f"KB index loaded from disk ({len(r.documents)} docs)")
+                else:
+                    # Stale index — rebuild
+                    r.clear()
+                    raise ValueError("doc count mismatch, rebuilding")
+            except Exception as e:
+                logger.debug(f"Saved index not usable ({e}), rebuilding...")
+                r.clear()
+
+        if not _state["kb_built"]:
+            r.index(_state["kb_docs"], precompute_embeddings=True)
+            _state["kb_built"] = True
+            # Persist index for next startup
+            r.save_index(_INDEX_PATH)
+            logger.debug(f"KB built & index saved ({len(_state['kb_docs'])} docs)")
+    except Exception as e:
+        _record_init_error("kb_build", e, "error")
+
+
+def _ensure_retriever():
+    """KB 混合检索懒加载：首次进入 KB 检索/管理/入库路径时创建并恢复索引。"""
+    _ensure_init()
+    if _state.get("retriever") is not None:
+        return _state["retriever"]
+    with _state_lock:
+        if _state.get("retriever") is None:
+            from financial_rag.core.factory import create_hybrid_retriever
+            from financial_rag.tools import create_financial_registry, ToolExecutor
+
+            r = create_hybrid_retriever()
+            _state["retriever"] = r
+            # 检索类工具需拿到 retriever：重建 registry（注入 analysis_tools 模块级 refs）
+            # 并补注入追问工具依赖
+            _state["registry"] = create_financial_registry(retriever=r, llm=_state.get("llm"))
+            _state["executor"] = ToolExecutor(_state["registry"])
+            from financial_rag.tools.analysis.conversation_tools import inject_conversation_deps
+            inject_conversation_deps(
+                llm=_state.get("llm"),
+                conversation_manager=_state.get("conversation_manager"),
+            )
+            if _state.get("kb_docs"):
+                _restore_kb_index_locked(r)
+    return _state["retriever"]
+
+
+def _ensure_filler():
+    """SlotFiller 懒加载：仅 KB 问答 / pipeline / 槽位填充路径使用。"""
+    _ensure_init()
+    if _state.get("filler") is None and _state.get("llm"):
+        with _state_lock:
+            if _state.get("filler") is None and _state.get("llm"):
+                from financial_rag.output.slot_filler import create_slot_filler
+                _state["filler"] = create_slot_filler(llm=_state["llm"], verbose=False)
+    return _state.get("filler")
 
 
 def _persist_state():

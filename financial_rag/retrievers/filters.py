@@ -176,22 +176,3 @@ def _match_value(value, condition, is_soft: bool) -> bool:
     else:
         # 精确匹配
         return value == condition
-
-
-def build_query_filters(parsed) -> Dict:
-    """
-    从 QueryResult 构建过滤条件 (供 HybridRetriever 使用)
-
-    Args:
-        parsed: QueryResult 实例
-
-    Returns:
-        filter dict
-    """
-    filters = {}
-    # stock_code 不做过滤（文档侧无此字段）
-    if hasattr(parsed, 'date') and parsed.date:
-        filters["publish_date"] = parsed.date
-    if hasattr(parsed, 'date_range') and parsed.date_range:
-        filters["publish_date"] = parsed.date_range
-    return filters

@@ -166,34 +166,6 @@ class AgentRouter:
         """仅做意图分类（不做完整路由）"""
         return self._classify(query)
 
-    # ---- 运行时配置 ----
-
-    def register_intent(
-        self,
-        name: str,
-        keywords: List[str],
-        chain: List[str],
-        patterns: Optional[List[str]] = None,
-    ):
-        """运行时注册新意图"""
-        self._intents.append({
-            "name": name,
-            "keywords": keywords,
-            "patterns": patterns or [],
-            "chain": chain,
-        })
-        logger.info(f"[AgentRouter] 注册新意图: {name} → {chain}")
-
-    def set_default_chain(self, chain: List[str]):
-        """修改默认链"""
-        self._default_chain = list(chain)
-
-    def get_intent_map(self) -> Dict[str, List[str]]:
-        """返回意图 → Agent 链的映射表"""
-        result = {ip["name"]: list(ip["chain"]) for ip in self._intents}
-        result["_default"] = list(self._default_chain)
-        return result
-
     # ---- 内部方法 ----
 
     def _classify(self, query: str) -> QueryIntent:

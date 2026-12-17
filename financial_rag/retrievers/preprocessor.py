@@ -163,10 +163,6 @@ class TextPreprocessor:
             self._last_stats = stats
         return text
 
-    def process_batch(self, texts: List[str], collect_stats: bool = False) -> List[str]:
-        """批量清洗"""
-        return [self.process(t, collect_stats=collect_stats) for t in texts]
-
     def get_last_stats(self) -> Optional[CleanStats]:
         return getattr(self, '_last_stats', None)
 

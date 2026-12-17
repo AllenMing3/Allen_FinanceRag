@@ -30,16 +30,10 @@ pytestmark = pytest.mark.unit  # 全部离线：静态契约 + stub 隔离探针
 # 若改回 async def 且未把重活包进 to_thread，单请求会冻结全站（含静态资源）。
 _HEAVY_ENDPOINTS = [
     (analysis_router, "api_analyze_news"),
-    (analysis_router, "api_news"),
     (analysis_router, "api_kline"),
     (query_router, "api_pipeline"),
-    (query_router, "api_slot"),
-    (query_router, "api_score"),
     (kb_router, "api_kb_query"),
     (kb_router, "api_build_kb"),
-    (kb_router, "api_pipeline_clean_report"),
-    (kb_router, "api_pipeline_chunk_demo"),
-    (kb_router, "api_pipeline_dict_stats"),
     (ingest_router, "api_ingest_files"),
     (ingest_router, "api_ingest_upload"),
     (ingest_router, "api_ingest_news"),
@@ -122,6 +116,8 @@ class TestPerRequestIsolation:
             return SimpleNamespace(run=lambda **kw: stub_result)
 
         monkeypatch.setattr(query_router, "_ensure_init", lambda: None)
+        monkeypatch.setattr(query_router, "_ensure_retriever", lambda: SimpleNamespace())
+        monkeypatch.setattr(query_router, "_ensure_filler", lambda: None)
         monkeypatch.setitem(query_router._state, "has_key", True)
         monkeypatch.setattr("financial_rag.core.factory.create_orchestrator", _orch_spy)
         monkeypatch.setattr("financial_rag.core.pipeline.create_pipeline_scheduler", _sched_spy)

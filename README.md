@@ -115,7 +115,7 @@ python -m financial_rag.main toolcall -l                        # 列出全部�
    │
 Agent 层   Ingestion（摄取） → Analysis（分析） → Scoring（评分 + 防幻觉）
    │
-能力层     45 个已注册工具（分析 20 / 数据 11 / 抽取 6 / KB 7 / 检索 1）
+能力层     26 个已注册工具（分析 16 / 数据 5 / 抽取 5）
    │
 基础设施   自研 judgment 评判 · 研判台账 · 混合检索(BM25 FTS5 + Chroma + RRF + Rerank)
            · DashScope Qwen · L1-L4 防幻觉
@@ -146,7 +146,7 @@ Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由�
 **V1.0 —— 转向成熟产品开发：新功能与体验优先，测试作为质量保障安全网。**
 
 主链路是「新闻 → 终局预测 → 到期裁决」的闭环，检索与知识库是辅助能力。
-质量用测试度量、而非用文字断言：**531 个离线测试 / 30 个测试文件**（无需 API key）钉住已修复的回归。
+质量用测试度量、而非用文字断言：**507 个离线测试 / 29 个测试文件**（无需 API key）钉住已修复的回归。
 加固期内 CI 门禁临时改为手动触发（`workflow_dispatch`）。
 
 ---
@@ -154,7 +154,7 @@ Agent 只做编排，业务逻辑全部委托给工具（`call_tool()`），由�
 ## 开发与测试
 
 ```bash
-python -m pytest tests/ -q          # 531 passed，离线，无需 API key
+python -m pytest tests/ -q          # 507 passed，离线，无需 API key
 python -m pytest -m critical -q     # P0 命脉快跑：静默正确性/防幻觉/主链/评估尺子/回归锁
 python -m financial_rag.eval.output_runner          # L2 输出评估：质量指标 + 区分度 + 基线锁
 # 评估 CLI 可加 --ai-analysis：LLM 预分析报告（结论/证据/根因/下一步，需 API key，不改退出码）

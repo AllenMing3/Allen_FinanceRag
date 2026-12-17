@@ -77,11 +77,6 @@ class VectorEngine:
     def has_embedding(self) -> bool:
         return self._has_embedding
 
-    @property
-    def has_chroma(self) -> bool:
-        """Chroma 是否可用"""
-        return self._chroma_client is not None
-
     def _ensure_chroma(self):
         """惰性初始化 Chroma client + collection"""
         if self._chroma_client is not None:

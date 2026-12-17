@@ -109,16 +109,6 @@ class IngestionAgent(BaseAgent):
 
         return score, fields_found, all_fields
 
-    def evaluate_metadata(self, documents: List[Dict]) -> Dict:
-        """公开 API: 获取 metadata 评分详情"""
-        score, found, detail = self._evaluate_metadata(documents)
-        return {
-            "score": round(score, 3),
-            "fields_found": found,
-            "fields_expected": len(self.EXPECTED_METADATA_FIELDS),
-            "fields_detail": detail,
-        }
-
     def _detect_source_type(self, raw_input: str) -> str:
         if not raw_input:
             return "empty"

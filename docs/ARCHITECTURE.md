@@ -47,8 +47,8 @@
 ┌─ API 层 (api/) ──────────▼───────────────────────────────────┐
 │  analysis_router | verdict_router | kb_router |              │
 │  ingest_router | query_router | chat_router | data_router    │
-│  app_state: 全局单例 (_state: llm/retriever/registry/        │
-│             filler/conversation_mgr)；重端点同步 def 走       │
+│  app_state: 全局状态 (_state: llm/registry/conversation_mgr  │
+│             + retriever/filler 懒加载)；重端点同步 def 走     │
 │             FastAPI 线程池，orchestrator/scheduler 每请求新建 │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 调度层 (core/) ─────────▼───────────────────────────────────┐
@@ -61,14 +61,14 @@
 │  Agent 只做编排，重活全部 call_tool() 委托                    │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 工具层 (tools/) ────────▼───────────────────────────────────┐
-│  FunctionRegistry: 45 tools / 14 模块 / 5 分类               │
+│  FunctionRegistry: 26 tools / 11 模块 / 3 分类               │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 基础设施 ───────────────▼───────────────────────────────────┐
 │  services/judgment  自研评判机制（幅度/重大性/融合）          │
 │  services/verdict   研判台账（终局窗/裁决/口径分列）          │
 │  services/analysis* 新闻研判编排 + 输出契约校验               │
 │  retrievers/ 混合检索(BM25 FTS5+Chroma+RRF+Rerank+扩词)      │
-│  llm/ DashScope客户端+ModelRouter   guard/ L1-L4防幻觉        │
+│  llm/ DashScope客户端+LLMCaller     guard/ L1-L4防幻觉        │
 │  output/ 槽位+模板   prompts/ 唯一 prompt 源   eval/ 离线尺子 │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -99,7 +99,7 @@ graph TD
 
     subgraph CAP["④ 能力层"]
         AGENTS["3 Agent 链<br/>Ingestion → Analysis → Scoring"]
-        TOOLS["45 工具 (tools/)<br/>分析·数据·KB·抽取·检索"]
+        TOOLS["26 工具 (tools/)<br/>分析·数据·抽取"]
     end
 
     subgraph INFRA["⑤ 基础设施"]
@@ -274,7 +274,6 @@ KB问答:   POST /api/kb-query (kb_router.py)
     3 Process AgentRouter.route(query) → 动态链 → orchestrator.execute()
     4 Output  SlotFiller 槽位填充（Agent 已有输出则跳过）
     5 Evolve  ScoreCard 打分 + 防幻觉（结果结构化透出，不拼进最终输出）
-另有:     POST /api/slot（槽位填充） · POST /api/score（评分）
 ```
 
 ### 通路 D：数据摄取
@@ -296,7 +295,7 @@ POST /api/kline → 直接实例化 AnalysisAgent (intent=kline)
 
 ### 其他端点
 ```
-analysis_router: GET /api/config · POST /api/news · GET /api/metadata/status · POST /api/metadata/clear
+analysis_router: GET /api/config · POST /api/metadata/clear
 chat_router:     GET|POST /api/chat/sessions · GET|DELETE /api/chat/sessions/{id} · POST /api/chat/followup
 data_router:     GET /api/data-layer（存储归属 / 写入流向 / 一致性体检，只读）·
                  POST /api/market-feed（行情每日登记：指数 OHLCV + 两市成交额按日期 upsert 同一 feed）
@@ -343,23 +342,20 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 
 ---
 
-## 7. 工具清单（45 个 / 14 模块 / 5 分类，`tools/`）
+## 7. 工具清单（26 个 / 11 模块 / 3 分类，`tools/`）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
-| analysis | 20 | analyze_news_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, calculate_growth_rate, calculate_financial_ratio, compare_metrics, summarize_financials, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, **record_news_verdict, fetch_verdict_price_ref, review_news_verdict, link_verdict_chain, unlink_verdict_chain** |
-| data | 11 | fetch_stock_news, fetch_financial_news, fetch_announcements, fetch_news_report, fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file, fetch_index_kline, fetch_market_turnover |
-| extraction | 6 | compress_news_facts, extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
-| kb | 7 | kb_load, kb_save, kb_add, kb_remove, kb_stats, chunk_document, chunk_documents_batch |
-| retrieval | 1 | search_financial_data |
+| analysis | 16 | analyze_news_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, **record_news_verdict, fetch_verdict_price_ref, review_news_verdict, link_verdict_chain, unlink_verdict_chain** |
+| data | 5 | fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file |
+| extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 
 模块结构（`core.py` 基础设施 + `__init__.py` 门面留根）：
-- **data/**：news_tools / kline_tools / market_tools
+- **data/**：news_tools / kline_tools
 - **analysis/**：analysis_tools / event_impact_tools / report_tools / scoring_tools / conversation_tools / verdict_tools
 - **extraction/**：extraction_tools / document_parse_tools
-- **kb/**：kb_tools / chunk_tools
 
-LLM 依赖经 `inject_*` 函数注入；verdict_tools / market_tools 无 LLM 依赖，不需注入。
+LLM 依赖经 `inject_*` 函数注入；verdict_tools 无 LLM 依赖，不需注入。
 
 ---
 
@@ -382,14 +378,15 @@ LLM 依赖经 `inject_*` 函数注入；verdict_tools / market_tools 无 LLM 依
 - **assessment_fallback.py**：降级解析器 + 规则兜底 + prompt 截断（`_PROMPT_TEXT_LIMIT` 单一截断真相源）。
 - **analysis_contract.py**：输出契约校验（全软错）—— verification / fermentation / next_node / star50_impact / probabilities / verdict_grade。
 - **analysis_context.py**：prompt 上下文构造（star50 / 历史佐证+基率 / 在途前情 / 市场环境）+ `build_full_analysis_text`（API Guard 与 ScoringAgent 共用的唯一文本真相源）。
-- 另有 **conversation**（会话管理）、**persistence**（KB 持久化）、**info_filter**（信息减法层）、**market**（指数行情 + 两市成交额：用户每日 feed → mock 兜底，显式标 `data_source`；交易日历由 K 线行反推）、**data_layer**（存储归属 `STORE_REGISTRY` / 写入流向 / 一致性体检）。
+- 另有 **conversation**（会话管理）、**persistence**（KB 持久化）、**market**（指数行情 + 两市成交额：用户每日 feed → mock 兜底，显式标 `data_source`；交易日历由 K 线行反推）、**data_layer**（存储归属 `STORE_REGISTRY` / 写入流向 / 一致性体检）。
 
 ### retrievers/（混合检索，辅助能力）
 HybridRetriever = BM25(SQLite FTS5 增量) + Chroma 向量 + RRF 融合（**bm25 / vector 权重各 0.5**，权重不从磁盘索引恢复）+ qwen3-rerank + 查询扩展（词典 `synonym_lookup` 205 词条 / `concept_map` 35 概念映射）+ 质量门控（rerank 分低于阈值拦截）。
 `TextChunker` 按 doc_type 选策略（news 500 无重叠 / 财报研报 1500+100 / 概念 1000+80）；`metadata.py` 定义 DocMetadata schema + Chroma 白名单；`context_builder.py` 统一 grounding 组装（同一份同时供 LLM 生成与 Guard 打分，产出 ContextAssemblyTrace 保真率可观测）；`embedding_cache.py` 按**全文 MD5** 做键（曾用 `text[:500]` 撞键污染向量，已修）。
+Web 侧懒加载：启动不创建 retriever/不碰索引，首次进入 KB 通路（kb-query / pipeline / kb 管理）才由 `app_state._ensure_retriever()` 创建并恢复或重建索引（`_ensure_filler()` 同理）。
 
 ### llm/
-DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）+ ModelRouter（4 档模型）。主模型 qwen3.8-flash（`LLM_MODEL` 可覆盖；主链路走 `cfg.llm.model`，不经 ModelRouter）。Chat 传输走 OpenAI 兼容端点（httpx，`enable_thinking` 默认关，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）；Embedding/Rerank/图片理解仍走原生 SDK 端点。
+DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）。主模型 qwen3.8-flash（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`）。Chat 传输走 OpenAI 兼容端点（httpx，`enable_thinking` 默认关，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）；Embedding/Rerank/图片理解仍走原生 SDK 端点。
 
 ### guard/
 `service.py`（ReliabilityService 统一入口）+ `reflector.py`（HallucinationGuard 引擎）+ `rule_layers.py`（L1-L4 确定性规则层）+ `serializer.py`（前端白名单序列化）。
@@ -420,9 +417,9 @@ DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）+ ModelRouter
 6. **AgentRouter 关键词正则分类 → LLM/Planner 路由**；公司名硬编码正则与 `STOCK_MAP` 双份维护。
 
 ### P2 — 历史债（明确降级，不阻塞业务）
-7. **死代码**：`core/data_orchestrator.py`、`core/protocol.py`（MessageBus）未接入生产流程。
+7. **死代码**：`core/data_orchestrator.py`、`core/protocol.py`（MessageBus）、`llm/model_router.py`（ModelRouter）、`agents/utils.py`、`services/info_filter.py`（及测试）、`tools/kb/`、`tools/data/market_tools.py` 已删除（2026-12）；同轮摘除 20 个僵尸注册工具（46→26，Tushare `fetch_kline_report` 保留）与 8 个无前端端点（slot/score/news/metadata-status/learning-stats/pipeline 白盒诊断）；`core/router.py` 仅 CLI，刻意保留。
 8. `orchestrator.history` 无界增长；tool call ID 秒级时间戳会撞。
-9. **测试端到端对齐**：当前 531 用例按模块/步骤组织，仍待按业务通路对齐端到端。
+9. **测试端到端对齐**：当前 507 用例按模块/步骤组织，仍待按业务通路对齐端到端。
 
 > **已修复并从 Backlog 移除**（避免误导）：ReliabilityService 统一入口已落地（`guard/service.py`，空输入显式 skipped）；embedding 缓存键已改全文 MD5；KB 主路径与追问检索已摘除、研判结论不再写回 KB；L1 检索 IR 评估与 L3 RAGAS judge 已删除。
 
@@ -434,7 +431,7 @@ DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）+ ModelRouter
 uv sync --extra dev                       # 建 .venv，按 uv.lock 精确复现
 .venv\Scripts\activate.bat
 python -m financial_rag.main web          # Web UI: http://127.0.0.1:8000（默认命令）
-pytest -q                                 # 531 用例 / 30 个测试文件，离线
+pytest -q                                 # 507 用例 / 29 个测试文件，离线
 pytest -m critical -q                     # P0 命脉快跑（重要性维度，与执行形态正交）
 python -m financial_rag.eval.output_runner [--ai-analysis]   # L2 输出评估 + 基线锁
 ```

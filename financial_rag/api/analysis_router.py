@@ -6,12 +6,9 @@ Endpoints:
 - GET  /api/analyze/hot-quad
 - POST /api/analyze/news
 - POST /api/metadata/clear
-- GET  /api/metadata/status
-- POST /api/news
 - POST /api/kline
 """
 import asyncio
-import os
 import time
 import logging
 
@@ -19,11 +16,10 @@ from fastapi import APIRouter, HTTPException
 
 from financial_rag.api.app_state import (
     _state, _state_lock, _ensure_init,
-    _META_PATH,
-    _save_meta, _append_news_archive,
+    _save_meta,
 )
 from financial_rag.api.models import (
-    AnalyzeNewsRequest, NewsRequest, KlineRequest,
+    AnalyzeNewsRequest, KlineRequest,
 )
 from financial_rag.core.base import AgentContext
 from financial_rag.guard.service import ReliabilityService
@@ -203,19 +199,18 @@ async def api_config():
     cfg = _state["cfg"]
     from financial_rag.config import is_mock_enabled
 
-    # KB health status
+    # KB health status（retriever 懒加载：docs 存在且未出现 kb_build 错误即视为按需可用）
     kb_built = _state.get("kb_built", False)
     kb_docs = _state.get("kb_docs", [])
     init_errors = _state.get("init_errors", [])
-    if kb_built:
-        kb_status = {"state": "ready", "doc_count": len(kb_docs)}
-    elif len(kb_docs) == 0:
+    kb_err = next((e for e in init_errors if e["component"] == "kb_build"), None)
+    if len(kb_docs) == 0:
         kb_status = {"state": "empty", "reason": "知识库为空，请先导入数据"}
+    elif kb_built or kb_err is None:
+        kb_status = {"state": "ready", "doc_count": len(kb_docs)}
     else:
         # Docs exist but index failed
-        kb_err = next((e for e in init_errors if e["component"] == "kb_build"), None)
-        reason = kb_err["error"] if kb_err else "索引构建失败"
-        kb_status = {"state": "failed", "reason": reason}
+        kb_status = {"state": "failed", "reason": kb_err["error"]}
 
     # Count tools and agents
     registry = _state.get("registry")
@@ -361,84 +356,6 @@ async def api_metadata_clear():
         _state["meta_store"] = []
         _save_meta([])
     return {"ok": True}
-
-
-@router.get("/api/metadata/status")
-async def api_metadata_status():
-    """News metadata status"""
-    await asyncio.to_thread(_ensure_init)
-    meta = _state.get("meta_store", [])
-    keywords = {}
-    for m in meta:
-        kw = m.get("keyword", "unknown")
-        keywords[kw] = keywords.get(kw, 0) + 1
-    return {
-        "count": len(meta),
-        "keywords": keywords,
-        "path": _META_PATH,
-        "file_exists": os.path.exists(_META_PATH),
-    }
-
-
-@router.post("/api/news")
-def api_news(req: NewsRequest):
-    _ensure_init()
-    from financial_rag.tools.data.news_tools import run_news_pipeline
-
-    data = run_news_pipeline(
-        llm=_state["llm"] if _state["has_key"] else None,
-        query=req.query,
-        summarize=req.summarize,
-        max_news=req.max_news,
-    )
-
-    # Read the generated markdown
-    md_content = ""
-    filepath = data.get("filepath", "")
-    if filepath and os.path.exists(filepath):
-        with open(filepath, "r", encoding="utf-8") as f:
-            md_content = f.read()
-
-    # Store as metadata only — news is context/labels, NOT KB knowledge
-    from datetime import datetime
-    fetched_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    meta_items = []
-    for item in data.get("items", []):
-        title = item.get("title", "")
-        if title.strip():
-            meta_items.append({
-                "keyword": data.get("main_keyword", ""),
-                "title": title,
-                "source": item.get("source", ""),
-                "publish_time": item.get("publish_time", ""),
-                "fetched_at": fetched_at,
-            })
-
-    with _state_lock:
-        _state["meta_store"] = _state.get("meta_store", []) + meta_items
-        _save_meta(_state["meta_store"])
-
-    # Append to archive JSONL (raw data source)
-    archive_path = _append_news_archive(data.get("items", []), data.get("main_keyword", ""))
-    archive_count = 0
-    if os.path.exists(archive_path):
-        with open(archive_path, "r", encoding="utf-8") as f:
-            archive_count = sum(1 for line in f if line.strip())
-
-    return {
-        "keyword": data.get("main_keyword", ""),
-        "total_found": data.get("total_found", 0),
-        "filepath": filepath,
-        "has_summary": data.get("has_summary", False),
-        "summary": data.get("summary", ""),
-        "headlines": data.get("headlines", [])[:20],
-        "items": data.get("items", [])[:10],
-        "markdown": md_content,
-        "meta_stored": len(meta_items),
-        "meta_total": len(_state.get("meta_store", [])),
-        "news_archive_path": archive_path,
-        "news_archive_count": archive_count,
-    }
 
 
 @router.post("/api/kline")

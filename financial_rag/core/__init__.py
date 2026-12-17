@@ -7,7 +7,6 @@
 - router:         CLI 命令路由 (CommandRouter)
 - factory:        工厂函数 (create_orchestrator, setup_environment)
 - scorer:         全链路打分卡
-- protocol:       Agent 间消息总线 (MessageBus)
 
 注: HallucinationGuard 已迁移至 financial_rag.guard
 """
@@ -18,8 +17,6 @@ from .factory import create_orchestrator, create_hybrid_retriever, setup_environ
 from .agent_router import AgentRouter, RoutingDecision, QueryIntent, create_agent_router
 from .router import CommandRouter
 from .scorer import PipelineScoreCard, StageScore, ScoreGrade, StageGroup, create_scorecard
-from .protocol import AgentMessage, MessageBus, MessageAdapter
-from .data_orchestrator import DataOrchestrator, KnowledgePool, DataRouter, IngestStats
 
 # Backward-compat: reflector 已迁移至 financial_rag.guard
 from financial_rag.guard.reflector import HallucinationGuard  # noqa: F401
@@ -41,8 +38,4 @@ __all__ = [
     "HallucinationGuard",
     # Scorer
     "PipelineScoreCard", "StageScore", "ScoreGrade", "StageGroup", "create_scorecard",
-    # Protocol
-    "AgentMessage", "MessageBus", "MessageAdapter",
-    # Data Orchestrator
-    "DataOrchestrator", "KnowledgePool", "DataRouter", "IngestStats",
 ]

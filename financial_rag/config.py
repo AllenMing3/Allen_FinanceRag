@@ -152,8 +152,3 @@ config = AppConfig()
 def is_mock_enabled() -> bool:
     """快捷判断是否启用 mock 模式"""
     return config.mock.enable
-
-
-def is_observability_enabled() -> bool:
-    """快捷判断是否启用 Phoenix 可观测性（默认 False）"""
-    return config.observability.enable

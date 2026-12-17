@@ -45,12 +45,6 @@ class ScoreGrade(Enum):
         return cls.FAIL
 
     @property
-    def color(self) -> str:
-        return {ScoreGrade.EXCELLENT: "green", ScoreGrade.GOOD: "blue",
-                ScoreGrade.FAIR: "yellow", ScoreGrade.POOR: "orange",
-                ScoreGrade.FAIL: "red"}[self]
-
-    @property
     def cn(self) -> str:
         return {ScoreGrade.EXCELLENT: "优秀", ScoreGrade.GOOD: "良好",
                 ScoreGrade.FAIR: "一般", ScoreGrade.POOR: "较差",
@@ -172,41 +166,6 @@ class PipelineScoreCard:
             diagnosis=diag, warnings=warns, suggestions=sug,
         )
 
-    def record_clean(self, score: float, original_len: int, cleaned_len: int,
-                     elapsed_ms: float = 0.0):
-        """记录文本清洗评分"""
-        ratio = cleaned_len / max(original_len, 1)
-        diag = ""
-        warns = []
-        if ratio < 0.3:
-            warns.append(f"清洗后文本仅剩 {ratio:.0%}，可能过度清洗")
-            diag = f"清洗率 {ratio:.0%}，大量文本被丢弃"
-        return self.record(
-            "text_clean", "文本清洗", score,
-            elapsed_ms=elapsed_ms,
-            details={"original_len": original_len, "cleaned_len": cleaned_len,
-                     "retention": round(ratio, 3)},
-            diagnosis=diag, warnings=warns,
-        )
-
-    def record_chunk(self, score: float, chunk_count: int, avg_chunk_len: float,
-                     elapsed_ms: float = 0.0):
-        """记录分块质量"""
-        warns = []
-        diag = ""
-        if chunk_count == 0:
-            warns.append("分块数为 0，无可用文本")
-            diag = "未生成任何文本块"
-        elif avg_chunk_len < 50:
-            warns.append(f"平均块长度仅 {avg_chunk_len:.0f} 字符，信息量不足")
-            diag = "分块过小，信息密度低"
-        return self.record(
-            "chunk_quality", "分块质量", score,
-            elapsed_ms=elapsed_ms,
-            details={"chunk_count": chunk_count, "avg_chunk_len": round(avg_chunk_len, 1)},
-            diagnosis=diag, warnings=warns,
-        )
-
     # --- 预处理阶段 ---
     def record_tokenization(self, score: float, token_count: int, unique_tokens: int,
                             avg_token_len: float, elapsed_ms: float = 0.0):
@@ -248,21 +207,6 @@ class PipelineScoreCard:
             elapsed_ms=elapsed_ms,
             details={"keyword_count": keyword_count},
             diagnosis=diag, warnings=warnings,
-        )
-
-    def record_query_rewrite(self, score: float, original_query: str,
-                             rewritten_queries: List[str], elapsed_ms: float = 0.0):
-        """记录查询改写"""
-        diag = ""
-        warns = []
-        if not rewritten_queries:
-            diag = "查询改写未生成新查询"
-            warns.append("查询改写失败")
-        return self.record(
-            "query_rewrite", "查询改写", score,
-            elapsed_ms=elapsed_ms,
-            details={"original": original_query[:80], "rewritten_count": len(rewritten_queries)},
-            diagnosis=diag, warnings=warns,
         )
 
     # --- 检索阶段 ---
@@ -407,21 +351,6 @@ class PipelineScoreCard:
             diagnosis=diag, warnings=warns, suggestions=sug,
         )
 
-    def record_hallucination_layers(self, layer_scores: Dict[str, float],
-                                    elapsed_ms: float = 0.0):
-        """逐层记录防幻觉分数（可选细粒度）"""
-        layer_names = {
-            "L1": "L1 来源锚定", "L2": "L2 数值一致",
-            "L3": "L3 引用完整", "L4": "L4 结构规范",
-        }
-        for key, display in layer_names.items():
-            if key in layer_scores:
-                self.record(
-                    f"hal_{key.lower()}", display, layer_scores[key],
-                    elapsed_ms=elapsed_ms,
-                    diagnosis="" if layer_scores[key] >= 0.5 else f"{display}未通过",
-                )
-
     # ===================== 聚合计算 =====================
 
     def _group_stages(self) -> Dict[StageGroup, List[StageScore]]:
@@ -467,34 +396,6 @@ class PipelineScoreCard:
             total += avg * w
             weight_sum += w
         return total / max(weight_sum, 1) if weight_sum > 0 else 0.0
-
-    def group_scores(self) -> Dict[str, Dict]:
-        """每个大类摘要"""
-        groups = self._group_stages()
-        result = {}
-        for g, stages in groups.items():
-            if not stages:
-                result[g.value[0]] = {"score": None, "grade": "-", "stages": 0}
-                continue
-            avg = sum(s.score for s in stages) / len(stages)
-            result[g.value[0]] = {
-                "score": round(avg, 3),
-                "grade": ScoreGrade.from_score(avg).value,
-                "name": g.value[1],
-                "stages": len(stages),
-                "worst_stage": min(stages, key=lambda s: s.score).display_name
-                if any(s.score < 0.6 for s in stages) else None,
-            }
-        self._overall = self.overall_score()
-        self._overall_grade = ScoreGrade.from_score(self._overall)
-        return result
-
-    def get_by_name(self, name: str) -> Optional[StageScore]:
-        """按 stage 名查找"""
-        for s in self.stages:
-            if s.stage == name:
-                return s
-        return None
 
     # ===================== 输出 =====================
 
@@ -588,9 +489,6 @@ class PipelineScoreCard:
 
     def total_elapsed(self) -> float:
         return sum(s.elapsed_ms for s in self.stages)
-
-    def worst_stages(self, n: int = 3) -> List[StageScore]:
-        return sorted(self.stages, key=lambda s: s.score)[:n]
 
 
     def print_summary(self, title: str = None):

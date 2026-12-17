@@ -168,21 +168,10 @@ class FunctionRegistry:
         """显式注册一个能力"""
         self._functions[func_def.name] = func_def
 
-    def add_batch(self, func_defs: List[FunctionDef]):
-        """批量注册"""
-        for f in func_defs:
-            self._functions[f.name] = f
-
     # ---------- 查询 ----------
 
     def get(self, name: str) -> Optional[FunctionDef]:
         return self._functions.get(name)
-
-    def list_by_category(self, category: str = None) -> List[FunctionDef]:
-        funcs = list(self._functions.values())
-        if category:
-            funcs = [f for f in funcs if f.category == category]
-        return funcs
 
     def can_handle(self, name: str) -> bool:
         return name in self._functions
@@ -190,10 +179,6 @@ class FunctionRegistry:
     def to_openai_schemas(self) -> List[Dict]:
         """导出为 DashScope/OpenAI 兼容的 tools 参数"""
         return [f.to_openai_schema() for f in self._functions.values()]
-
-    @property
-    def function_names(self) -> List[str]:
-        return list(self._functions.keys())
 
     @property
     def functions(self) -> Dict[str, FunctionDef]:
@@ -284,185 +269,6 @@ class ToolExecutor:
         return results
 
 
-# ===================== 内置金融能力 =====================
-
-# ---- 检索类 ----
-
-def _make_search_tool():
-    """创建一个带检索器引用的搜索工具（闭包注入 retriever）"""
-
-    _retriever_ref = {"retriever": None}
-
-    def set_retriever(retriever):
-        _retriever_ref["retriever"] = retriever
-
-    def search_financial_data(
-        query: str,
-        top_k: int = 5,
-        source_filter: str = "",
-    ) -> Dict:
-        """在知识库中搜索金融数据。
-
-        Args:
-            query: 搜索查询，用自然语言描述需要的信息
-            top_k: 返回结果数量，默认 5
-            source_filter: 按来源过滤（如 'maotai_2024'），空表示不过滤
-        """
-        retriever = _retriever_ref["retriever"]
-        if not retriever:
-            return {"error": "检索器未初始化", "results": []}
-
-        results = retriever.search(query, top_k=top_k)
-
-        # 检索质量门控: 拦截时返回诊断信息
-        if not results and retriever.last_gate_info:
-            return {
-                "query": query,
-                "total_found": 0,
-                "results": [],
-                "gate_blocked": True,
-                "gate_info": retriever.last_gate_info,
-            }
-
-        items = []
-        for r in results:
-            text = r.get("text", "")
-            meta = r.get("meta", {})
-            if source_filter and meta.get("source", "") != source_filter:
-                continue
-            items.append({
-                "text": text,
-                "source": meta.get("source", "unknown"),
-                "score": round(r.get("score", 0), 4),
-            })
-        return {
-            "query": query,
-            "total_found": len(items),
-            "results": items,
-        }
-
-    return search_financial_data, set_retriever
-
-
-# ---- 分析类 ----
-
-def calculate_growth_rate(
-    current_value: float,
-    previous_value: float,
-    label: str = "指标",
-) -> Dict:
-    """计算同比增长率。
-
-    Args:
-        current_value: 当期数值
-        previous_value: 上期数值
-        label: 指标名称标签
-    """
-    if previous_value == 0:
-        return {"label": label, "current": current_value, "previous": previous_value,
-                "growth_rate": None, "error": "上期值为0，无法计算增长率"}
-    rate = round((current_value - previous_value) / abs(previous_value) * 100, 2)
-    direction = "增长" if rate > 0 else "下降" if rate < 0 else "持平"
-    return {
-        "label": label,
-        "current": current_value,
-        "previous": previous_value,
-        "absolute_change": round(current_value - previous_value, 2),
-        "growth_rate": rate,
-        "direction": direction,
-    }
-
-
-def calculate_financial_ratio(
-    metric_name: str,
-    numerator: float,
-    denominator: float,
-    unit: str = "%",
-) -> Dict:
-    """计算通用财务比率。
-
-    Args:
-        metric_name: 指标名称，如 '毛利率', 'ROE', '资产负债率'
-        numerator: 分子（如毛利）
-        denominator: 分母（如营收）
-        unit: 单位，默认百分号
-    """
-    if denominator == 0:
-        return {"metric": metric_name, "value": None, "error": "分母为零"}
-    value = round(numerator / denominator * (100 if unit == "%" else 1), 2)
-    return {
-        "metric": metric_name,
-        "value": f"{value}{unit}",
-        "numerator": numerator,
-        "denominator": denominator,
-    }
-
-
-def compare_metrics(
-    company_a: Dict,
-    company_b: Dict,
-    metrics: List[str],
-) -> Dict:
-    """横向对比两家公司的财务指标。
-
-    Args:
-        company_a: 公司A的数据，如 {"name": "茅台", "营收": 1738.52, "净利润": 862.28}
-        company_b: 公司B的数据，如 {"name": "五粮液", "营收": 832.72, "净利润": 305.64}
-        metrics: 要对比的指标列表，如 ["营收", "净利润"]
-    """
-    comparisons = []
-    for m in metrics:
-        va = company_a.get(m)
-        vb = company_b.get(m)
-        if va is not None and vb is not None and vb != 0:
-            diff_pct = round((va - vb) / abs(vb) * 100, 2)
-            comparisons.append({
-                "metric": m,
-                "company_a": va,
-                "company_b": vb,
-                "difference": round(va - vb, 2),
-                "diff_percent": diff_pct,
-            })
-        else:
-            comparisons.append({"metric": m, "error": "数据不足"})
-    return {
-        "company_a": company_a.get("name", "A"),
-        "company_b": company_b.get("name", "B"),
-        "comparisons": comparisons,
-    }
-
-
-def summarize_financials(
-    metrics: Dict[str, float],
-    company_name: str = "",
-    period: str = "",
-) -> str:
-    """将多个财务指标汇总为一段自然语言描述。
-
-    Args:
-        metrics: 财务指标字典，如 {"营收_亿元": 1738.52, "净利润_亿元": 862.28, "营收增速_%": 15.66}
-        company_name: 公司名称
-        period: 报告期间
-    """
-    parts = []
-    if company_name:
-        parts.append(f"{company_name}")
-    if period:
-        parts.append(f"({period})")
-
-    detail_parts = []
-    for k, v in metrics.items():
-        key_display = k.replace("_亿元", "").replace("_%", "")
-        if "_亿元" in k:
-            detail_parts.append(f"{key_display} {v:.2f} 亿元")
-        elif "_%" in k:
-            detail_parts.append(f"{key_display} {v:.2f}%")
-        else:
-            detail_parts.append(f"{key_display} {v}")
-
-    return f"{' '.join(parts)}: {'，'.join(detail_parts)}。"
-
-
 # ---- 分类映射 ----
 
 CATEGORIES = {
@@ -526,7 +332,7 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     """创建预置金融能力的注册中心
 
     Args:
-        retriever: 可选的 HybridRetriever 实例 (注入搜索工具)
+        retriever: 可选的 HybridRetriever 实例 (注入分析工具)
         llm: 可选的 DashScopeLLM 实例 (注入抽取工具)
     """
     registry = FunctionRegistry(name="financial")
@@ -536,195 +342,9 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     if llm:
         inject_extraction_llm(llm)
 
-    # 注入检索器
-    search_fn, set_retriever = _make_search_tool()
-    if retriever:
-        set_retriever(retriever)
-
-    # ---- 检索类 ----
-    registry.add(FunctionDef(
-        name="search_financial_data",
-        description="在知识库中搜索金融数据，可用于查询公司财报、经济指标、行业数据等。"
-                    "当用户问及具体数字、财务指标、公司数据时优先使用此能力。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "自然语言搜索查询"},
-                "top_k": {"type": "integer", "description": "返回结果数量，默认 5", "default": 5},
-                "source_filter": {"type": "string", "description": "按来源过滤，如 'maotai_2024'，空表示不过滤", "default": ""},
-            },
-            "required": ["query"],
-        },
-        callback=search_fn,
-        category="retrieval",
-        require_context=False,
-        tags=["搜索", "检索", "数据"],
-    ))
-
-    # ---- 分析类 ----
-    registry.add(FunctionDef(
-        name="calculate_growth_rate",
-        description="计算同比增长率。给定当期和上期数值，返回增长率百分比和变化方向。"
-                    "用于计算营收增速、利润增速等指标。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "current_value": {"type": "number", "description": "当期数值"},
-                "previous_value": {"type": "number", "description": "上期数值"},
-                "label": {"type": "string", "description": "指标名称", "default": "指标"},
-            },
-            "required": ["current_value", "previous_value"],
-        },
-        callback=calculate_growth_rate,
-        category="analysis",
-        tags=["计算", "增长率", "同比"],
-    ))
-
-    registry.add(FunctionDef(
-        name="calculate_financial_ratio",
-        description="计算通用财务比率，如毛利率、净利率、ROE、资产负债率等。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "metric_name": {"type": "string", "description": "指标名称"},
-                "numerator": {"type": "number", "description": "分子数值"},
-                "denominator": {"type": "number", "description": "分母数值"},
-                "unit": {"type": "string", "description": "单位，默认 %", "default": "%"},
-            },
-            "required": ["metric_name", "numerator", "denominator"],
-        },
-        callback=calculate_financial_ratio,
-        category="analysis",
-        tags=["比率", "财务指标", "计算"],
-    ))
-
-    registry.add(FunctionDef(
-        name="compare_metrics",
-        description="横向对比两家公司的财务指标，如营收、净利润等。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "company_a": {"type": "object", "description": "公司A的指标数据"},
-                "company_b": {"type": "object", "description": "公司B的指标数据"},
-                "metrics": {"type": "array", "items": {"type": "string"},
-                            "description": "要对比的指标名称列表"},
-            },
-            "required": ["company_a", "company_b", "metrics"],
-        },
-        callback=compare_metrics,
-        category="analysis",
-        tags=["对比", "横向分析"],
-    ))
-
-    registry.add(FunctionDef(
-        name="summarize_financials",
-        description="将多个财务指标汇总成一段自然语言描述文本。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "metrics": {"type": "object", "description": "财务指标字典"},
-                "company_name": {"type": "string", "description": "公司名称", "default": ""},
-                "period": {"type": "string", "description": "报告期间", "default": ""},
-            },
-            "required": ["metrics"],
-        },
-        callback=summarize_financials,
-        category="analysis",
-        tags=["汇总", "描述", "报告"],
-    ))
-
-    # ---- 新闻类 ---- (国内免费 API: 同花顺/新浪/东方财富)
-    from financial_rag.datasources.rss_fetcher import search_news as _rss_search, fetch_all_news as _rss_all
-
-    def _fetch_stock_news(stock_code: str = "600519", max_news: int = 10) -> Dict:
-        """获取个股新闻 (国内免费 API)"""
-        result = _rss_search(keyword=stock_code, max_news=max_news)
-        return {
-            "query": f"个股新闻: {stock_code}",
-            "total": result.get("total", 0),
-            "items": result.get("items", []),
-            "source": "domestic_api",
-        }
-
-    def _fetch_financial_news(keyword: str = "", max_news: int = 20) -> Dict:
-        """搜索财经新闻 (国内免费 API)"""
-        return _rss_search(keyword=keyword, max_news=max_news)
-
-    def _fetch_announcements(stock_code: str = "600519", max_news: int = 20) -> Dict:
-        """获取公司公告 (国内免费 API)"""
-        result = _rss_search(keyword=stock_code, max_news=max_news)
-        return {
-            "query": f"公告: {stock_code}",
-            "total": result.get("total", 0),
-            "items": result.get("items", []),
-            "source": "domestic_api",
-        }
-
-    registry.add(FunctionDef(
-        name="fetch_stock_news",
-        description="获取指定股票的近期新闻，涵盖公告、研报、媒体报道等。"
-                    "当用户问'XX股票最近有什么新闻'或'XX公司最新动态'时使用。"
-                    " [数据源: 同花顺/新浪/东方财富]",
-        parameters={
-            "type": "object",
-            "properties": {
-                "stock_code": {"type": "string",
-                               "description": "股票代码，如 '600519'(茅台)、'000858'(五粮液)、'300750'(宁德时代)",
-                               "default": "600519"},
-                "max_news": {"type": "integer", "description": "最大返回条数", "default": 10},
-            },
-            "required": ["stock_code"],
-        },
-        callback=_fetch_stock_news,
-        category="data",
-        tags=["新闻", "个股", "公告"],
-    ))
-
-    registry.add(FunctionDef(
-        name="fetch_financial_news",
-        description="搜索财经新闻或获取最新财经快讯。可按关键词搜索（如'降准''新能源''茅台'），"
-                    "空关键词返回最新财经电报。当用户问'最近有什么财经大事'或'搜索XX相关新闻'时使用。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "keyword": {"type": "string",
-                            "description": "搜索关键词，如 '降准'、'茅台'、'新能源'。留空获取最新电报",
-                            "default": ""},
-                "max_news": {"type": "integer", "description": "最大返回条数", "default": 20},
-            },
-            "required": [],
-        },
-        callback=_fetch_financial_news,
-        category="data",
-        tags=["新闻", "快讯", "搜索", "财经"],
-    ))
-
-    registry.add(FunctionDef(
-        name="fetch_announcements",
-        description="获取上市公司公告（年报、季报、重大事项、分红方案等）。"
-                    "当用户问'XX公司发了什么公告'或'XX公司财报'时使用。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "stock_code": {"type": "string",
-                               "description": "股票代码，如 '600519'(茅台)",
-                               "default": "600519"},
-                "max_news": {"type": "integer", "description": "最大返回条数", "default": 20},
-            },
-            "required": ["stock_code"],
-        },
-        callback=_fetch_announcements,
-        category="data",
-        tags=["公告", "财报", "年报", "季报"],
-    ))
-
     # ---- 抽取类 (ExtractionAgent / IngestionAgent 调用) ----
     for tool_def in EXTRACTION_TOOLS:
         registry.add(tool_def)
-
-    # ---- 新闻报告类（高级封装，含保存 Markdown）----
-    from financial_rag.tools.data.news_tools import NEWS_REPORT_TOOL
-    registry.add(NEWS_REPORT_TOOL)
 
     # ---- ETF K线报告类（高级封装，含统计分析 + Markdown）----
     from financial_rag.tools.data.kline_tools import KLINE_REPORT_TOOL
@@ -776,24 +396,9 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     for tool_def in DOCUMENT_PARSE_TOOLS:
         registry.add(tool_def)
 
-    # ---- KB 持久化工具 (知识库读写管理) ----
-    from financial_rag.tools.kb.kb_tools import KB_TOOLS
-    for tool_def in KB_TOOLS:
-        registry.add(tool_def)
-
-    # ---- 文档切分工具 (策略可选) ----
-    from financial_rag.tools.kb.chunk_tools import CHUNK_TOOLS
-    for tool_def in CHUNK_TOOLS:
-        registry.add(tool_def)
-
     # ---- 研判闭环工具（建档 / 行情参考 / 人工裁决）----
     from financial_rag.tools.analysis.verdict_tools import VERDICT_TOOLS
     for tool_def in VERDICT_TOOLS:
-        registry.add(tool_def)
-
-    # ---- 指数行情工具（科创50 日线 / 市场状态；feed → mock）----
-    from financial_rag.tools.data.market_tools import MARKET_TOOLS
-    for tool_def in MARKET_TOOLS:
         registry.add(tool_def)
 
     return registry

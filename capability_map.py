@@ -7,16 +7,16 @@
 # 能力域 → (tool名列表, 实现文件, 说明)
 CAPABILITY_MAP = {
     "知识库管理": {
-        "tools": ["kb_load", "kb_save", "kb_add", "kb_remove", "kb_stats"],
-        "入口": "financial_rag/tools/kb/kb_tools.py",
+        "tools": ["(内部基础设施，不注册为 tool)"],
+        "入口": "financial_rag/api/kb_router.py  ← KB 管理端点",
         "实现": "financial_rag/services/persistence.py",
         "说明": "KB文档的增删改查、去重、版本管理。换存储格式只改 persistence.py",
     },
     "文档切分": {
-        "tools": ["chunk_document", "chunk_documents_batch"],
-        "入口": "financial_rag/tools/kb/chunk_tools.py  ← 策略配置在这",
+        "tools": ["(内部基础设施，不注册为 tool)"],
+        "入口": "financial_rag/retrievers/chunker.py  ← 策略配置(DOCTYPE_STRATEGY)在这",
         "实现": "financial_rag/retrievers/chunker.py",
-        "说明": "长文切分为chunks。策略: default(500字) / paragraph(1500字) / none(不切)",
+        "说明": "长文切分为chunks。按doc_type选策略: news 500 / 财报研报 1500+100 / 概念 1000+80",
     },
     "文本清洗 + 门控": {
         "tools": ["(未注册，P1待收编)"],
@@ -37,8 +37,8 @@ CAPABILITY_MAP = {
         "说明": "改metadata字段 → metadata.py; 改抽取规则 → metadata.py; 改过滤逻辑 → filters.py",
     },
     "检索（混合）": {
-        "tools": ["search_financial_data"],
-        "入口": "financial_rag/tools/core.py → _make_search_tool()",
+        "tools": ["(无注册工具，由 /api/kb-query 与 pipeline 直接调用)"],
+        "入口": "financial_rag/api/kb_router.py → /api/kb-query",
         "实现": "financial_rag/retrievers/hybrid_engine.py  ← 调度层（BM25+向量+RRF+Rerank）",
         "子模块": {
             "BM25关键词": "retrievers/bm25_engine.py",
@@ -52,9 +52,8 @@ CAPABILITY_MAP = {
         "说明": "改检索行为 → hybrid_engine.py; 改权重 → fusion.py; 改过滤 → filters.py",
     },
     "新闻/数据获取": {
-        "tools": ["fetch_stock_news", "fetch_financial_news", "fetch_announcements",
-                  "fetch_news_report", "fetch_date_events", "fetch_kline_context"],
-        "入口": "financial_rag/tools/data/news_tools.py + data/kline_tools.py + analysis/event_impact_tools.py",
+        "tools": ["fetch_date_events", "fetch_kline_context"],
+        "入口": "financial_rag/tools/data/news_tools.py (采集流水线) + tools/analysis/event_impact_tools.py (日期事件 / K线上下文)",
         "实现": "financial_rag/datasources/rss_fetcher.py (新闻) + datasources/tushare_client.py (K线)",
         "说明": "外部数据源。新闻=同花顺/新浪/东方财富，K线=Tushare",
     },
@@ -129,7 +128,7 @@ CAPABILITY_MAP = {
     "LLM客户端": {
         "tools": ["(基础设施，不注册为tool)"],
         "入口": "financial_rag/llm/dashscope_client.py",
-        "实现": "同上 + llm/model_router.py + llm/caller.py",
+        "实现": "同上 + llm/caller.py",
         "说明": "改模型/参数 → config.py; 改调用逻辑 → dashscope_client.py",
     },
     "Agent编排": {

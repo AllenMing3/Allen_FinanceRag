@@ -1,5 +1,5 @@
 """
-RSS 新闻获取模块 — 国内直连 API + feedparser 备用
+RSS 新闻获取模块 — 同花顺/新浪/东财 国内直连 API
 
 功能:
 - 同花顺: 实时财经资讯（直连 10jqka API）
@@ -17,13 +17,6 @@ from typing import Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 # 可选依赖
-try:
-    import feedparser
-    HAS_FEEDPARSER = True
-except ImportError:
-    HAS_FEEDPARSER = False
-    feedparser = None  # type: ignore
-
 try:
     import httpx
     HAS_HTTPX = True
@@ -247,72 +240,6 @@ def fetch_eastmoney_search(keyword: str, max_news: int = 30) -> List[Dict]:
 
     except Exception as e:
         logger.error(f"东方财富搜索获取失败: {e}")
-        return []
-
-
-# ===================== 通用 RSS 获取（备用） =====================
-
-def fetch_rss_news(
-    feed_url: str,
-    max_news: int = 30,
-    source_name: str = "",
-) -> List[Dict]:
-    """
-    通用 RSS feed 获取（仅作为备用，主流程使用直连 API）
-
-    Args:
-        feed_url: RSS feed URL
-        max_news: 最大返回条数
-        source_name: 来源名称（用于标记）
-    """
-    if not HAS_FEEDPARSER:
-        logger.warning("请安装 feedparser: pip install feedparser")
-        return []
-
-    t0 = time.time()
-
-    try:
-        feed = feedparser.parse(feed_url)
-        if not feed.entries:
-            logger.warning(f"RSS feed 无内容: {feed_url}")
-            return []
-
-        items = []
-        for entry in feed.entries[:max_news]:
-            title = entry.get("title", "")
-            content = entry.get("summary", "")
-            content = _strip_html(content)
-
-            link = entry.get("link", "")
-            source = source_name or feed.get("feed", {}).get("title", "RSS")
-
-            pub_time = ""
-            if hasattr(entry, "published_parsed") and entry.published_parsed:
-                try:
-                    pub_time = time.strftime("%Y-%m-%d %H:%M:%S", entry.published_parsed)
-                except Exception:
-                    pass
-            elif hasattr(entry, "updated_parsed") and entry.updated_parsed:
-                try:
-                    pub_time = time.strftime("%Y-%m-%d %H:%M:%S", entry.updated_parsed)
-                except Exception:
-                    pass
-
-            items.append({
-                "title": title,
-                "content": content,
-                "source": source,
-                "publish_time": pub_time,
-                "url": link,
-                "sentiment": _guess_sentiment(title),
-            })
-
-        elapsed = (time.time() - t0) * 1000
-        logger.info(f"RSS 获取 {len(items)} 条 ({elapsed:.0f}ms): {source_name or feed_url}")
-        return items
-
-    except Exception as e:
-        logger.error(f"RSS 获取失败 ({feed_url}): {e}")
         return []
 
 

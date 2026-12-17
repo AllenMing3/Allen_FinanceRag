@@ -62,11 +62,6 @@ class EmbeddingCache:
                     cls._instance = cls(cache_dir=cache_dir)
         return cls._instance
 
-    @classmethod
-    def reset_instance(cls):
-        """重置单例（测试用）"""
-        cls._instance = None
-
     # ===================== 核心接口 =====================
 
     def embed_texts(self, texts: List[str], embedder) -> List[List[float]]:
@@ -223,7 +218,3 @@ class EmbeddingCache:
     @property
     def size(self) -> int:
         return len(self._cache)
-
-    @property
-    def cache_path(self) -> str:
-        return self._cache_path

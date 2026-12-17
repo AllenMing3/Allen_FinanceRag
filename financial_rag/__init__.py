@@ -9,7 +9,6 @@ Financial RAG — AI/科技行业智能分析 RAG 系统
   5. core/factory.py     — 工厂函数 (create_orchestrator, setup_environment)
   7. core/reflector.py   — ReAct 反思 + 防幻觉
   8. core/scorer.py      — 全链路打分卡
-  9. core/protocol.py    — Agent 间消息总线 (MessageBus)
 
 三个专业化 Agent:
   - IngestionAgent   AI 行业文档摄取 + 元数据提取 (via tool calling)
@@ -18,9 +17,8 @@ Financial RAG — AI/科技行业智能分析 RAG 系统
 
 Function Calling 工具系统（tools/ 按功能分子包）:
   - tools/extraction/ — 抽取工具 (LLM-first + regex fallback) + PDF/图片解析
-  - tools/data/ — 新闻 / K线 / 指数行情获取
+  - tools/data/ — 新闻 / K线获取
   - tools/analysis/ — 深度分析 / 事件影响 / 报告 / 评分 / 追问 / 研判台账
-  - tools/kb/ — 知识库读写 + 文档切分
 
 与业务完全脱钩 — 所有核心架构通过抽象接口定义，可替换任意领域
 """

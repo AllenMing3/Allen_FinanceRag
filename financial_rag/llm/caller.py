@@ -540,13 +540,6 @@ class LLMCaller:
             for k in sorted_keys[:50]:
                 del self._cache[k]
 
-    def clear_cache(self) -> int:
-        """清空缓存，返回清除条数"""
-        count = len(self._cache)
-        self._cache.clear()
-        return count
-
-
 # ===================== 便捷工厂 =====================
 
 def get_caller(llm: DashScopeLLM, **kwargs) -> LLMCaller:

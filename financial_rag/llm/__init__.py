@@ -6,9 +6,6 @@
 - Embedding: text-embedding-v3
 - Rerank:    qwen3-rerank
 
-智能路由:
-- ModelRouter: 按任务复杂度自动选择模型
-
 调用保护层:
 - LLMCaller: 重试 + 缓存 + 结构化 JSON + 输入校验 + 防幻觉约束
 """
@@ -28,16 +25,6 @@ from .caller import (
     parse_json_list_from_text,
     DEFAULT_SYSTEM_CONSTRAINTS,
 )
-from .model_router import (
-    ModelRouter,
-    ModelTier,
-    TaskComplexity,
-    BudgetConfig,
-    ModelRouterStats,
-    TIER_MODEL_MAP,
-    TASK_COMPLEXITY_MAP,
-    COMPLEXITY_TO_TIER,
-)
 
 __all__ = [
     "DashScopeLLM",
@@ -52,12 +39,4 @@ __all__ = [
     "parse_json_from_text",
     "parse_json_list_from_text",
     "DEFAULT_SYSTEM_CONSTRAINTS",
-    "ModelRouter",
-    "ModelTier",
-    "TaskComplexity",
-    "BudgetConfig",
-    "ModelRouterStats",
-    "TIER_MODEL_MAP",
-    "TASK_COMPLEXITY_MAP",
-    "COMPLEXITY_TO_TIER",
 ]

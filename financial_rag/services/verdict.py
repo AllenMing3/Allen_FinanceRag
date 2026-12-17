@@ -978,7 +978,7 @@ def _news_shingles(text: str, cap=_SHINGLE_CAP) -> list:
 
 
 def news_shingles(text: str, cap=_SHINGLE_CAP) -> list:
-    """公共包装：内容 shingle 采样（信息减法层 info_filter 共用，与台账同口径）。"""
+    """公共包装：内容 shingle 采样（与台账同口径）。"""
     return _news_shingles(text, cap)
 
 

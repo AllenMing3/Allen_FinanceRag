@@ -282,12 +282,3 @@ ALL_TEMPLATES: Dict[str, SlottedTemplate] = {
 def get_template(name: str) -> Optional[SlottedTemplate]:
     """获取模板"""
     return ALL_TEMPLATES.get(name)
-
-
-def list_templates() -> List[Dict]:
-    """列出所有模板"""
-    return [
-        {"name": t.name, "description": t.description,
-         "slots": len(t.slots), "phases": len(t.phases)}
-        for t in ALL_TEMPLATES.values()
-    ]

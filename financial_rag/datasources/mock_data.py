@@ -517,22 +517,6 @@ AMD、谷歌、英特尔等竞争对手也在加速追赶。谷歌TPU v6预计Q4
 ]
 
 
-def mock_long_article(index: int = 0) -> Dict:
-    """获取一篇长文 AI 行业新闻"""
-    if index < 0 or index >= len(MOCK_LONG_ARTICLES):
-        index = 0
-    article = MOCK_LONG_ARTICLES[index]
-    return {
-        "title": article["title"],
-        "content": article["content"],
-        "source": article["source"],
-        "publish_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "url": f"https://example.com/long-article/{index+1}",
-        "sentiment": "正面",
-        "text_length": len(article["content"]),
-    }
-
-
 def mock_search_news(keyword: str, max_news: int = 30) -> Dict:
     """模拟新闻搜索 — 按关键词过滤并返回结构化结果"""
     import time
