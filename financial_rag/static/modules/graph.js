@@ -16,7 +16,7 @@ const { ref, reactive, computed, watch, onActivated, onMounted, onBeforeUnmount 
 const VBW = 1240, VBH = 600;
 // 绘图区：上=点位区(y0..py1)，下=成交量副图(vy0..y1)，共用 x 轴
 const P = { x0: 76, x1: 1206, y0: 116, py1: 412, vy0: 428, y1: 544 };
-const LANES = [30, 58, 86];                          // 里程碑旗标三行
+const LANES = [24, 48, 72, 96];                      // 里程碑旗标四行（紧凑 22px 高，y 中心）
 const DAY = 86400000;
 const NS = 'http://www.w3.org/2000/svg';
 const FONT = "'Segoe UI','PingFang SC','Microsoft YaHei',system-ui,sans-serif";
@@ -203,9 +203,13 @@ export const GraphPanel = {
 
     const view = reactive({
       span: 60, center: 0, yMode: 'auto', lineWidth: 2.4,
-      smooth: true, grid: true, band: true, volume: true, miles: true, labels: false, trades: true,
+      smooth: true, grid: true, band: true, volume: false, miles: true, labels: false, trades: false,
       compare: false,
     });
+    const showGuide = ref(true);       // 「怎么看这张图」展开（默认开，读懂后可收起）
+    const moreOpen = ref(false);       // 「更多设置」折叠区
+    const showImpact = ref(false);     // 下方「影响与依据」卡片展开
+    const showChain = ref(false);      // 下方「事件链」卡片展开
     const compareIds = ref([]);        // 对比模式下参与同屏的条目
     const focusId = ref('');           // 对比模式逐条高亮（hover 表格行 / 图例 / chip）
 
@@ -410,29 +414,25 @@ export const GraphPanel = {
       for (const m of members) {
         const isCur = m.id === e.id;
         const created = toUTC(m.created_at);
-        const rel = isCur ? null : relationOf(grp, m);
-        const relTag = isCur ? '' : (rel.rel === 'independent' ? '相关但独立' : `${RELATION[rel.rel] || rel.rel}前情`);
-        const relLabel = isCur ? '建档' : `链上 · ${rel.rel === 'independent' ? '独立' : (RELATION[rel.rel] || rel.rel)}`;
-        const anchorDet = {
-          标题: m.topic || clip(m.news_excerpt, 60),
-          判定: `${VERDICT[m.verdict] || m.verdict || '—'}${m.verdict_grade ? ' · ' + (GRADE[m.verdict_grade] || m.verdict_grade) : ''}`,
-          事件类型: (m.materiality && (m.materiality.event_label || m.materiality.event_type)) || '—',
-          重大性: m.materiality ? `${m.materiality.score} / ${m.materiality.threshold} 分` : '—',
-          原文: clip(m.news_excerpt, 150),
-        };
-        if (!isCur) anchorDet.链上关系 = relTag + (rel.reason ? ' · ' + rel.reason : '');
-        push({ id: isCur ? 'anchor' : `mem-${m.id}`, kind: isCur ? 'anchor' : 'chain', t: created,
-          label: relLabel, sub: m.topic || clip(m.news_excerpt, 14), color: isCur ? C.anchor : C.chain,
-          memberId: m.id, memberTitle: mtag(m), memberRel: relTag, baseLabel: relLabel,
-          goto: isCur ? '' : m.id, detail: anchorDet });
-        const obs = toUTC(m.due_at);
-        const obsHit = phaseHit('reaction', m);
-        if (obs !== null) push({ id: `obs-${m.id}`, kind: 'due', t: obs, label: '观察窗到期', sub: obsHit || '过程观察 · 不计对错', color: C.flat,
-          memberId: m.id, memberTitle: mtag(m), baseLabel: '观察窗到期',
-          detail: { 归属: mtag(m), 判据: clip((m.verification && m.verification.criteria) || '（未给判据）', 150),
-            窗口: m.verification ? `${m.verification.horizon_days} ${m.verification.horizon_type === 'trading' ? '交易日' : '自然日'}` : '—',
-            说明: '短期反应只看市场是否即时定价，不作为判对判错依据',
-            历史区间命中: obsHit ? `${obsHit}（数据化，同口径）` : '尚无样本——到窗后拉行情即可积累' } });
+        // 当前条目的「建档」已由锚点竖线 + 标注表达，不再画旗标；旗标只留给决定性节点
+        if (!isCur) {
+          const rel = relationOf(grp, m);
+          const relTag = rel.rel === 'independent' ? '相关但独立' : `${RELATION[rel.rel] || rel.rel}前情`;
+          const relLabel = `链上 · ${rel.rel === 'independent' ? '独立' : (RELATION[rel.rel] || rel.rel)}`;
+          push({ id: `mem-${m.id}`, kind: 'chain', t: created,
+            label: relLabel, sub: m.topic || clip(m.news_excerpt, 14), color: C.chain,
+            memberId: m.id, memberTitle: mtag(m), memberRel: relTag, baseLabel: relLabel,
+            goto: m.id,
+            detail: {
+              标题: m.topic || clip(m.news_excerpt, 60),
+              判定: `${VERDICT[m.verdict] || m.verdict || '—'}${m.verdict_grade ? ' · ' + (GRADE[m.verdict_grade] || m.verdict_grade) : ''}`,
+              事件类型: (m.materiality && (m.materiality.event_label || m.materiality.event_type)) || '—',
+              重大性: m.materiality ? `${m.materiality.score} / ${m.materiality.threshold} 分` : '—',
+              链上关系: relTag + (rel.reason ? ' · ' + rel.reason : ''),
+              原文: clip(m.news_excerpt, 150),
+            } });
+        }
+        // 观察窗到期由斜纹区表达，不再单列旗标（过程观察 · 不计对错）
         const nn = m.next_node;
         if (nn && num(nn.in_days) !== null && nn.event) {
           const h = addHorizon(created, nn.in_days, nn.horizon_type, cal.value);
@@ -461,13 +461,11 @@ export const GraphPanel = {
             历史区间命中: termHit ? `${termHit}（数据化，同口径）` : '尚无样本——终局窗到期后拉行情即可积累',
             说明: '裁决与幅度对账只在终局日做；涨跌不等于判断对错，裁决权在人' } });
       }
-      // 同日期同类的派生节点（观察窗/下一节点/终局/裁决/同日链上事件）合并成一个旗标，避免链上多条挤成一团；
-      // 当前条目的建档旗标保留原样，其余建档按链上事件逐条或同日合并
+      // 同日期同类的派生节点（下一节点/终局/裁决/同日链上事件）合并成一个旗标，避免链上多条挤成一团
       const merged = [];
       const byKey = new Map();
       const titleOf = (x) => (x.memberRel ? `${x.memberTitle}（${x.memberRel}）` : x.memberTitle);
       for (const o of raw) {
-        if (o.kind === 'anchor') { merged.push(o); continue; }
         const k = `${o.kind}|${o.t}`;
         const hit = byKey.get(k);
         if (!hit) {
@@ -759,14 +757,18 @@ export const GraphPanel = {
       for (const m of milestones.value) {
         if (!inX(m.t)) continue;
         const x = X(m.t);
-        const subTxt = `${md(m.t)} · ${clip(m.sub, 14)}`;
-        const w = Math.max(78, Math.max(textW(m.label, 11), textW(subTxt, 9.5)) + 22);
-        let lane = -1;
+        const subTxt = `${md(m.t)} · ${clip(m.sub, 12)}`;
+        const w = Math.max(72, Math.max(textW(m.label, 11), textW(subTxt, 9.5)) + 18);
+        // 逐行找空位；4 行都挤不下时在末行向右错开并画引线，绝不叠在别的旗标上
+        let lane = -1, dx = x;
         for (let i = 0; i < LANES.length; i++) { if (x - w / 2 > used[i] + 6) { lane = i; break; } }
-        if (lane < 0) lane = LANES.length - 1;
-        used[lane] = x + w / 2;
-        const bx = Math.max(P.x0 - 30, Math.min(P.x1 - w + 30, x - w / 2));
-        out.push({ ...m, x, y: LANES[lane], w, bx, lane });
+        if (lane < 0) {
+          lane = LANES.length - 1;
+          dx = Math.max(x, used[lane] + 6 + w / 2);
+        }
+        used[lane] = dx + w / 2;
+        const bx = Math.max(P.x0 - 30, Math.min(P.x1 - w + 30, dx - w / 2));
+        out.push({ ...m, x, dx, y: LANES[lane], w, bx, lane });
       }
       return out;
     });
@@ -803,9 +805,7 @@ export const GraphPanel = {
         if (!compareRows.value.length) out.push({ tone: 'warn', text: '对比模式已开，但没选任何条目。用上方条目开关挑几条，或点「同一天」一键选中最新建档日那批。' });
         if (compareMixed.value) out.push({ tone: 'warn', text: '选中的条目口径不同（终局累计 vs 旧短期反应）：幅度与目标带不可直接比大小，统计也按口径分列不混算。' });
         if (compareAnchorMixed.value) out.push({ tone: 'warn', text: '各条建档日不同 → 锚点收盘不同：目标带的绝对点位高低不可直接比，要比就比「相对锚点 %」列。' });
-        out.push({ tone: 'info', text: '指数只有一条真实走向（青蓝线）；每条彩色带是「该条建档锚点 × 该条预期幅度」推到该条结算日的目标区间，不是走势预测线。带重叠只代表预期区间重叠，不代表判断一致。' });
         if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），对照仅供界面验证。到「数据层 · 行情每日登记」补真实收盘。' });
-        out.push({ tone: 'info', text: '幅度区间为经验基线推算（非实测）；涨跌不等于判断对错，裁决权在人。逐条判据/里程碑/买卖点请关掉对比开关回单条模式看。' });
         return out;
       }
       const grp = chainGroup.value;
@@ -813,14 +813,12 @@ export const GraphPanel = {
       if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），走势与目标带对照仅供界面验证，不可当实证。到「数据层 · 行情每日登记」补真实收盘。' });
       if (tg && tg.reason) out.push({ tone: 'warn', text: tg.reason });
       if (a && a.close === null) out.push({ tone: 'warn', text: '该条研判取不到锚点收盘点位，目标带与累计变化缺席（不编造点位）。' });
-      if (e && !e.key_signals && !e.impact) out.push({ tone: 'info', text: '该条为旧台账条目，未存结构化关键信号与四维影响；下方卡片只展示已落盘字段（传导路径 / 判断依据 / 重大性 / 幅度口径）。新做一次深度分析即会补齐。' });
-      if (e && e.caliber && e.caliber !== 'terminal') out.push({ tone: 'info', text: '口径 reaction_v1（旧短期）：幅度是短期量级，勿与终局累计直接对比；统计按口径分列不混算。' });
-      if (trade.value) out.push({ tone: 'info', text: '买卖点为规则推导的指数点位参考（建档锚点收盘进、区间远端目标出），建议仓位按 70% 全仓上限 × 强度 × 置信度折算，可能错——落盘是为了统计胜率，不是投资建议。' });
+      if (e && !e.key_signals && !e.impact) out.push({ tone: 'info', text: '该条为旧台账条目，未存结构化关键信号与四维影响；下方「影响与依据」只展示已落盘字段。新做一次深度分析即会补齐。' });
+      if (view.trades && trade.value) out.push({ tone: 'info', text: '买卖点为规则推导的指数点位参考（建档锚点收盘进、区间远端目标出），建议仓位按 70% 全仓上限 × 强度 × 置信度折算，可能错——落盘是为了统计胜率，不是投资建议。' });
       const lastP = lastSeries.value;
       if (view.volume && lastP && !isMock.value && (lastP.volume === null || lastP.volume <= 0)) {
         out.push({ tone: 'warn', text: `最新交易日（${lastP.date}）成交量未登记，量能柱在该日缺席；到「数据层 · 行情每日登记」补成交量即可补齐。` });
       }
-      out.push({ tone: 'info', text: '幅度区间为经验基线推算（非实测），目标点位 = 锚点收盘 × 区间；涨跌不等于判断对错，裁决权在人。' });
       return out;
     });
 
@@ -908,7 +906,7 @@ export const GraphPanel = {
     }
     function resetAll() {
       view.lineWidth = 2.4; view.smooth = true; view.grid = true;
-      view.band = true; view.volume = true; view.miles = true; view.labels = false; view.trades = true;
+      view.band = true; view.volume = false; view.miles = true; view.labels = false; view.trades = false;
       view.compare = false; compareIds.value = [];
       resetView();
       toast('已重置视图与显示选项', 'info', 1800);
@@ -1172,6 +1170,7 @@ export const GraphPanel = {
       trade, tradeMarks, tradeOutcomeText, tradeWinRate,
       domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
       crossX, crossY, source, isMock, todayT, lastPost,
+      showGuide, moreOpen, showImpact, showChain,
       loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
       pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, verdictTone, meansChips,
       fromUTC, md, price, signed, clip, VERDICT, GRADE, RELATION, REVIEW, DIMS,
@@ -1182,8 +1181,8 @@ export const GraphPanel = {
   <div class="panel active gp-panel">
     <div class="panel-header gp-head">
       <div class="gp-head-txt">
-        <h2>研判时间线 <span class="gp-kicker">指数点位 · 目标带 · 里程碑</span></h2>
-        <p>这条研判之后，科创50 实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据；不画当日涨跌幅。同一事件链的多条研判会合并画在同一张图里（多个里程碑同图）；开「多条对比」可把几个目标带摆到同一张图上比。</p>
+        <h2>研判时间线 <span class="gp-kicker">科创50 真实走势 · 目标点位带 · 里程碑</span></h2>
+        <p>每条研判之后，指数实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据，缺数据就留空不补造。</p>
       </div>
       <div class="gp-head-act">
         <span class="gp-src" :class="isMock ? 'mock' : (source === 'user_feed' ? 'real' : 'none')">
@@ -1198,9 +1197,9 @@ export const GraphPanel = {
     <div v-if="marketError" class="gp-error">指数点位接口失败：{{ marketError }}（目标带与里程碑仍可显示）</div>
 
     <template v-if="entries.length">
-      <!-- 常驻控制区：所有开关/滑杆即时生效 -->
+      <!-- 控制区：主行只选条目 + 4 个核心显示开关；视图微调全部收进「更多设置」 -->
       <div class="gp-controls">
-        <div class="gp-ctl-row">
+        <div class="gp-ctl-row gp-ctl-pick">
           <label class="gp-ctl gp-ctl-entry" v-if="!view.compare">
             <span class="gp-ctl-k">研判条目</span>
             <select class="input" :value="selectedId" @change="select($event.target.value)">
@@ -1228,6 +1227,17 @@ export const GraphPanel = {
               </button>
             </div>
           </div>
+          <button class="gp-sw gp-sw-cmp" :class="{ on: view.compare }" :aria-pressed="view.compare" @click="toggleCompare"><i></i>多条对比</button>
+        </div>
+        <div class="gp-ctl-row gp-ctl-toggles">
+          <span class="gp-ctl-label">图上显示</span>
+          <button class="gp-sw" :class="{ on: view.band }" :aria-pressed="view.band" @click="toggle('band')"><i></i>目标带</button>
+          <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" :disabled="view.compare" :title="view.compare ? '里程碑是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('miles')"><i></i>里程碑</button>
+          <button class="gp-sw" :class="{ on: view.trades }" :aria-pressed="view.trades" :disabled="view.compare" :title="view.compare ? '买卖点是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('trades')"><i></i>买卖点</button>
+          <button class="gp-sw" :class="{ on: view.volume }" :aria-pressed="view.volume" @click="toggle('volume')"><i></i>成交量</button>
+          <button class="gp-more-btn" :class="{ open: moreOpen }" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">更多设置<span class="gp-caret" :class="{ open: moreOpen }">▾</span></button>
+        </div>
+        <div class="gp-more" v-show="moreOpen">
           <label class="gp-ctl">
             <span class="gp-ctl-k">视野跨度 <b>{{ Math.round(view.span) }} 天</b></span>
             <input type="range" min="14" max="240" step="1" :value="view.span" @input="onSpan($event.target.value)">
@@ -1244,22 +1254,43 @@ export const GraphPanel = {
               <option value="tight">紧凑（建档后）</option>
             </select>
           </label>
+          <div class="gp-more-sw">
+            <button class="gp-sw" :class="{ on: view.grid }" :aria-pressed="view.grid" @click="toggle('grid')"><i></i>网格</button>
+            <button class="gp-sw" :class="{ on: view.smooth }" :aria-pressed="view.smooth" @click="toggle('smooth')"><i></i>平滑曲线</button>
+            <button class="gp-sw" :class="{ on: view.labels }" :aria-pressed="view.labels" @click="toggle('labels')"><i></i>点位标签</button>
+          </div>
+          <div class="gp-more-act">
+            <button class="btn btn-secondary btn-xs" @click="resetAll">重置</button>
+            <button class="btn btn-secondary btn-xs" @click="exportSVG">导出 SVG</button>
+            <button class="btn btn-secondary btn-xs" @click="copySVG">复制 SVG</button>
+            <button class="btn btn-primary btn-xs" @click="gotoData">去登记行情</button>
+          </div>
         </div>
-        <div class="gp-ctl-row">
-          <button class="gp-sw gp-sw-cmp" :class="{ on: view.compare }" :aria-pressed="view.compare" @click="toggleCompare"><i></i>多条对比</button>
-          <span class="gp-ctl-sep"></span>
-          <button class="gp-sw" :class="{ on: view.band }" :aria-pressed="view.band" @click="toggle('band')"><i></i>目标带</button>
-          <button class="gp-sw" :class="{ on: view.volume }" :aria-pressed="view.volume" @click="toggle('volume')"><i></i>成交量</button>
-          <button class="gp-sw" :class="{ on: view.trades }" :aria-pressed="view.trades" :disabled="view.compare" :title="view.compare ? '买卖点是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('trades')"><i></i>买卖点</button>
-          <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" :disabled="view.compare" :title="view.compare ? '里程碑是单条口径：关掉「多条对比」即可看' : ''" @click="toggle('miles')"><i></i>里程碑</button>
-          <button class="gp-sw" :class="{ on: view.grid }" :aria-pressed="view.grid" @click="toggle('grid')"><i></i>网格</button>
-          <button class="gp-sw" :class="{ on: view.smooth }" :aria-pressed="view.smooth" @click="toggle('smooth')"><i></i>平滑曲线</button>
-          <button class="gp-sw" :class="{ on: view.labels }" :aria-pressed="view.labels" @click="toggle('labels')"><i></i>点位标签</button>
-          <span class="gp-ctl-sep"></span>
-          <button class="btn btn-secondary btn-xs" @click="resetAll">重置</button>
-          <button class="btn btn-secondary btn-xs" @click="exportSVG">导出 SVG</button>
-          <button class="btn btn-secondary btn-xs" @click="copySVG">复制 SVG</button>
-          <button class="btn btn-primary btn-xs" @click="gotoData">去登记行情</button>
+      </div>
+
+      <!-- 怎么看这张图：规则 + 图例合一，可收起 -->
+      <div class="gp-guide">
+        <button class="gp-guide-head" @click="showGuide = !showGuide" :aria-expanded="showGuide">
+          <span class="gp-guide-title">怎么看这张图</span>
+          <span class="gp-guide-sub">6 条规则，30 秒看懂</span>
+          <span class="gp-caret" :class="{ open: showGuide }">▾</span>
+        </button>
+        <div class="gp-guide-body" v-show="showGuide">
+          <div class="gp-guide-grid">
+            <div class="gp-rule"><i class="gp-rule-sw line"></i>
+              <div><b>真实走势（蓝线）</b><p>科创50 每日收盘点位。亮蓝 = 建档之后，暗灰 = 建档之前。</p></div></div>
+            <div class="gp-rule"><i class="gp-rule-sw anchor"></i>
+              <div><b>建档锚点（紫线）</b><p>建档日收盘点位，是目标带与「相对锚点涨跌」的计算基准。</p></div></div>
+            <div class="gp-rule"><i class="gp-rule-sw band"></i>
+              <div><b>目标点位带（琥珀带）</b><p>锚点 × (1 + 预期幅度区间)，从建档日横向延伸到结算日；带右端即结算日。</p></div></div>
+            <div class="gp-rule"><i class="gp-rule-sw flag"></i>
+              <div><b>里程碑旗标（顶部）</b><p>决定性节点：下一节点 / 人工裁决 / 终局结算 / 事件链前情。点旗标看判据与依据。</p></div></div>
+            <div class="gp-rule"><i class="gp-rule-sw trade"></i>
+              <div><b>买卖点（可选开关）</b><p>三角 = 锚点进场，虚线 = 区间远端出场；仓位 = 70% × 强度 × 置信度。规则推导，可能错。</p></div></div>
+            <div class="gp-rule"><i class="gp-rule-sw hatch"></i>
+              <div><b>斜纹区（观察窗 / 待登记）</b><p>斜纹 = 过程观察窗或行情待登记段；缺行情、无锚点、无幅度一律留空，不补造点位。</p></div></div>
+          </div>
+          <p class="gp-guide-foot">幅度区间为经验基线推算（非实测）；涨跌不等于判断对错，裁决权在人。终局口径 = 长窗口累计，旧短期口径 reaction_v1 与之不混算。</p>
         </div>
       </div>
 
@@ -1338,8 +1369,7 @@ export const GraphPanel = {
               <polygon :points="band.poly" fill="url(#gpBand)"></polygon>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yh" :y2="band.yh" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yl" :y2="band.yl" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
-              <text v-if="!(tradeMarks && tradeMarks.buySide)" :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">目标上沿 {{ price(band.hiP) }}</text>
-              <text v-if="!(tradeMarks && !tradeMarks.buySide)" :x="band.xb - 6" :y="band.yl + 15" :fill="C.band" font-size="11" text-anchor="end">目标下沿 {{ price(band.loP) }}</text>
+              <text v-if="!(tradeMarks && tradeMarks.buySide)" :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">目标带 {{ price(band.loP) }} ~ {{ price(band.hiP) }}</text>
             </g>
 
             <!-- 多条对比：每条一个目标带（各自锚点→各自结算日），真实走向仍只有一条 -->
@@ -1390,7 +1420,7 @@ export const GraphPanel = {
             </g>
             <g v-if="regions.todayX !== null">
               <line :x1="regions.todayX" :x2="regions.todayX" :y1="P.y0" :y2="P.y1" :stroke="C.today" stroke-width="1" stroke-dasharray="2 4" opacity=".6"></line>
-              <text :x="regions.todayX" :y="P.y0 - 6" :fill="C.today" font-size="10" opacity=".8" text-anchor="middle">今日</text>
+              <text :x="regions.todayX" :y="P.y0 + 13" :fill="C.today" font-size="10" opacity=".8" text-anchor="middle" paint-order="stroke" :stroke="C.plot" stroke-width="3" stroke-linejoin="round">今日</text>
             </g>
 
             <!-- 买卖点推荐：建档锚点进（三角）、区间远端出（虚线）；可能错，落盘供胜率统计 -->
@@ -1405,13 +1435,14 @@ export const GraphPanel = {
               </g>
             </g>
 
-            <!-- 里程碑旗标 -->
+            <!-- 里程碑旗标（22px 紧凑双行；同行拥挤时右移并画引线，不叠压） -->
             <g v-for="m in flags" :key="m.id" class="gp-flag" :class="{ active: pinned && pinned.id === m.id }" @click.stop="pickFlag(m.id)">
               <line :x1="m.x" :x2="m.x" :y1="m.y + 16" :y2="P.y1" :stroke="m.color" stroke-width="1" stroke-dasharray="2 5" opacity=".28"></line>
-              <rect :x="m.bx" :y="m.y - 13" :width="m.w" height="26" rx="6" :fill="C.plot" :stroke="m.color" stroke-width="1.2" opacity=".96"></rect>
-              <rect :x="m.bx" :y="m.y - 13" width="3" height="26" rx="1.5" :fill="m.color"></rect>
-              <text :x="m.bx + 10" :y="m.y - 1" :fill="C.text" font-size="11" font-weight="600">{{ m.label }}</text>
-              <text :x="m.bx + 10" :y="m.y + 10" :fill="C.text3" font-size="9.5">{{ md(m.t) }} · {{ clip(m.sub, 14) }}</text>
+              <line v-if="Math.abs(m.dx - m.x) > 2" :x1="m.x" :x2="m.dx" :y1="m.y + 11" :y2="m.y + 11" :stroke="m.color" stroke-width="1" opacity=".55"></line>
+              <rect :x="m.bx" :y="m.y - 11" :width="m.w" height="22" rx="6" :fill="C.plot" :stroke="m.color" stroke-width="1.2" opacity=".96"></rect>
+              <rect :x="m.bx" :y="m.y - 11" width="3" height="22" rx="1.5" :fill="m.color"></rect>
+              <text :x="m.bx + 9" :y="m.y - 2" :fill="C.text" font-size="11" font-weight="600">{{ m.label }}</text>
+              <text :x="m.bx + 9" :y="m.y + 8.5" :fill="C.text3" font-size="9.5">{{ md(m.t) }} · {{ clip(m.sub, 12) }}</text>
               <circle :cx="m.x" :cy="P.y1" r="3.4" :fill="m.color"></circle>
             </g>
 
@@ -1435,7 +1466,7 @@ export const GraphPanel = {
               </div>
             </div>
           </div>
-          <div class="gp-canvas-hint">滚轮缩放 · 拖拽平移 · 悬停看点位 · 点旗标/点固定详情 · ←→ 平移 · +− 缩放 · 0 重置</div>
+          <div class="gp-canvas-hint">滚轮缩放 · 拖拽平移 · 悬停看点位 · 点旗标 / 圆点固定详情</div>
         </div>
 
         <div class="gp-readout" :class="{ idle: !detail }">
@@ -1457,7 +1488,7 @@ export const GraphPanel = {
               <button class="btn btn-secondary btn-xs" v-if="pinned" @click="pinned = null">取消固定</button>
             </div>
           </template>
-          <p v-else>把鼠标移到图上读点位；点里程碑旗标或交易日圆点，这里固定显示事件、判据与依据。</p>
+          <p v-else>把鼠标移到图上读点位；点顶部旗标或交易日圆点，这里固定显示事件、判据与依据。</p>
         </div>
       </div>
 
@@ -1510,11 +1541,11 @@ export const GraphPanel = {
           <div class="gp-topic">{{ entry.topic || clip(entry.news_excerpt, 40) }}</div>
           <div class="gp-kv"><span>预期幅度</span><b>{{ target && target.mag ? target.mag.text : '未给幅度区间' }}</b></div>
           <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
-          <div class="gp-kv" v-if="trade"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 建档锚点</b></div>
-          <div class="gp-kv" v-if="trade"><span>{{ trade.targetLabel }}</span><b :class="trade.buySide ? 'gp-down' : 'gp-up'">{{ price(trade.targetP) }}</b></div>
-          <div class="gp-kv" v-if="trade"><span>建议仓位</span><b>{{ trade.posPct }}% · {{ trade.posTier }}（全仓=70%）</b></div>
-          <div class="gp-kv" v-if="trade"><span>推荐结果</span><b>{{ tradeOutcomeText }}</b></div>
-          <div class="gp-kv" v-if="tradeWinRate"><span>推荐胜率</span><b class="gp-amber">{{ tradeWinRate }}</b></div>
+          <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 建档锚点</b></div>
+          <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.targetLabel }}</span><b :class="trade.buySide ? 'gp-down' : 'gp-up'">{{ price(trade.targetP) }}</b></div>
+          <div class="gp-kv" v-if="trade && view.trades"><span>建议仓位</span><b>{{ trade.posPct }}% · {{ trade.posTier }}（全仓=70%）</b></div>
+          <div class="gp-kv" v-if="trade && view.trades"><span>推荐结果</span><b>{{ tradeOutcomeText }}</b></div>
+          <div class="gp-kv" v-if="tradeWinRate && view.trades"><span>推荐胜率</span><b class="gp-amber">{{ tradeWinRate }}</b></div>
           <div class="gp-kv"><span>结算日</span><b>{{ target && target.dueT !== null ? fromUTC(target.dueT) : '—' }}</b></div>
           <div class="gp-kv"><span>剩余</span><b>{{ entry.terminal_days_left !== undefined && entry.terminal_days_left !== null ? entry.terminal_days_left + ' 天' : (entry.days_left !== undefined && entry.days_left !== null ? entry.days_left + ' 天（观察窗）' : '—') }}</b></div>
         </div>
@@ -1530,62 +1561,47 @@ export const GraphPanel = {
         </div>
 
         <div class="gp-card" v-if="entry">
-          <div class="gp-card-k">影响与依据</div>
-          <div class="gp-dims" v-if="entry.impact">
-            <template v-for="d in DIMS" :key="d.key">
-              <span class="gp-dim-chip" v-if="entry.impact[d.key]"
-                    :class="(entry.impact[d.key].direction === 'positive' || entry.impact[d.key].direction === 'bullish') ? 'up' : (entry.impact[d.key].direction === 'negative' || entry.impact[d.key].direction === 'bearish') ? 'down' : 'flat'">
-                {{ d.label }} · {{ clip(entry.impact[d.key].summary, 18) }}
-              </span>
-            </template>
+          <button class="gp-card-k gp-card-toggle" @click="showImpact = !showImpact" :aria-expanded="showImpact">
+            <span>影响与依据</span><span class="gp-caret" :class="{ open: showImpact }">▾</span>
+          </button>
+          <div v-show="showImpact">
+            <div class="gp-dims" v-if="entry.impact">
+              <template v-for="d in DIMS" :key="d.key">
+                <span class="gp-dim-chip" v-if="entry.impact[d.key]"
+                      :class="(entry.impact[d.key].direction === 'positive' || entry.impact[d.key].direction === 'bullish') ? 'up' : (entry.impact[d.key].direction === 'negative' || entry.impact[d.key].direction === 'bearish') ? 'down' : 'flat'">
+                  {{ d.label }} · {{ clip(entry.impact[d.key].summary, 18) }}
+                </span>
+              </template>
+            </div>
+            <ul class="gp-sigs" v-if="entry.key_signals && entry.key_signals.length">
+              <li v-for="(s, i) in entry.key_signals" :key="i">
+                <b>{{ typeof s === 'string' ? clip(s, 26) : clip(s.signal, 26) }}</b>
+                <span v-if="s && s.severity">严重度 {{ s.severity }}/5</span>
+              </li>
+            </ul>
+            <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.transmission"><span>传导路径</span><b class="gp-dim">{{ entry.star50_impact.transmission }}</b></div>
+            <div class="gp-kv" v-if="entry.verdict_reasoning"><span>判断依据</span><b class="gp-dim">{{ clip(entry.verdict_reasoning, 170) }}</b></div>
+            <div class="gp-kv" v-if="entry.materiality && entry.materiality.reasons && entry.materiality.reasons.length"><span>重大性</span><b class="gp-dim">{{ entry.materiality.score }}/{{ entry.materiality.threshold }} 分 · {{ clip(entry.materiality.reasons.join('；'), 130) }}</b></div>
+            <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.magnitude_basis"><span>幅度口径</span><b class="gp-dim">{{ clip(entry.star50_impact.magnitude_basis, 170) }}</b></div>
           </div>
-          <ul class="gp-sigs" v-if="entry.key_signals && entry.key_signals.length">
-            <li v-for="(s, i) in entry.key_signals" :key="i">
-              <b>{{ typeof s === 'string' ? clip(s, 26) : clip(s.signal, 26) }}</b>
-              <span v-if="s && s.severity">严重度 {{ s.severity }}/5</span>
-            </li>
-          </ul>
-          <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.transmission"><span>传导路径</span><b class="gp-dim">{{ entry.star50_impact.transmission }}</b></div>
-          <div class="gp-kv" v-if="entry.verdict_reasoning"><span>判断依据</span><b class="gp-dim">{{ clip(entry.verdict_reasoning, 170) }}</b></div>
-          <div class="gp-kv" v-if="entry.materiality && entry.materiality.reasons && entry.materiality.reasons.length"><span>重大性</span><b class="gp-dim">{{ entry.materiality.score }}/{{ entry.materiality.threshold }} 分 · {{ clip(entry.materiality.reasons.join('；'), 130) }}</b></div>
-          <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.magnitude_basis"><span>幅度口径</span><b class="gp-dim">{{ clip(entry.star50_impact.magnitude_basis, 170) }}</b></div>
         </div>
 
         <div class="gp-card" v-if="entry && (entry.chain || (entry.chain_links && entry.chain_links.length))">
-          <div class="gp-card-k">事件链</div>
-          <button class="gp-chain" v-if="entry.chain" @click="gotoEntry(entry.chain.related_verdict_id)">
-            <i :style="{ background: C.chain }"></i>前情 · {{ RELATION[entry.chain.relation] || entry.chain.relation }}
+          <button class="gp-card-k gp-card-toggle" @click="showChain = !showChain" :aria-expanded="showChain">
+            <span>事件链</span><span class="gp-caret" :class="{ open: showChain }">▾</span>
           </button>
-          <button class="gp-chain" v-for="l in (entry.chain_links || [])" :key="l.id" @click="gotoEntry(l.id)">
-            <i :style="{ background: C.chain }"></i>关联 · {{ RELATION[l.relation] || l.relation }}
-          </button>
+          <div v-show="showChain">
+            <button class="gp-chain" v-if="entry.chain" @click="gotoEntry(entry.chain.related_verdict_id)">
+              <i :style="{ background: C.chain }"></i>前情 · {{ RELATION[entry.chain.relation] || entry.chain.relation }}
+            </button>
+            <button class="gp-chain" v-for="l in (entry.chain_links || [])" :key="l.id" @click="gotoEntry(l.id)">
+              <i :style="{ background: C.chain }"></i>关联 · {{ RELATION[l.relation] || l.relation }}
+            </button>
+          </div>
         </div>
       </div>
 
-      <div class="gp-legend">
-        <template v-if="view.compare">
-          <span class="gp-lg" v-for="r in compareRows" :key="'lg' + r.id" @mouseenter="focusId = r.id" @mouseleave="focusId = ''">
-            <i class="gp-lg-band" :style="{ background: r.color + '2e', borderTopColor: r.color, borderBottomColor: r.color }"></i>{{ cmpTag(r) }}
-          </span>
-          <span class="gp-ctl-sep"></span>
-        </template>
-        <span class="gp-lg"><i class="gp-lg-line"></i>建档后真实走向</span>
-        <span class="gp-lg"><i class="gp-lg-line dim"></i>建档前背景</span>
-        <span class="gp-lg" v-if="!view.compare"><i class="gp-lg-band"></i>目标点位带</span>
-        <span class="gp-lg" v-if="view.volume"><i class="gp-lg-dot" style="background:#34d399"></i>成交量柱（涨绿 / 跌红）</span>
-        <span class="gp-lg"><i class="gp-lg-dot anchor"></i>建档锚点</span>
-        <template v-if="!view.compare">
-          <span class="gp-lg"><i class="gp-lg-dot node"></i>下一节点</span>
-          <span class="gp-lg"><i class="gp-lg-dot chain"></i>关联事件</span>
-          <span class="gp-lg"><i class="gp-lg-dot due"></i>结算/到期</span>
-          <span class="gp-lg"><i class="gp-lg-dot" style="background:#34d399"></i>买点（利好进场/利空回补）</span>
-          <span class="gp-lg"><i class="gp-lg-dot" style="background:#fb7185"></i>卖点（利空离场/利好止盈）</span>
-        </template>
-        <span class="gp-lg" v-if="!view.compare"><i class="gp-lg-hatch"></i>观察窗 / 待登记</span>
-        <span class="gp-lg" v-else><i class="gp-lg-hatch"></i>待登记区</span>
-      </div>
-
-      <div class="gp-notes">
+      <div class="gp-notes" v-if="notes.length">
         <div v-for="(n, i) in notes" :key="i" class="gp-note" :class="n.tone">{{ n.text }}</div>
       </div>
     </template>
