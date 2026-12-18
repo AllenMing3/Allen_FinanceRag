@@ -878,9 +878,12 @@ export const GraphPanel = {
           apiGet('/api/verdicts?status=all&limit=100'),
           apiGet('/api/market/index?days=365').catch((e) => { marketError.value = e.message; return null; }),
         ]);
-        entries.value = v.entries || [];
+        // 已废弃卡片不画：废弃是数据治理标记，目标带 / 里程碑 / 对比项都没有意义
+        entries.value = (v.entries || []).filter((e) => e.status !== 'deprecated');
         summary.value = v.summary || null;
         market.value = m;
+        const alive = new Set(entries.value.map((e) => e.id));
+        compareIds.value = compareIds.value.filter((id) => alive.has(id));
         if (!entries.value.some((e) => e.id === selectedId.value)) {
           selectedId.value = pickDefault();
         }
