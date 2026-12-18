@@ -211,6 +211,7 @@ export const GraphPanel = {
     const showImpact = ref(false);     // 下方「影响与依据」卡片展开
     const showChain = ref(false);      // 下方「事件链」卡片展开
     const compareIds = ref([]);        // 对比模式下参与同屏的条目
+    const cmpOpen = ref(false);        // 对比条目下拉勾选面板展开
     const focusId = ref('');           // 对比模式逐条高亮（hover 表格行 / 图例 / chip）
 
     const entry = computed(() => entries.value.find((e) => e.id === selectedId.value) || null);
@@ -802,7 +803,7 @@ export const GraphPanel = {
       const out = [];
       const e = entry.value, tg = target.value, a = anchor.value;
       if (view.compare) {
-        if (!compareRows.value.length) out.push({ tone: 'warn', text: '对比模式已开，但没选任何条目。用上方条目开关挑几条，或点「同一天」一键选中最新建档日那批。' });
+        if (!compareRows.value.length) out.push({ tone: 'warn', text: '对比模式已开，但没选任何条目。点上方「对比条目」下拉勾选，或点「同一天」一键选中最新建档日那批。' });
         if (compareMixed.value) out.push({ tone: 'warn', text: '选中的条目口径不同（终局累计 vs 旧短期反应）：幅度与目标带不可直接比大小，统计也按口径分列不混算。' });
         if (compareAnchorMixed.value) out.push({ tone: 'warn', text: '各条建档日不同 → 锚点收盘不同：目标带的绝对点位高低不可直接比，要比就比「相对锚点 %」列。' });
         if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），对照仅供界面验证。到「数据层 · 行情每日登记」补真实收盘。' });
@@ -910,7 +911,7 @@ export const GraphPanel = {
     function resetAll() {
       view.lineWidth = 2.4; view.smooth = true; view.grid = true;
       view.band = true; view.volume = false; view.miles = true; view.labels = false; view.trades = false;
-      view.compare = false; compareIds.value = [];
+      view.compare = false; compareIds.value = []; cmpOpen.value = false;
       resetView();
       toast('已重置视图与显示选项', 'info', 1800);
     }
@@ -930,6 +931,7 @@ export const GraphPanel = {
     function toggleCompare() {
       view.compare = !view.compare;
       if (view.compare && !compareIds.value.length) compareIds.value = sameDayIds();
+      cmpOpen.value = false;
       pinned.value = null; hover.value = null; tip.show = false; focusId.value = '';
       resetView();
     }
@@ -951,6 +953,11 @@ export const GraphPanel = {
       const { t0, t1 } = domain.value;
       const out = (a && (a.t < t0 || a.t > t1)) || (tg && tg.dueT !== null && (tg.dueT < t0 || tg.dueT > t1));
       if (out) resetView();
+    }
+    function onCmpToggle(id, ev) {
+      toggleCompareId(id);
+      // 达到同屏上限时 toggleCompareId 拒绝添加：把浏览器已切换的勾选框状态改回真实状态
+      if (ev && ev.target) ev.target.checked = compareIds.value.includes(id);
     }
     function comparePick(mode) {
       if (mode === 'all') {
@@ -1163,13 +1170,29 @@ export const GraphPanel = {
       return out;
     });
 
+    // 折叠卡片头摘要：收起时也能一眼知道里面有多少内容
+    const impactSummary = computed(() => {
+      const e = entry.value;
+      if (!e) return '';
+      const dims = DIMS.filter((d) => e.impact && e.impact[d.key]).length;
+      const sigs = (e.key_signals || []).length;
+      return [dims ? `${dims} 维影响` : '', sigs ? `${sigs} 条信号` : ''].filter(Boolean).join(' · ');
+    });
+    const chainSummary = computed(() => {
+      const e = entry.value;
+      if (!e) return '';
+      const n = (e.chain ? 1 : 0) + ((e.chain_links || []).length);
+      return n ? `${n} 个关联节点` : '';
+    });
+
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
       series, anchor, target, milestones, chainGroups, chainGroup, flags, pts, pathPre, pathPost, pathArea, band, regions,
       volInfo, volumeBars, fmtVol,
-      compareIds, compareRows, compareBands, compareAnchors, compareMixed, compareAnchorMixed,
+      compareIds, cmpOpen, compareRows, compareBands, compareAnchors, compareMixed, compareAnchorMixed,
       focusId, sameDayDate, lastSeries,
-      toggleCompare, toggleCompareId, comparePick, soloEntry, CMP_COLORS, colorOf, regionOf, cmpTag,
+      toggleCompare, toggleCompareId, onCmpToggle, comparePick, soloEntry, CMP_COLORS, colorOf, regionOf, cmpTag,
+      impactSummary, chainSummary,
       trade, tradeMarks, tradeOutcomeText, tradeWinRate,
       domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
       crossX, crossY, source, isMock, todayT, lastPost,
@@ -1217,17 +1240,39 @@ export const GraphPanel = {
           <div class="gp-ctl gp-ctl-entry" v-else>
             <span class="gp-ctl-k">对比条目 <b>{{ compareIds.length }} / {{ entries.length }}</b>
               <button class="gp-mini" :title="sameDayDate ? '选中 ' + sameDayDate + ' 建档的那批' : '选中最新建档日那批'" @click="comparePick('day')">同一天{{ sameDayDate ? ' ' + sameDayDate : '' }}</button>
-              <button class="gp-mini" title="最多同屏 8 条（色板容量）" @click="comparePick('all')">全选</button>
               <button class="gp-mini" @click="comparePick('none')">清空</button>
             </span>
-            <div class="gp-cmp-chips">
-              <button v-for="e in entries" :key="e.id" class="gp-cmp-chip"
-                      :class="{ on: compareIds.includes(e.id) }"
-                      :style="compareIds.includes(e.id) ? { borderColor: colorOf(e.id), color: colorOf(e.id) } : null"
-                      :aria-pressed="compareIds.includes(e.id)" @click="toggleCompareId(e.id)"
-                      @mouseenter="focusId = compareIds.includes(e.id) ? e.id : ''" @mouseleave="focusId = ''">
-                <i :style="{ background: compareIds.includes(e.id) ? colorOf(e.id) : 'var(--border-hover)' }"></i>{{ optionLabel(e) }}
+            <div class="gp-cmp-select">
+              <button class="gp-cmp-trigger" :class="{ open: cmpOpen }" :aria-expanded="cmpOpen" @click="cmpOpen = !cmpOpen">
+                <span class="gp-cmp-chips" v-if="compareRows.length">
+                  <span v-for="r in compareRows" :key="r.id" class="gp-cmp-chip"
+                        :style="{ borderColor: r.color, color: r.color }" role="button" tabindex="0"
+                        :title="'移出对比：' + r.shortTag"
+                        @click.stop="toggleCompareId(r.id)" @keydown.enter.stop="toggleCompareId(r.id)"
+                        @mouseenter="focusId = r.id" @mouseleave="focusId = ''">
+                    <i :style="{ background: r.color }"></i>{{ r.label }}<em>×</em>
+                  </span>
+                </span>
+                <span class="gp-cmp-ph" v-else>选择要对比的条目…</span>
+                <span class="gp-caret" :class="{ open: cmpOpen }">▾</span>
               </button>
+              <div class="gp-cmp-backdrop" v-if="cmpOpen" @click="cmpOpen = false"></div>
+              <div class="gp-cmp-pop" v-if="cmpOpen">
+                <div class="gp-cmp-pop-head">
+                  <span>勾选要同屏的条目 <b>{{ compareIds.length }} / {{ CMP_COLORS.length }}</b></span>
+                  <button class="gp-mini" title="最多同屏 8 条（色板容量）" @click="comparePick('all')">全选</button>
+                </div>
+                <label v-for="e in entries" :key="e.id" class="gp-cmp-opt" :class="{ on: compareIds.includes(e.id) }"
+                       @mouseenter="focusId = compareIds.includes(e.id) ? e.id : ''" @mouseleave="focusId = ''">
+                  <input type="checkbox" :checked="compareIds.includes(e.id)" @change="onCmpToggle(e.id, $event)">
+                  <i :style="{ background: compareIds.includes(e.id) ? colorOf(e.id) : 'transparent' }"></i>
+                  <span class="gp-cmp-opt-main">
+                    <b>{{ clip(e.topic || e.news_excerpt || e.id, 30) }}</b>
+                    <small>{{ (e.created_at || '').slice(0, 10) }} · {{ regionOf(e) }} · {{ e.caliber === 'terminal' ? '终局口径' : '旧短期口径' }}</small>
+                  </span>
+                  <span class="gp-vbadge" :class="verdictTone(e.verdict)">{{ VERDICT[e.verdict] || '—' }}</span>
+                </label>
+              </div>
             </div>
           </div>
           <button class="gp-sw gp-sw-cmp" :class="{ on: view.compare }" :aria-pressed="view.compare" @click="toggleCompare"><i></i>多条对比</button>
@@ -1527,7 +1572,7 @@ export const GraphPanel = {
             </tbody>
           </table>
         </div>
-        <p class="gp-cmp-empty" v-else>还没选条目 —— 用上方「对比条目」开关挑几条，或点「同一天」一键选中最新建档日那批。</p>
+        <p class="gp-cmp-empty" v-else>还没选条目 —— 点上方「对比条目」下拉勾选，或点「同一天」一键选中最新建档日那批。</p>
       </div>
 
       <div class="gp-cards" v-if="!view.compare">
@@ -1563,9 +1608,11 @@ export const GraphPanel = {
           <div class="gp-pos" :class="stats.positionTone">{{ stats.position }}</div>
         </div>
 
-        <div class="gp-card" v-if="entry">
+        <div class="gp-card" :class="{ 'gp-card-wide': showImpact }" v-if="entry">
           <button class="gp-card-k gp-card-toggle" @click="showImpact = !showImpact" :aria-expanded="showImpact">
-            <span>影响与依据</span><span class="gp-caret" :class="{ open: showImpact }">▾</span>
+            <span>影响与依据</span>
+            <span class="gp-card-sum" v-if="impactSummary">{{ impactSummary }}</span>
+            <span class="gp-caret" :class="{ open: showImpact }">▾</span>
           </button>
           <div v-show="showImpact">
             <div class="gp-dims" v-if="entry.impact">
@@ -1589,9 +1636,11 @@ export const GraphPanel = {
           </div>
         </div>
 
-        <div class="gp-card" v-if="entry && (entry.chain || (entry.chain_links && entry.chain_links.length))">
+        <div class="gp-card" :class="{ 'gp-card-wide': showChain }" v-if="entry && (entry.chain || (entry.chain_links && entry.chain_links.length))">
           <button class="gp-card-k gp-card-toggle" @click="showChain = !showChain" :aria-expanded="showChain">
-            <span>事件链</span><span class="gp-caret" :class="{ open: showChain }">▾</span>
+            <span>事件链</span>
+            <span class="gp-card-sum" v-if="chainSummary">{{ chainSummary }}</span>
+            <span class="gp-caret" :class="{ open: showChain }">▾</span>
           </button>
           <div v-show="showChain">
             <button class="gp-chain" v-if="entry.chain" @click="gotoEntry(entry.chain.related_verdict_id)">
