@@ -48,6 +48,23 @@ const clip = (s, n) => {
   const t = String(s === null || s === undefined ? '' : s).replace(/\s+/g, ' ').trim();
   return t.length > n ? t.slice(0, n) + '…' : t;
 };
+// 事件身份（与 verdict.js 同口径）：topic 往往只是实体/关键词（OpenAI / 美国），同日同实体撞名分不清谁是谁；
+// 取新闻摘要首行做副名，旗标 / 下拉 / 对比表一眼认出是哪条事件
+const newsHead = (e, n = 32) => {
+  const raw = String((e && e.news_excerpt) || '').replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '').trim();
+  if (!raw) return '';
+  const first = raw.split(/\r?\n/).map((s) => s.replace(/\s+/g, ' ').trim()).find(Boolean) || '';
+  return first.length > n ? first.slice(0, n) + '…' : first;
+};
+const eventName = (e) => {
+  if (!e) return '新闻研判';
+  const topic = (e.topic || '').trim();
+  const head = newsHead(e, 32);
+  if (!head) return topic || e.id || '新闻研判';
+  if (!topic) return head;
+  // 摘要首句已含实体关键词就不重复前缀（如「OpenAI增长停滞」），否则「实体 · 摘要首句」
+  return head.toLowerCase().includes(topic.toLowerCase()) ? head : `${topic} · ${head}`;
+};
 const price = (v) => (v === null || v === undefined ? '—' : Number(v).toFixed(2));
 const signed = (v, d = 2) => (v > 0 ? '+' : '') + Number(v).toFixed(d);
 // 成交量缩写（手/股）：≥亿用亿、≥万用万，0/缺失诚实显示 —
@@ -175,6 +192,17 @@ function targetOf(e, a) {
   };
 }
 
+// 条目自身的有符号预期幅度区间：bearish 若给的是正数取负；非法/缺失返回 null
+function rangeOf(e) {
+  const imp = (e && e.star50_impact) || {};
+  const raw = Array.isArray(imp.magnitude_pct) ? imp.magnitude_pct.map(num) : [];
+  let lo = raw[0], hi = raw[1];
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+  if (imp.direction === 'bearish' && lo > 0 && hi > 0) { lo = -lo; hi = -hi; }
+  if (lo > hi) { const t = lo; lo = hi; hi = t; }
+  return [lo, hi];
+}
+
 // 对比色板：避开单条模式语义色（目标带琥珀/关联事件品红/跌色红/锚点紫）的精确同色；
 // 颜色按条目在台账中的固定位置分配（不随勾选顺序变），图例/带/表格/悬浮同色对应
 const CMP_COLORS = ['#fb923c', '#e879f9', '#84cc16', '#14b8a6', '#facc15', '#a855f7', '#f43f5e', '#3b82f6'];
@@ -232,8 +260,17 @@ export const GraphPanel = {
 
     const lastSeries = computed(() => (series.value.length ? series.value[series.value.length - 1] : null));
 
-    const anchor = computed(() => anchorOf(entry.value, series.value));
-    const target = computed(() => targetOf(entry.value, anchor.value));
+    // 事件链（整条链一个研判单元）：锚点取链首、目标带取链合成结果；单条退回各自口径
+    const anchor = computed(() => {
+      const plan = chainPlan.value;
+      if (plan && plan.anchor) return plan.anchor;
+      return anchorOf(entry.value, series.value);
+    });
+    const target = computed(() => {
+      const plan = chainPlan.value;
+      if (plan) return plan.target;
+      return targetOf(entry.value, anchor.value);
+    });
 
     // 建议仓位（与后端 _position_pct 同规则；已结算条目优先读快照落盘值，旧快照同规则补算）
     function posOf(e) {
@@ -277,15 +314,15 @@ export const GraphPanel = {
           } else { state = '仍在带内'; stateTone = 'in'; }
         }
         const pos = posOf(e);
-        const topic = e.topic || e.news_excerpt || e.id;
+        const name = eventName(e);
         const region = regionOf(e);
         const idx = entries.value.findIndex((x) => x.id === id);
         out.push({
           id, e, a, tg, hasBand, state, stateTone, last, dir,
           // 色相固定跟条目走（按台账顺序取色），勾选/取消其他条目不会让颜色平移；超过色板容量才循环
           color: CMP_COLORS[(idx >= 0 ? idx : out.length) % CMP_COLORS.length],
-          label: clip(topic, 16),
-          shortTag: `${clip(topic, 8)} · ${region === '—' ? '' : region}${VERDICT[dir] || '—'}`,
+          label: clip(name, 16),
+          shortTag: `${clip(name, 12)} · ${region === '—' ? '' : region}${VERDICT[dir] || '—'}`,
           region,
           posPct: pos.posPct, posTier: pos.posTier,
           deltaPct: (a && a.close !== null && last) ? (last.close - a.close) / a.close * 100 : null,
@@ -325,7 +362,7 @@ export const GraphPanel = {
       if (view.compare) return null;   // 买卖点是单条口径，对比模式下不画（见下表）
       const e = entry.value, a = anchor.value, tg = target.value;
       if (!e || !a || a.close === null || !tg || tg.loP === null || tg.loP === undefined) return null;
-      const dir = (e.star50_impact || {}).direction || e.verdict;
+      const dir = chainPlan.value ? chainPlan.value.direction : (((e.star50_impact || {}).direction) || e.verdict);
       if (dir !== 'bullish' && dir !== 'bearish') return null;
       const buySide = dir === 'bullish';
       // 已结算条目优先读快照落盘值；旧快照无仓位字段时前端同规则补算（含单边下跌封顶）
@@ -393,6 +430,162 @@ export const GraphPanel = {
       return { rel: rel || 'independent', reason };
     }
 
+    // ── 事件链合成：整条链作为一个研判单元（一张目标带、一个结算日、一条串联线）──
+    // 关系语义（子条目相对前情）：override=以新代旧，前项全部被覆盖不再计入；
+    // reinforce/independent=幅度区间相加；weaken=前项 × 0.5 + 本条；多根（链首）各自求值后相加。
+    const chainPlan = computed(() => {
+      const grp = chainGroup.value;
+      if (!grp || !grp.multi) return null;
+      const members = grp.members;
+      const idSet = new Set(members.map((m) => m.id));
+      // 父节点：优先本条 chain 指向组内前情，否则从组内他条 chain_links 反查兜底
+      const parentOf = new Map();
+      for (const m of members) {
+        const rid = (m.chain || {}).related_verdict_id;
+        if (rid && rid !== m.id && idSet.has(rid)) { parentOf.set(m.id, rid); continue; }
+        for (const p of members) {
+          if (p.id !== m.id && (p.chain_links || []).some((l) => l.id === m.id)) { parentOf.set(m.id, p.id); break; }
+        }
+      }
+      const children = new Map();
+      const roots = [];
+      for (const m of members) {
+        const pid = parentOf.get(m.id);
+        if (pid) { if (!children.has(pid)) children.set(pid, []); children.get(pid).push(m); }
+        else roots.push(m);
+      }
+      // 防环：每条都有父节点（成环）时退化为全部并列根，不再沿链传递
+      if (!roots.length) { children.clear(); roots.push(...members); }
+      const rootIds = new Set(roots.map((m) => m.id));
+      const superseded = new Set();   // 被 override 取代、不计入合成的条目
+      const ownHas = new Map();       // 自身是否有合法幅度
+      const visit = (m, stack) => {
+        const rg = rangeOf(m);
+        ownHas.set(m.id, !!rg);
+        let cur = rg ? { lo: rg[0], hi: rg[1], ids: [m.id], has: true } : { lo: 0, hi: 0, ids: [], has: false };
+        if (stack.has(m.id)) return cur;
+        stack.add(m.id);
+        for (const c of (children.get(m.id) || [])) {
+          const cr = visit(c, stack);
+          const rel = relationOf(grp, c).rel;
+          if (rel === 'override') {
+            for (const id of cur.ids) superseded.add(id);
+            cur = cr;
+          } else if (rel === 'weaken') {
+            cur = { lo: cur.lo * 0.5 + cr.lo, hi: cur.hi * 0.5 + cr.hi, ids: cur.ids.concat(cr.ids), has: cur.has || cr.has };
+          } else {
+            cur = { lo: cur.lo + cr.lo, hi: cur.hi + cr.hi, ids: cur.ids.concat(cr.ids), has: cur.has || cr.has };
+          }
+        }
+        stack.delete(m.id);
+        return cur;
+      };
+      let tot = { lo: 0, hi: 0, has: false };
+      for (const r of roots) {
+        const res = visit(r, new Set());
+        tot = { lo: tot.lo + res.lo, hi: tot.hi + res.hi, has: tot.has || res.has };
+      }
+      // 锚点 = 链首建档日；结算日 = 链上最晚终局窗；观察窗 = 链上最早观察窗截止
+      const anchor = anchorOf(members[0], series.value);
+      let termT = null, obsDueT = null;
+      for (const m of members) {
+        const tt = toUTC(m.terminal_due_at || m.ferment_due_at);
+        const to = toUTC(m.due_at);
+        if (tt !== null && (termT === null || tt > termT)) termT = tt;
+        if (to !== null && (obsDueT === null || to < obsDueT)) obsDueT = to;
+      }
+      const dueT = termT !== null ? termT : obsDueT;
+      const kind = termT !== null ? 'terminal' : (obsDueT !== null ? 'observation' : '');
+      const lo = tot.has ? tot.lo : null, hi = tot.has ? tot.hi : null;
+      const direction = !tot.has ? 'neutral'
+        : (lo >= 0 && hi > 0 ? 'bullish' : (hi <= 0 && lo < 0 ? 'bearish' : 'neutral'));
+      let mag = null;
+      if (tot.has) {
+        const a0 = Math.abs(lo), b0 = Math.abs(hi);
+        const bandTxt = direction === 'neutral'
+          ? `${lo.toFixed(2)}% ~ ${hi.toFixed(2)}%`
+          : `${Math.min(a0, b0).toFixed(2)}% ~ ${Math.max(a0, b0).toFixed(2)}%`;
+        const move = direction === 'bullish' ? '涨' : direction === 'bearish' ? '跌' : '波动';
+        mag = { move, band: bandTxt, text: `预期${move} ${bandTxt}` };
+      }
+      let loP = null, hiP = null;
+      if (tot.has && anchor && anchor.close !== null) {
+        loP = anchor.close * (1 + lo / 100);
+        hiP = anchor.close * (1 + hi / 100);
+      }
+      let reason = '';
+      if (!tot.has) reason = '链上各条均未给合法幅度区间，链合成目标带缺席（不补造）';
+      else if (!anchor || anchor.close === null) reason = '无锚点收盘点位，无法换算目标点位';
+      else if (!kind) reason = '无结算窗日期';
+      else if (kind === 'observation') reason = '链上条目均无终局结算窗，带只延伸到最晚观察窗截止';
+      const remainingDays = dueT !== null ? Math.max(0, Math.ceil((dueT - todayT.value) / DAY)) : null;
+      // 合成看法：链上最新一条非空 combined_view（后写的覆盖前写的）
+      let combinedView = '';
+      for (let i = members.length - 1; i >= 0; i--) {
+        const cv = ((members[i].chain || {}).combined_view || '').trim();
+        if (cv) { combinedView = cv; break; }
+      }
+      // 链标题：成员 topic 去重串起来（如「OpenAI / 美国」）
+      const topics = [];
+      for (const m of members) {
+        const t = (m.topic || '').trim();
+        if (t && !topics.includes(t)) topics.push(t);
+      }
+      const title = topics.length ? topics.join(' / ') : eventName(members[members.length - 1]);
+      const nodeInfo = new Map();
+      const relCount = { override: 0, reinforce: 0, weaken: 0, independent: 0 };
+      for (const m of members) {
+        const rel = relationOf(grp, m);
+        const isRoot = rootIds.has(m.id);
+        nodeInfo.set(m.id, {
+          rel: rel.rel, reason: rel.reason || '', root: isRoot,
+          overridden: superseded.has(m.id), hasRange: !!ownHas.get(m.id), range: rangeOf(m),
+        });
+        if (!isRoot && relCount[rel.rel] !== undefined) relCount[rel.rel]++;
+      }
+      const counted = members.filter((m) => !superseded.has(m.id) && ownHas.get(m.id));
+      const overriddenCount = members.filter((m) => superseded.has(m.id)).length;
+      const ruleParts = [];
+      if (relCount.override) ruleParts.push(`覆盖 ×${relCount.override}（以新代旧，被覆盖项不计入）`);
+      if (relCount.reinforce) ruleParts.push(`增强 ×${relCount.reinforce}（幅度区间相加）`);
+      if (relCount.weaken) ruleParts.push(`削弱 ×${relCount.weaken}（前项减半后相加）`);
+      if (relCount.independent) ruleParts.push(`独立 ×${relCount.independent}（幅度区间相加）`);
+      const ruleText = `按事件链关系合成：${ruleParts.length ? ruleParts.join('，') : '同链并列'}；计入 ${counted.length} 条${overriddenCount ? `，已被覆盖 ${overriddenCount} 条` : ''}，结算日取链上最晚终局（${dueT !== null ? fromUTC(dueT) : '—'}）`;
+      return {
+        anchor, termT, obsDueT, dueT, kind, lo, hi, direction, mag, loP, hiP, reason,
+        remainingDays, combinedView, title, ruleText, members, nodeInfo, rootIds, superseded,
+        target: { mag, lo, hi, dueT, kind, reason, loP, hiP },
+      };
+    });
+
+    // 事件链卡：整条链成员一览（日期 + 链上位置 + 自身幅度），点一条只切换聚焦成员
+    const chainMembers = computed(() => {
+      const grp = chainGroup.value;
+      if (!grp) return [];
+      const plan = chainPlan.value;
+      const curId = entry.value ? entry.value.id : '';
+      return grp.members.map((m) => {
+        const rel = relationOf(grp, m);
+        const isCur = m.id === curId;
+        const ni = plan ? plan.nodeInfo.get(m.id) : null;
+        const rg = rangeOf(m);
+        let relText;
+        if (ni && ni.root) relText = '起链';
+        else relText = rel.rel === 'independent' ? '独立前情' : `${RELATION[rel.rel] || rel.rel}前情`;
+        if (ni && ni.overridden) relText = '已被覆盖';
+        return {
+          id: m.id, cur: isCur,
+          date: (m.created_at || '').slice(0, 10),
+          name: eventName(m),
+          verdict: m.verdict || '',
+          rel: relText,
+          overridden: !!(ni && ni.overridden),
+          amp: rg ? `${signed(rg[0])}% ~ ${signed(rg[1])}%` : '无幅度',
+          reason: rel.reason || '',
+        };
+      });
+    });
+
     // ── 里程碑：只来自台账真实字段；单条模式按事件链组合并整组条目 ──
     // 里程碑历史胜率：读后端已聚合的里程碑对账（同口径，仅有样本时显示，零编造）
     const phaseHit = (phase, e0) => {
@@ -408,32 +601,13 @@ export const GraphPanel = {
       const e = entry.value;
       if (!e) return [];
       const grp = chainGroup.value;
-      const members = grp ? grp.members : [e];
+      const plan = chainPlan.value;
       const raw = [];
       const push = (o) => { if (o.t !== null && o.t !== undefined) raw.push(o); };
-      const mtag = (m) => clip(m.topic || m.news_excerpt || m.id, 22);
-      for (const m of members) {
-        const isCur = m.id === e.id;
+      const mtag = (m) => clip(eventName(m), 22);
+      // 聚焦成员自己的决定性节点（下一节点 / 人工裁决）；链条的终局不再逐条画，统一归为一个链终局
+      const addFocused = (m) => {
         const created = toUTC(m.created_at);
-        // 当前条目的「建档」已由锚点竖线 + 标注表达，不再画旗标；旗标只留给决定性节点
-        if (!isCur) {
-          const rel = relationOf(grp, m);
-          const relTag = rel.rel === 'independent' ? '相关但独立' : `${RELATION[rel.rel] || rel.rel}前情`;
-          const relLabel = `链上 · ${rel.rel === 'independent' ? '独立' : (RELATION[rel.rel] || rel.rel)}`;
-          push({ id: `mem-${m.id}`, kind: 'chain', t: created,
-            label: relLabel, sub: m.topic || clip(m.news_excerpt, 14), color: C.chain,
-            memberId: m.id, memberTitle: mtag(m), memberRel: relTag, baseLabel: relLabel,
-            goto: m.id,
-            detail: {
-              标题: m.topic || clip(m.news_excerpt, 60),
-              判定: `${VERDICT[m.verdict] || m.verdict || '—'}${m.verdict_grade ? ' · ' + (GRADE[m.verdict_grade] || m.verdict_grade) : ''}`,
-              事件类型: (m.materiality && (m.materiality.event_label || m.materiality.event_type)) || '—',
-              重大性: m.materiality ? `${m.materiality.score} / ${m.materiality.threshold} 分` : '—',
-              链上关系: relTag + (rel.reason ? ' · ' + rel.reason : ''),
-              原文: clip(m.news_excerpt, 150),
-            } });
-        }
-        // 观察窗到期由斜纹区表达，不再单列旗标（过程观察 · 不计对错）
         const nn = m.next_node;
         if (nn && num(nn.in_days) !== null && nn.event) {
           const h = addHorizon(created, nn.in_days, nn.horizon_type, cal.value);
@@ -450,23 +624,76 @@ export const GraphPanel = {
             memberId: m.id, memberTitle: mtag(m), baseLabel: '人工裁决',
             detail: { 归属: mtag(m), 裁决: REVIEW[m.review.human_verdict] || m.review.human_verdict, 备注: m.review.note || '—', 时间: m.review.reviewed_at } });
         }
-        const term = toUTC(m.terminal_due_at || m.ferment_due_at);
-        const termHit = phaseHit('terminal', m);
-        const termLeft = m.terminal_days_left !== undefined && m.terminal_days_left !== null ? m.terminal_days_left : m.ferment_days_left;
-        if (term !== null) push({ id: `terminal-${m.id}`, kind: 'terminal', t: term, label: '终局结算', sub: termHit || `剩 ${termLeft} 天`,
-          color: C.due, memberId: m.id, memberTitle: mtag(m), baseLabel: '终局结算',
-          detail: { 归属: mtag(m), 兑现判据: clip((m.fermentation && m.fermentation.criteria) || '（未给判据）', 150),
-            窗口: m.fermentation ? `${m.fermentation.horizon_days} 自然日` : '—',
+      };
+      if (plan) {
+        // 事件链模式：整条链的所有成员都是链上的一个位置，按时间串成一串旗标（永不合并）；
+        // 目标带只画一条链合成带，终局只画链最晚的一个「链终局结算」
+        const relTagOf = (m) => {
+          const ni = plan.nodeInfo.get(m.id);
+          if (!ni) return '链上';
+          if (ni.root) return '起链';
+          return RELATION[ni.rel] || ni.rel || '链上';
+        };
+        for (const m of plan.members) {
+          const ni = plan.nodeInfo.get(m.id);
+          const rg = ni ? ni.range : rangeOf(m);
+          const rel = relationOf(grp, m);
+          const isCur = m.id === e.id;
+          const relName = ni && ni.root ? '起链（链上最早一条）' : `${RELATION[ni.rel] || ni.rel || '独立'}前情`;
+          push({ id: `mem-${m.id}`, kind: 'chain', t: toUTC(m.created_at),
+            label: `${VERDICT[m.verdict] || '—'} · ${relTagOf(m)}`,
+            sub: eventName(m), color: C.chain, mid: m.id, goto: m.id,
+            dim: !!(ni && ni.overridden),
+            detail: {
+              事件: eventName(m),
+              判定: `${VERDICT[m.verdict] || m.verdict || '—'}${m.verdict_grade ? ' · ' + (GRADE[m.verdict_grade] || m.verdict_grade) : ''}`,
+              预期幅度: rg ? `${signed(rg[0])}% ~ ${signed(rg[1])}%` : '未给幅度',
+              链上关系: relName + (rel.reason ? ' · ' + rel.reason : ''),
+              合成状态: ni && ni.overridden ? '已被后续事件覆盖（不计入链合成）' : (rg ? '计入链合成' : '无幅度（不纳入合成）'),
+              当前查看: isCur ? '是（聚焦条目）' : '否（点旗标切到该条）',
+              事件类型: (m.materiality && (m.materiality.event_label || m.materiality.event_type)) || '—',
+              原文: clip(m.news_excerpt, 150),
+            } });
+        }
+        addFocused(e);
+        if (plan.dueT !== null) {
+          const termLeft = plan.remainingDays !== null ? plan.remainingDays : '—';
+          const termHit = phaseHit('terminal', e);
+          push({ id: 'chain-term', kind: 'terminal', t: plan.dueT, label: '链终局结算',
+            sub: termHit || `剩 ${termLeft} 天`, color: C.due,
+            detail: {
+              涉及条目: plan.members.map((m) => eventName(m)).join('；'),
+              合成幅度: plan.mag ? plan.mag.text : '未给合法幅度区间',
+              合成目标点位: plan.loP !== null && plan.loP !== undefined ? `${price(plan.loP)} ~ ${price(plan.hiP)}` : '—',
+              最晚终局日: fromUTC(plan.dueT),
+              剩余: `${termLeft} 天`,
+              合成口径: plan.ruleText,
+              合成看法: plan.combinedView || '（链上尚未生成合成看法）',
+              历史区间命中: termHit ? `${termHit}（同口径）` : '尚无样本——终局窗到期后拉行情即可积累',
+              说明: '裁决与幅度对账只在终局日做；涨跌不等于判断对错，裁决权在人',
+            } });
+        }
+      } else {
+        // 单条（不在链上）：只画本条自己的下一节点 / 裁决 / 终局结算
+        addFocused(e);
+        const term = toUTC(e.terminal_due_at || e.ferment_due_at);
+        const termHit = phaseHit('terminal', e);
+        const termLeft = e.terminal_days_left !== undefined && e.terminal_days_left !== null ? e.terminal_days_left : e.ferment_days_left;
+        if (term !== null) push({ id: `terminal-${e.id}`, kind: 'terminal', t: term, label: '终局结算', sub: termHit || `剩 ${termLeft} 天`,
+          color: C.due, memberId: e.id, memberTitle: mtag(e), baseLabel: '终局结算',
+          detail: { 归属: mtag(e), 兑现判据: clip((e.fermentation && e.fermentation.criteria) || '（未给判据）', 150),
+            窗口: e.fermentation ? `${e.fermentation.horizon_days} 自然日` : '—',
             剩余: `${termLeft} 天`,
-            口径: m.caliber === 'terminal' ? '终局结算（主口径）' : '旧短期口径 reaction_v1',
+            口径: e.caliber === 'terminal' ? '终局结算（主口径）' : '旧短期口径 reaction_v1',
             历史区间命中: termHit ? `${termHit}（数据化，同口径）` : '尚无样本——终局窗到期后拉行情即可积累',
             说明: '裁决与幅度对账只在终局日做；涨跌不等于判断对错，裁决权在人' } });
       }
-      // 同日期同类的派生节点（下一节点/终局/裁决/同日链上事件）合并成一个旗标，避免链上多条挤成一团
+      // 同日期同类的派生节点（下一节点/终局/裁决）合并成一个旗标；事件链成员旗标是链上位置，永不合并
       const merged = [];
       const byKey = new Map();
       const titleOf = (x) => (x.memberRel ? `${x.memberTitle}（${x.memberRel}）` : x.memberTitle);
       for (const o of raw) {
+        if (o.kind === 'chain') { merged.push(o); continue; }
         const k = `${o.kind}|${o.t}`;
         const hit = byKey.get(k);
         if (!hit) {
@@ -478,7 +705,7 @@ export const GraphPanel = {
           hit._titles.push(titleOf(o));
           hit._subs.push(o.sub);
           const n = hit._titles.length;
-          hit.label = hit.kind === 'chain' ? `链上事件 ×${n}` : `${hit.baseLabel} ×${n}`;
+          hit.label = `${hit.baseLabel} ×${n}`;
           hit.sub = `${n} 条研判`;
           const uniq = [...new Set(hit._subs)];
           hit.detail = { ...hit.detail, 涉及条目: hit._titles.join('；'),
@@ -729,8 +956,9 @@ export const GraphPanel = {
       const out = { obs: null, pending: null, todayX: null, termX: null, future: null };
       if (!view.compare && (!e || !a)) return out;
       const clampX = (t) => Math.max(P.x0, Math.min(P.x1, X(t)));
-      const obs = e ? toUTC(e.due_at) : null;
-      const term = e ? toUTC(e.terminal_due_at || e.ferment_due_at) : null;
+      const plan = chainPlan.value;
+      const obs = plan ? plan.obsDueT : (e ? toUTC(e.due_at) : null);
+      const term = plan ? plan.termT : (e ? toUTC(e.terminal_due_at || e.ferment_due_at) : null);
       // 观察窗/结算线是单条口径，对比模式下不画（每条带自己的右端即其结算日）
       if (!view.compare && a && obs !== null && term !== null && obs > a.t && obs < term) {
         const x1 = clampX(a.t), x2 = clampX(obs);
@@ -774,6 +1002,39 @@ export const GraphPanel = {
       return out;
     });
 
+    // 事件链串联线：按成员时间顺序把链上旗标卡片连起来；水平不重叠走「右边→左边」折线，
+    // 水平重叠（同日/邻进被错行）就从两卡行间的缝隙垂直穿过，保证整条链在图上是一串
+    const chainTrailLinks = computed(() => {
+      const plan = chainPlan.value;
+      if (!plan || view.compare || !view.miles) return [];
+      const fmap = new Map(flags.value.filter((f) => f.kind === 'chain').map((f) => [f.mid, f]));
+      const seq = plan.members.map((m) => fmap.get(m.id)).filter(Boolean);
+      const out = [];
+      for (let i = 0; i < seq.length - 1; i++) {
+        const a = seq[i], b = seq[i + 1];
+        const ax1 = a.bx + a.w;
+        let d;
+        if (b.bx >= ax1 + 2) {
+          if (Math.abs(b.y - a.y) < 1) d = `M${ax1.toFixed(1)},${a.y} L${b.bx.toFixed(1)},${b.y}`;
+          else {
+            const mx = (ax1 + b.bx) / 2;
+            d = `M${ax1.toFixed(1)},${a.y} L${mx.toFixed(1)},${a.y} L${mx.toFixed(1)},${b.y} L${b.bx.toFixed(1)},${b.y}`;
+          }
+        } else if (Math.abs(b.y - a.y) < 1) {
+          d = `M${a.bx.toFixed(1)},${a.y} L${(b.bx + b.w).toFixed(1)},${b.y}`;
+        } else {
+          const acx = a.bx + a.w / 2, bcx = b.bx + b.w / 2;
+          const down = b.y > a.y;
+          const y1 = down ? a.y + 11 : a.y - 11;
+          const y2 = down ? b.y - 11 : b.y + 11;
+          const my = (y1 + y2) / 2;
+          d = `M${acx.toFixed(1)},${y1} L${acx.toFixed(1)},${my.toFixed(1)} L${bcx.toFixed(1)},${my.toFixed(1)} L${bcx.toFixed(1)},${y2}`;
+        }
+        out.push({ id: `${a.mid}>${b.mid}`, d });
+      }
+      return out;
+    });
+
     // ── 走向摘要（只给点位与相对锚点累计，不给当日涨跌幅）──
     const stats = computed(() => {
       const a = anchor.value, tg = target.value;
@@ -810,7 +1071,8 @@ export const GraphPanel = {
         return out;
       }
       const grp = chainGroup.value;
-      if (grp && grp.multi) out.push({ tone: 'info', text: `当前条目属于事件链组（共 ${grp.members.length} 条）：整条链的里程碑已合并画在同一张时间线里；点链上旗标或在「研判条目」里切到链上其他条，图不变。` });
+      const plan = chainPlan.value;
+      if (grp && grp.multi) out.push({ tone: 'info', text: `当前是事件链（共 ${grp.members.length} 条）：图上把整条链按时间串起来，目标带按链关系合成一条（${plan ? plan.ruleText : ''}）。点链上旗标或在下方「事件链」里切换聚焦成员，链的合成目标不变。` });
       if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），走势与目标带对照仅供界面验证，不可当实证。到「数据层 · 行情每日登记」补真实收盘。' });
       if (tg && tg.reason) out.push({ tone: 'warn', text: tg.reason });
       if (a && a.close === null) out.push({ tone: 'warn', text: '该条研判取不到锚点收盘点位，目标带与累计变化缺席（不编造点位）。' });
@@ -896,6 +1158,14 @@ export const GraphPanel = {
       loading.value = false;
     }
     function select(id) { focusId.value = ''; selectedId.value = id; pinned.value = null; hover.value = null; resetView(); }
+    // 选「事件链」：一条链就是一个选项，默认聚焦链上最新成员（代表当前链状态）
+    function selectChain(key) {
+      const g = chainGroups.value.find((x) => x.key === key || x.members.some((m) => m.id === key));
+      if (!g) return;
+      const t = g.multi ? g.members[g.members.length - 1] : g.members[0];
+      if (t && t.id !== selectedId.value) select(t.id);
+      else resetView();
+    }
     function resetView() {
       const a = autoDomain.value;
       // 全量跨度超上限时不能沿用全量中心：一年行情 + 240 天上限会把锚点/目标带甩出视野。
@@ -1084,7 +1354,19 @@ export const GraphPanel = {
       else if (k === 'Escape') { pinned.value = null; }
     }
     function pickFlag(id) { pinned.value = pinned.value && pinned.value.id === id ? null : { kind: 'flag', id }; }
-    function gotoEntry(id) { if (entries.value.some((e) => e.id === id)) select(id); }
+    function gotoEntry(id) {
+      const t = entries.value.find((e) => e.id === id);
+      if (!t) return;
+      const cur = chainGroup.value;
+      const tg = chainGroups.value.find((g) => g.members.some((m) => m.id === id));
+      if (cur && tg && cur.key === tg.key && cur.multi) {
+        // 同一条事件链内切换聚焦成员：合成目标带与串联线不变，不重置视野
+        focusId.value = '';
+        selectedId.value = id;
+        pinned.value = null;
+        hover.value = null;
+      } else select(id);
+    }
     function gotoData() { gotoPanel('datalayer'); }
 
     // ── 导出：把当前状态（视野/开关/线宽）序列化成立体 SVG，内联样式不依赖外部 CSS ──
@@ -1114,7 +1396,7 @@ export const GraphPanel = {
       };
       clone.appendChild(mk(VBH + 26, view.compare
         ? `研判时间线 · 对比 ${compareRows.value.length} 条目标带`
-        : `研判时间线 · ${e.topic || clip(e.news_excerpt, 40) || e.id || ''}`, C.text, 15, '600'));
+        : `研判时间线 · ${chainPlan.value ? '事件链 · ' + clip(chainPlan.value.title, 50) : (e.id ? clip(eventName(e), 60) : '')}`, C.text, 15, '600'));
       clone.appendChild(mk(VBH + 48,
         `${fromUTC(domain.value.t0)} → ${fromUTC(domain.value.t1)} · 锚点 ${view.compare ? compareAnchors.value.map((x) => `${x.date} ${price(x.close)}`).join(' / ') : `${stats.value.anchorDate} ${price(stats.value.anchorClose)}`} · `
         + `数据源 ${source.value === 'user_feed' ? '用户每日 feed' : source.value === 'mock' ? 'MOCK 演示' : '无'} · 导出 ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`,
@@ -1129,7 +1411,7 @@ export const GraphPanel = {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `研判时间线_${(e.topic || e.id || 'export').replace(/[\\/:*?"<>|\s]+/g, '_')}_${fromUTC(Date.now())}.svg`;
+      a.download = `研判时间线_${(e.id ? clip(eventName(e), 24) : 'export').replace(/[\\/:*?"<>|\s]+/g, '_')}_${fromUTC(Date.now())}.svg`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
       toast('已导出当前状态的 SVG', 'success');
@@ -1151,7 +1433,23 @@ export const GraphPanel = {
     onMounted(() => { if (!entries.value.length) loadAll(); });
     onBeforeUnmount(() => { drag = null; });
 
-    const optionLabel = (e) => `${(e.created_at || '').slice(0, 10)} · ${clip(e.topic || e.news_excerpt || e.id, 22)} · ${VERDICT[e.verdict] || '—'}`;
+    const optionLabel = (e) => `${(e.created_at || '').slice(0, 10)} · ${clip(eventName(e), 30)} · ${VERDICT[e.verdict] || '—'}`;
+    // 下拉按「事件链」为单位：一条链一个选项（成员事件名去重串起来，如「OpenAI / 美国」）
+    const selectedGroupKey = computed(() => {
+      const grp = chainGroup.value;
+      return grp && grp.multi ? grp.key : selectedId.value;
+    });
+    const groupLabel = (g) => {
+      if (!g.multi) return optionLabel(g.members[0]);
+      const topics = [];
+      for (const m of g.members) {
+        const t = (m.topic || '').trim();
+        if (t && !topics.includes(t)) topics.push(t);
+      }
+      const name = topics.length ? topics.join(' / ') : clip(eventName(g.members[g.members.length - 1]), 24);
+      const start = (g.members[0].created_at || '').slice(5, 10);
+      return `事件链 ${g.members.length} 条 · ${clip(name, 26)}（${start} 起）`;
+    };
     const verdictTone = (v) => (v === 'bullish' ? 'up' : v === 'bearish' ? 'down' : 'flat');
 
     // 手段 chips：建档时落盘的 judgment_trace（旧条目缺失时隐藏，不补造）
@@ -1179,6 +1477,8 @@ export const GraphPanel = {
       return [dims ? `${dims} 维影响` : '', sigs ? `${sigs} 条信号` : ''].filter(Boolean).join(' · ');
     });
     const chainSummary = computed(() => {
+      const grp = chainGroup.value;
+      if (grp && grp.multi) return `事件链 · ${grp.members.length} 条`;
       const e = entry.value;
       if (!e) return '';
       const n = (e.chain ? 1 : 0) + ((e.chain_links || []).length);
@@ -1187,7 +1487,7 @@ export const GraphPanel = {
 
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
-      series, anchor, target, milestones, chainGroups, chainGroup, flags, pts, pathPre, pathPost, pathArea, band, regions,
+      series, anchor, target, milestones, chainGroups, chainGroup, chainPlan, chainTrailLinks, chainMembers, flags, pts, pathPre, pathPost, pathArea, band, regions,
       volInfo, volumeBars, fmtVol,
       compareIds, cmpOpen, compareRows, compareBands, compareAnchors, compareMixed, compareAnchorMixed,
       focusId, sameDayDate, lastSeries,
@@ -1197,9 +1497,9 @@ export const GraphPanel = {
       domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
       crossX, crossY, source, isMock, todayT, lastPost,
       showGuide, moreOpen, showImpact, showChain,
-      loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
-      pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, verdictTone, meansChips,
-      fromUTC, md, price, signed, clip, VERDICT, GRADE, RELATION, REVIEW, DIMS,
+      loadAll, select, selectChain, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
+      pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, groupLabel, selectedGroupKey, verdictTone, meansChips,
+      fromUTC, md, price, signed, clip, eventName, newsHead, VERDICT, GRADE, RELATION, REVIEW, DIMS,
       bandOn: computed(() => view.band), milesOn: computed(() => view.miles),
     };
   },
@@ -1228,13 +1528,8 @@ export const GraphPanel = {
         <div class="gp-ctl-row gp-ctl-pick">
           <label class="gp-ctl gp-ctl-entry" v-if="!view.compare">
             <span class="gp-ctl-k">研判条目</span>
-            <select class="input" :value="selectedId" @change="select($event.target.value)">
-              <template v-for="g in chainGroups" :key="g.key">
-                <optgroup v-if="g.multi" :label="'事件链 · ' + g.members.length + ' 条'">
-                  <option v-for="e in g.members" :key="e.id" :value="e.id">{{ optionLabel(e) }}</option>
-                </optgroup>
-                <option v-else :value="g.members[0].id">{{ optionLabel(g.members[0]) }}</option>
-              </template>
+            <select class="input" :value="selectedGroupKey" @change="selectChain($event.target.value)">
+              <option v-for="g in chainGroups" :key="g.key" :value="g.multi ? g.key : g.members[0].id">{{ groupLabel(g) }}</option>
             </select>
           </label>
           <div class="gp-ctl gp-ctl-entry" v-else>
@@ -1267,7 +1562,7 @@ export const GraphPanel = {
                   <input type="checkbox" :checked="compareIds.includes(e.id)" @change="onCmpToggle(e.id, $event)">
                   <i :style="{ background: compareIds.includes(e.id) ? colorOf(e.id) : 'transparent' }"></i>
                   <span class="gp-cmp-opt-main">
-                    <b>{{ clip(e.topic || e.news_excerpt || e.id, 30) }}</b>
+                    <b :title="eventName(e)">{{ clip(eventName(e), 30) }}</b>
                     <small>{{ (e.created_at || '').slice(0, 10) }} · {{ regionOf(e) }} · {{ e.caliber === 'terminal' ? '终局口径' : '旧短期口径' }}</small>
                   </span>
                   <span class="gp-vbadge" :class="verdictTone(e.verdict)">{{ VERDICT[e.verdict] || '—' }}</span>
@@ -1332,7 +1627,7 @@ export const GraphPanel = {
             <div class="gp-rule"><i class="gp-rule-sw band"></i>
               <div><b>目标点位带（琥珀带）</b><p>锚点 × (1 + 预期幅度区间)，从建档日横向延伸到结算日；带右端即结算日。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw flag"></i>
-              <div><b>里程碑旗标（顶部）</b><p>决定性节点：下一节点 / 人工裁决 / 终局结算 / 事件链前情。点旗标看判据与依据。</p></div></div>
+              <div><b>里程碑旗标（顶部）</b><p>决定性节点：下一节点 / 人工裁决 / 终局结算。事件链会把整条链的成员旗标串成一串，目标带按链上关系合成一条（覆盖/增强/削弱/独立）。点旗标看判据与依据。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw trade"></i>
               <div><b>买卖点（可选开关）</b><p>三角 = 锚点进场，虚线 = 区间远端出场；仓位 = 70% × 强度 × 置信度。规则推导，可能错。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw hatch"></i>
@@ -1417,7 +1712,7 @@ export const GraphPanel = {
               <polygon :points="band.poly" fill="url(#gpBand)"></polygon>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yh" :y2="band.yh" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
               <line :x1="band.xa" :x2="band.xb" :y1="band.yl" :y2="band.yl" :stroke="C.bandEdge" stroke-width="1.4" stroke-dasharray="6 4"></line>
-              <text v-if="!(tradeMarks && tradeMarks.buySide)" :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">目标带 {{ price(band.loP) }} ~ {{ price(band.hiP) }}</text>
+              <text v-if="!(tradeMarks && tradeMarks.buySide)" :x="band.xb - 6" :y="band.yh - 7" :fill="C.band" font-size="11" text-anchor="end" font-weight="600">{{ chainPlan ? '链合成目标带' : '目标带' }} {{ price(band.loP) }} ~ {{ price(band.hiP) }}</text>
             </g>
 
             <!-- 多条对比：每条一个目标带（各自锚点→各自结算日），真实走向仍只有一条 -->
@@ -1452,7 +1747,7 @@ export const GraphPanel = {
                     :y1="P.y0" :y2="P.y1" :stroke="C.anchor" stroke-width="1.2" stroke-dasharray="4 4" opacity=".75"></line>
               <circle :cx="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0)" :cy="P.py1 - (anchor.close - yDomain.v0) / (yDomain.v1 - yDomain.v0) * (P.py1 - P.y0)"
                       r="6" :fill="C.bg" :stroke="C.anchor" stroke-width="2.4"></circle>
-              <text :x="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0) + 8" :y="P.y0 + 16" :fill="C.anchor" font-size="11" font-weight="600">建档 {{ md(anchor.t) }} · {{ price(anchor.close) }}</text>
+              <text :x="P.x0 + (anchor.t - domain.t0) / (domain.t1 - domain.t0) * (P.x1 - P.x0) + 8" :y="P.y0 + 16" :fill="C.anchor" font-size="11" font-weight="600">{{ chainPlan ? '链起点' : '建档' }} {{ md(anchor.t) }} · {{ price(anchor.close) }}</text>
             </g>
             <!-- 对比锚点：放在真实走向与数据点之后画（避免锚点圆被数据点盖住）；文字按 lane 错行 -->
             <g v-if="view.compare">
@@ -1483,11 +1778,16 @@ export const GraphPanel = {
               </g>
             </g>
 
+            <!-- 事件链串联线：把链上成员旗标按时间连成一串 -->
+            <g v-if="chainTrailLinks.length" class="gp-trail">
+              <path v-for="l in chainTrailLinks" :key="l.id" :d="l.d" fill="none" :stroke="C.chain" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".8"></path>
+            </g>
+
             <!-- 里程碑旗标（22px 紧凑双行；同行拥挤时右移并画引线，不叠压） -->
-            <g v-for="m in flags" :key="m.id" class="gp-flag" :class="{ active: pinned && pinned.id === m.id }" @click.stop="pickFlag(m.id)">
+            <g v-for="m in flags" :key="m.id" class="gp-flag" :class="{ active: pinned && pinned.id === m.id }" :opacity="m.dim ? 0.5 : 1" @click.stop="pickFlag(m.id)">
               <line :x1="m.x" :x2="m.x" :y1="m.y + 16" :y2="P.y1" :stroke="m.color" stroke-width="1" stroke-dasharray="2 5" opacity=".28"></line>
               <line v-if="Math.abs(m.dx - m.x) > 2" :x1="m.x" :x2="m.dx" :y1="m.y + 11" :y2="m.y + 11" :stroke="m.color" stroke-width="1" opacity=".55"></line>
-              <rect :x="m.bx" :y="m.y - 11" :width="m.w" height="22" rx="6" :fill="C.plot" :stroke="m.color" stroke-width="1.2" opacity=".96"></rect>
+              <rect :x="m.bx" :y="m.y - 11" :width="m.w" height="22" rx="6" :fill="C.plot" :stroke="m.color" stroke-width="1.2" :stroke-dasharray="m.dim ? '4 3' : null" opacity=".96"></rect>
               <rect :x="m.bx" :y="m.y - 11" width="3" height="22" rx="1.5" :fill="m.color"></rect>
               <text :x="m.bx + 9" :y="m.y - 2" :fill="C.text" font-size="11" font-weight="600">{{ m.label }}</text>
               <text :x="m.bx + 9" :y="m.y + 8.5" :fill="C.text3" font-size="9.5">{{ md(m.t) }} · {{ clip(m.sub, 12) }}</text>
@@ -1556,7 +1856,7 @@ export const GraphPanel = {
                 <td>
                   <div class="gp-cmp-topic">
                     <i :style="{ background: r.color }"></i>
-                    <div><b>{{ r.e.topic || clip(r.e.news_excerpt, 26) }}</b><small>{{ (r.e.created_at || '').slice(0, 10) }} · {{ regionOf(r.e) }} · {{ r.e.materiality && r.e.materiality.event_label ? r.e.materiality.event_label : '—' }}</small></div>
+                    <div><b :title="eventName(r.e)">{{ eventName(r.e) }}</b><small>{{ (r.e.created_at || '').slice(0, 10) }} · {{ regionOf(r.e) }} · {{ r.e.materiality && r.e.materiality.event_label ? r.e.materiality.event_label : '—' }}</small></div>
                   </div>
                 </td>
                 <td><span class="gp-vbadge" :class="verdictTone(r.e.verdict)">{{ VERDICT[r.e.verdict] || '—' }}</span><small class="gp-cmp-cal">{{ r.e.caliber === 'terminal' ? '终局' : '旧短期' }}</small></td>
@@ -1577,7 +1877,29 @@ export const GraphPanel = {
 
       <div class="gp-cards" v-if="!view.compare">
         <div class="gp-card gp-verdict" v-if="entry">
-          <div class="gp-card-k">研判结论</div>
+          <div class="gp-card-k">{{ chainPlan ? '事件链 · 合成结论' : '研判结论' }}</div>
+          <template v-if="chainPlan">
+            <div class="gp-vrow">
+              <span class="gp-vbadge" :class="verdictTone(chainPlan.direction)">{{ VERDICT[chainPlan.direction] || '—' }}</span>
+              <span class="gp-cal gp-cal-chain">链合成</span>
+              <span class="gp-cal">{{ chainPlan.members.length }} 条事件</span>
+            </div>
+            <div class="gp-topic">{{ chainPlan.title }}</div>
+            <div class="gp-chain-view" v-if="chainPlan.combinedView"><span>合成看法</span>{{ chainPlan.combinedView }}</div>
+            <div class="gp-kv"><span>当前查看</span><b class="gp-dim">{{ eventName(entry) }}</b></div>
+            <div class="gp-means" v-if="meansChips.length">
+              <span v-for="c in meansChips" :key="c.label" class="gp-mean-chip" :class="c.tone">{{ c.label }}</span>
+            </div>
+            <div class="gp-kv"><span>合成幅度</span><b>{{ target && target.mag ? target.mag.text : '未给合法幅度区间' }}</b></div>
+            <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
+            <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 链起点</b></div>
+            <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.targetLabel }}</span><b :class="trade.buySide ? 'gp-down' : 'gp-up'">{{ price(trade.targetP) }}</b></div>
+            <div class="gp-kv" v-if="trade && view.trades"><span>建议仓位</span><b>{{ trade.posPct }}% · {{ trade.posTier }}（按聚焦条目）</b></div>
+            <div class="gp-kv"><span>最晚结算</span><b>{{ target && target.dueT !== null ? fromUTC(target.dueT) : '—' }}</b></div>
+            <div class="gp-kv"><span>剩余</span><b>{{ chainPlan.remainingDays !== null ? chainPlan.remainingDays + ' 天' : '—' }}</b></div>
+            <div class="gp-kv"><span>合成规则</span><b class="gp-dim">{{ chainPlan.ruleText }}</b></div>
+          </template>
+          <template v-else>
           <div class="gp-vrow">
             <span class="gp-vbadge" :class="verdictTone(entry.verdict)">{{ VERDICT[entry.verdict] || entry.verdict || '—' }}</span>
             <span class="gp-grade" v-if="entry.verdict_grade">{{ GRADE[entry.verdict_grade] || entry.verdict_grade }}</span>
@@ -1586,7 +1908,7 @@ export const GraphPanel = {
           <div class="gp-means" v-if="meansChips.length">
             <span v-for="c in meansChips" :key="c.label" class="gp-mean-chip" :class="c.tone">{{ c.label }}</span>
           </div>
-          <div class="gp-topic">{{ entry.topic || clip(entry.news_excerpt, 40) }}</div>
+          <div class="gp-topic">{{ eventName(entry) }}</div>
           <div class="gp-kv"><span>预期幅度</span><b>{{ target && target.mag ? target.mag.text : '未给幅度区间' }}</b></div>
           <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
           <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 建档锚点</b></div>
@@ -1596,6 +1918,7 @@ export const GraphPanel = {
           <div class="gp-kv" v-if="tradeWinRate && view.trades"><span>推荐胜率</span><b class="gp-amber">{{ tradeWinRate }}</b></div>
           <div class="gp-kv"><span>结算日</span><b>{{ target && target.dueT !== null ? fromUTC(target.dueT) : '—' }}</b></div>
           <div class="gp-kv"><span>剩余</span><b>{{ entry.terminal_days_left !== undefined && entry.terminal_days_left !== null ? entry.terminal_days_left + ' 天' : (entry.days_left !== undefined && entry.days_left !== null ? entry.days_left + ' 天（观察窗）' : '—') }}</b></div>
+          </template>
         </div>
 
         <div class="gp-card">
@@ -1636,18 +1959,20 @@ export const GraphPanel = {
           </div>
         </div>
 
-        <div class="gp-card" :class="{ 'gp-card-wide': showChain }" v-if="entry && (entry.chain || (entry.chain_links && entry.chain_links.length))">
+        <div class="gp-card" :class="{ 'gp-card-wide': showChain }" v-if="chainMembers.length > 1">
           <button class="gp-card-k gp-card-toggle" @click="showChain = !showChain" :aria-expanded="showChain">
             <span>事件链</span>
             <span class="gp-card-sum" v-if="chainSummary">{{ chainSummary }}</span>
             <span class="gp-caret" :class="{ open: showChain }">▾</span>
           </button>
           <div v-show="showChain">
-            <button class="gp-chain" v-if="entry.chain" @click="gotoEntry(entry.chain.related_verdict_id)">
-              <i :style="{ background: C.chain }"></i>前情 · {{ RELATION[entry.chain.relation] || entry.chain.relation }}
-            </button>
-            <button class="gp-chain" v-for="l in (entry.chain_links || [])" :key="l.id" @click="gotoEntry(l.id)">
-              <i :style="{ background: C.chain }"></i>关联 · {{ RELATION[l.relation] || l.relation }}
+            <button v-for="c in chainMembers" :key="c.id" class="gp-chain" :class="{ cur: c.cur, over: c.overridden }"
+                    :title="c.reason || c.name" @click="!c.cur && gotoEntry(c.id)">
+              <i :style="{ background: c.cur ? 'transparent' : (c.overridden ? 'var(--text3)' : C.chain) }"></i>
+              <span class="gp-chain-date">{{ c.date }}</span>
+              <span class="gp-chain-rel">{{ c.rel }}</span>
+              <span class="gp-chain-name">{{ c.name }}<small class="gp-chain-amp">{{ c.amp }}</small></span>
+              <span class="gp-vbadge" :class="verdictTone(c.verdict)">{{ VERDICT[c.verdict] || '—' }}</span>
             </button>
           </div>
         </div>
