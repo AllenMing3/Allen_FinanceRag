@@ -279,6 +279,28 @@
 .vd-seg-llm { background: var(--accent); }
 .vd-focus-means { font-size: var(--fs-1); color: var(--text2); margin-top: 6px; line-height: 1.7; }
 
+/* ── 精简重构：提示条 / 图标按钮 / 卡片内联关联 / 折叠对账表 / 工作台关联区 ── */
+.vd-chain-hint { font-size: var(--fs-1); color: var(--text2); line-height: 1.6; padding: 5px 10px; margin-bottom: 8px; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--radius-sm); }
+.vd-chain-hint b { color: var(--text); }
+.vd-icon-btn { padding: 3px 8px; opacity: .8; }
+.vd-icon-btn:hover:not(:disabled) { opacity: 1; }
+.vd-card-chain { font-size: var(--fs-1); color: var(--text2); white-space: nowrap; }
+.vd-card-chain-muted { color: var(--text3); }
+.vd-card-link-cta { padding: 2px 9px; }
+.vd-card-link-cta:hover { background: rgba(108,140,255,.14); }
+.vd-link-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 14px 10px 32px; margin: 0; border-top: 1px dashed var(--border); background: var(--surface2); }
+.vd-link-inline .vd-link-target { flex: 1 1 220px; }
+.vd-link-inline .vd-link-reason { flex: 1 1 180px; }
+.vd-set-details .vd-set-head { cursor: pointer; user-select: none; margin-bottom: 0; list-style: none; }
+.vd-set-details .vd-set-head::-webkit-details-marker { display: none; }
+.vd-set-details .vd-set-head::before { content: '▸'; color: var(--text3); }
+.vd-set-details[open] .vd-set-head::before { content: '▾'; }
+.vd-set-details[open] .vd-set-head { margin-bottom: 6px; }
+.vd-meta-sub { margin-top: 2px; color: var(--text3); }
+.vd-focus-linked { font-size: var(--fs-1); color: var(--text3); line-height: 1.7; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.vd-focus-link { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.vd-focus-link .vd-link-inline { padding: 8px 0 0; border-top: none; background: none; }
+
 @media (max-width: 1100px) {
   .vd-focus-grid, .vd-body-grid { grid-template-columns: minmax(0,1fr); }
 }
@@ -287,6 +309,7 @@
   .vd-console-count strong { font-size: 28px; }
   .vd-card-title { white-space: normal; }
   .vd-card-sub { padding-left: 14px; }
+  .vd-link-inline { padding-left: 14px; }
   .vd-focus-btns { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); }
   .vd-story-body { padding: 0 8px; }
   .vd-edge { margin-left: 8px; }
