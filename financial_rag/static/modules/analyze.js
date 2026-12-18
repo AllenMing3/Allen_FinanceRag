@@ -83,6 +83,15 @@ export const AnalyzePanel = {
     // AI/芯片热门四条：国内/国际 × 利好/利空 各 1 条，点卡片自动填入
     const hot = reactive({ loading: false, error: '', slots: [], date: '', window: '' });
     const hotPickKey = ref('');
+    // 新闻源接口只返回平台概要（非全文）：记录本次填入的概要，提示用户补全原文
+    const hotFill = ref(null);   // { key, url, chars, source, label }
+    // 输入仍是刚填入的概要（未明显补入全文）→ 显示警示；粘贴全文后提示自动消失
+    const hotFillDraft = computed(() => {
+      const f = hotFill.value;
+      if (!f) return false;
+      const cur = newsText.value.trim().length;
+      return cur > 0 && cur <= f.chars + 30;
+    });
 
     // ── 学习历史 ──
     const history = reactive({ count: 0, items: [] });
@@ -110,6 +119,9 @@ export const AnalyzePanel = {
     async function analyzeNews() {
       const text = newsText.value.trim();
       if (!text || newsLoading.value) return;
+      if (hotFillDraft.value) {
+        toast(`当前只是平台概要 ${text.length} 字，不是新闻全文；建议点「原文 ↗」补全后再分析`, 'warning');
+      }
       newsLoading.value = true;
       newsResult.value = null;
       newsError.value = '';
@@ -156,13 +168,16 @@ export const AnalyzePanel = {
       newsRegion.value = s.region;
       const title = (it.title || '').trim();
       const body = (it.content || '').trim();
-      newsText.value = title + (body && body !== title ? '\n\n' + body : '');
-      toast(`已填入「${s.label}」新闻，可直接点开始分析`, 'success');
+      const text = title + (body && body !== title ? '\n\n' + body : '');
+      newsText.value = text;
+      hotFill.value = { key: s.key, url: it.url || '', chars: text.length, source: it.source || '', label: s.label || '' };
+      toast(`已填入「${s.label}」标题+概要（${text.length} 字，非全文）；建议点「原文 ↗」补全全文再分析`, 'warning');
     }
 
     function clearNews() {
       newsText.value = '';
       hotPickKey.value = '';
+      hotFill.value = null;
     }
 
     async function loadHistory() {
@@ -326,7 +341,7 @@ export const AnalyzePanel = {
     };
     return {
       newsText, newsQuery, newsRegion, newsLoading, newsStep, newsResult, newsError, analyzeNews, clearNews,
-      hot, hotPickKey, loadHot, pickHot,
+      hot, hotPickKey, hotFill, hotFillDraft, loadHot, pickHot,
       history, historyError, loadHistory,
       IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS,
       sOf, magOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
@@ -357,22 +372,31 @@ export const AnalyzePanel = {
             <span v-if="hot.date" class="az-hot-meta">{{ hot.window }} · 国内/国际 × 利好/利空 各 1 条 · 点卡片自动填入下方 ↧</span>
             <span v-else class="az-hot-meta">一键抓当天 AI / 芯片 / 算力方向最热新闻：国内·利好 / 国内·利空 / 国际·利好 / 国际·利空，各挑 1 条，点卡片自动填入</span>
           </div>
+          <div class="az-hot-note">⚠️ 抓取接口只返回<b>标题 + 平台概要（通常几十字）</b>，不是新闻全文。点卡片填入后，请点「原文 ↗」看完整报道，把全文粘贴替换到下方再分析，结论才不易失真。</div>
           <div v-if="hot.error" class="az-hot-err"><span class="tag tag-fail">Error</span> {{ hot.error }}</div>
           <div v-if="hot.slots.length" class="az-hot-grid">
-            <button v-for="s in hot.slots" :key="s.key" type="button" class="az-hot-card" :class="[s.item ? 'az-hot-' + s.sentiment : 'az-hot-empty', { on: hotPickKey === s.key }]" :disabled="!s.item" :title="s.item ? (s.item.heat_why || '') : ''" @click="pickHot(s)">
+            <div v-for="s in hot.slots" :key="s.key" class="az-hot-card" :class="[s.item ? 'az-hot-' + s.sentiment : 'az-hot-empty', { on: hotPickKey === s.key }]" :role="s.item ? 'button' : null" :tabindex="s.item ? 0 : -1" :title="s.item ? (s.item.heat_why || '') : ''" @click="s.item && pickHot(s)" @keydown.enter.self="s.item && pickHot(s)">
               <span class="az-hot-tag"><i class="az-hot-dot" :class="s.sentiment"></i>{{ s.label }}<em v-if="s.item" class="az-hot-heat">🔥 {{ s.item.heat }}</em></span>
               <template v-if="s.item">
                 <span class="az-hot-title">{{ s.item.title }}</span>
-                <span class="az-hot-sub">{{ s.item.source }} · {{ (s.item.publish_time || '').slice(5, 16) }}</span>
+                <span class="az-hot-foot">
+                  <span class="az-hot-sub">{{ s.item.source }} · {{ (s.item.publish_time || '').slice(5, 16) }}</span>
+                  <a v-if="s.item.url" class="az-hot-origin" :href="s.item.url" target="_blank" rel="noopener noreferrer" title="打开原报道看全文" @click.stop>原文 ↗</a>
+                </span>
               </template>
               <span v-else class="az-hot-none">{{ s.reason }}</span>
-            </button>
+            </div>
           </div>
         </div>
-        <textarea class="input az-news-input" v-model="newsText" rows="6" placeholder="粘贴新闻全文，或点上方热门卡片自动填入..." @keydown.ctrl.enter="analyzeNews" @keydown.meta.enter="analyzeNews"></textarea>
+        <textarea class="input az-news-input" v-model="newsText" rows="6" placeholder="粘贴新闻全文（比标题+概要准得多），或点上方热门卡片自动填入标题+概要..." @keydown.ctrl.enter="analyzeNews" @keydown.meta.enter="analyzeNews"></textarea>
         <div class="az-input-meta">
           <span>{{ newsText.trim().length ? newsText.trim().length + ' 字 · Ctrl + Enter 快速分析' : '等待输入新闻全文' }}</span>
           <button v-if="newsText" type="button" class="az-input-clear" @click="clearNews">清空</button>
+        </div>
+        <div v-if="hotFillDraft" class="az-hot-fill-note">
+          ⚠️ 当前填入的是平台概要（{{ hotFill.chars }} 字），<b>不是新闻全文</b>，直接分析容易失真。
+          <a v-if="hotFill.url" class="az-hot-origin" :href="hotFill.url" target="_blank" rel="noopener noreferrer">打开原文 ↗</a>
+          读完把正文粘贴替换到上方输入框，再点「开始分析」。
         </div>
         <div class="az-run-row">
           <input class="input" v-model="newsQuery" placeholder="补充说明（可选）：想重点看什么" />

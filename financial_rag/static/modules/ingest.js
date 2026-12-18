@@ -375,7 +375,7 @@ export const IngestSection = {
 
     <collapse-card title="新闻抓取" icon="📰" cid="card-ingest-news">
       <template #tag><span class="tag tag-warn" style="font-size:10px;margin-left:4px">→ 元数据 + 知识库</span></template>
-      <p class="card-desc">从同花顺 / 新浪 / 东方财富拉取实时新闻：标题存元数据供查询上下文，优质正文自动清洗后入知识库供检索</p>
+      <p class="card-desc">从同花顺 / 新浪 / 东方财富拉取实时新闻：标题与摘要存元数据、入知识库供检索。⚠️ 接口只提供几十字平台概要（非全文），需要完整内容请自行打开原报道阅读</p>
       <div class="form-row">
         <input class="input" v-model="newsQ" placeholder="主题: AI、茅台、降准..." @keydown.enter="ingestNews" />
         <select class="input" v-model.number="newsCount" style="flex:none;width:80px">
