@@ -228,6 +228,8 @@ export const VerdictPanel = {
     // 时间轴连接段：本条对前情的关系（增强/削弱/覆盖/独立）+ 一句理由；
     // 若前情不是时间轴上的上一条（分支链），诚实标出它接的是哪一天，不假装线性。
     const day = (s) => (s || '').slice(0, 10);
+    // 事件链组头的主题串：OpenAI / DeepSeek / 美国 …… 一眼知道这条链讲的是谁
+    const groupTopics = (g) => [...new Set(g.list.map((e) => (e.topic || '').trim()).filter(Boolean))].slice(0, 4).join(' / ');
     const edgeInfo = (g, e) => {
       const c = e.chain || {};
       let rel = c.relation, reason = c.reason || '', relatedId = c.related_verdict_id;
@@ -264,8 +266,26 @@ export const VerdictPanel = {
     const unlinkedCount = computed(() => visibleEntries.value.filter(e => !linkedIds.value.has(e.id)).length);
     const showChainHint = computed(() => visibleEntries.value.length >= 2 && unlinkedCount.value > 0);
 
+    // ── 事件身份：topic 往往只是实体/关键词（「OpenAI」「美国」），同一天同实体会撞名分不清谁是谁；
+    //    取新闻摘要首行做副名，卡片 / 关联标签 / 下拉 / 对账表一眼认出是哪条事件 ──
+    const newsHead = (e, n = 32) => {
+      const raw = String((e && e.news_excerpt) || '').replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '').trim();
+      if (!raw) return '';
+      const first = raw.split(/\r?\n/).map((s) => s.replace(/\s+/g, ' ').trim()).find(Boolean) || '';
+      return first.length > n ? first.slice(0, n) + '…' : first;
+    };
+    const eventName = (e) => {
+      if (!e) return '新闻研判';
+      const topic = (e.topic || '').trim();
+      const head = newsHead(e, 32);
+      if (!head) return topic || e.id || '新闻研判';
+      if (!topic) return head;
+      // 摘要首句已含实体关键词就不重复前缀（如「OpenAI增长停滞」），否则「实体 · 摘要首句」
+      return head.toLowerCase().includes(topic.toLowerCase()) ? head : `${topic} · ${head}`;
+    };
+
     // ── 手动关联/解除事件链 ──
-    const entryLabel = (e) => `${(e.created_at || '').slice(0, 10)} ${e.topic || e.id}`;
+    const entryLabel = (e) => `${day(e.created_at)} ${eventName(e)}`;
     const entryLabelById = (id) => { const e = entries.value.find(x => x.id === id); return e ? entryLabel(e) : id; };
     const linkCandidates = (id) => visibleEntries.value.filter((x) => x.id !== id);
     function openLink(id) {
@@ -513,7 +533,15 @@ export const VerdictPanel = {
     };
 
     // ── 事件集共用表：链接成组的事件共用一张行情对账表，每事件×每窗口一行 ──
-    const setRows = (g) => g.list.flatMap(e => evidenceBlocks(e).map(b => ({ e, b })));
+    // span = 该事件占几行（首行带 rowspan 合并事件列，名字只出现一次，不用每个窗口重复一遍）
+    const setRows = (g) => {
+      const out = [];
+      for (const e of g.list) {
+        const blocks = evidenceBlocks(e);
+        blocks.forEach((b, i) => out.push({ e, b, span: i === 0 ? blocks.length : 0 }));
+      }
+      return out;
+    };
 
     // ── 一行摘要助手：收起时只留「方向 / 标题 / 幅度 / 到期 / 状态 / 主行动」──
     const oneLine = (t, n = 44) => {
@@ -562,7 +590,7 @@ export const VerdictPanel = {
       openDeprecate, confirmDeprecate, cancelDeprecate, restoreDeprecated,
       machineOf, machineVerdictOf, machineShort, machineReadyCount,
       isTerminal, mainPhase, adjRef, adjDue, adjCriteria, evidenceBlocks,
-      entryLabel, entryLabelById, linkCandidates, openLink, submitLink, unlink,
+      entryLabel, entryLabelById, linkCandidates, openLink, submitLink, unlink, eventName, newsHead, groupTopics,
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint, linkedIds,
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
@@ -623,7 +651,7 @@ export const VerdictPanel = {
             <star50-chip :imp="focusEntry.star50_impact"></star50-chip>
             <confidence-badge :value="focusEntry.confidence"></confidence-badge>
           </div>
-          <div class="vd-focus-topic">{{ focusEntry.topic || '新闻研判' }}</div>
+          <div class="vd-focus-topic">{{ eventName(focusEntry) }}</div>
           <div class="vd-focus-meta">研判于 {{ day(focusEntry.created_at) }} · 标的 {{ focusEntry.target_name || '无明确标的' }} · <template v-if="isTerminal(focusEntry)">终局窗 {{ (focusEntry.fermentation || {}).horizon_days || 90 }} 自然日 · 到期 {{ day(adjDue(focusEntry)) }}</template><template v-else>窗口 {{ (focusEntry.verification || {}).horizon_days || 5 }} {{ (focusEntry.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 {{ day(focusEntry.due_at) }}<template v-if="focusEntry.due_is_estimate">（近似）</template></template></div>
           <div class="vd-focus-criteria">
             <template v-if="isTerminal(focusEntry)">
@@ -853,6 +881,7 @@ export const VerdictPanel = {
       <div v-if="g.multi" class="vd-story-head" @click="toggleGroup(g.key)">
         <span class="vd-caret" :class="{ 'vd-caret-open': groupOpen[g.key] !== false }">▸</span>
         <span class="vd-story-title">🔗 事件链 · {{ g.list.length }} 条讲同一件事</span>
+        <span v-if="groupTopics(g)" class="vd-story-topics">{{ groupTopics(g) }}</span>
         <span class="vd-story-range">{{ day(g.list[0].created_at) }} → {{ day(g.list[g.list.length - 1].created_at) }}</span>
         <span v-if="g.dueCount" class="vd-story-due">{{ g.dueCount }} 条待裁决</span>
         <span class="vd-story-spacer"></span>
@@ -869,7 +898,14 @@ export const VerdictPanel = {
           <thead><tr><th>事件</th><th>窗口</th><th>当时预期</th><th>实际怎么走</th><th>区间对照</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="r in setRows(g)" :key="r.e.id + '-' + r.b.key" :class="{ 'vd-set-row-ferment': r.b.key === 'fermentation' }">
-              <td class="vd-set-event"><span class="vd-set-day">{{ day(r.e.created_at) }}</span> <verdict-badge :value="r.e.verdict"></verdict-badge> {{ oneLine(r.e.topic || '新闻研判', 24) }}</td>
+              <td v-if="r.span" class="vd-set-event" :rowspan="r.span">
+                <div class="vd-set-event-head">
+                  <span class="vd-set-day">{{ day(r.e.created_at) }}</span>
+                  <verdict-badge :value="r.e.verdict"></verdict-badge>
+                  <b class="vd-set-event-topic">{{ r.e.topic || '新闻研判' }}</b>
+                </div>
+                <div v-if="newsHead(r.e, 46)" class="vd-set-event-sub">{{ newsHead(r.e, 46) }}</div>
+              </td>
               <td>{{ r.b.title }}<span v-if="r.b.sub" class="vd-chip-sub"> · {{ r.b.sub }}</span></td>
               <td class="vd-set-mag">{{ fmtRange((r.e.star50_impact || {}).magnitude_pct) }}</td>
               <td>
@@ -902,7 +938,7 @@ export const VerdictPanel = {
       <div class="vd-card-head" @click="toggleCard(e.id)">
         <span class="vd-caret" :class="{ 'vd-caret-open': cardOpen[e.id] }">▸</span>
         <verdict-badge :value="e.verdict"></verdict-badge>
-        <span class="vd-card-title">{{ e.topic || '新闻研判' }}</span>
+        <span class="vd-card-title" :title="eventName(e)">{{ eventName(e) }}</span>
         <span v-if="e.status === 'deprecated'" class="vd-status vd-status-deprecated" title="已废弃：保留原始记录，不计入任何统计、不自动裁断、不注入分析">🗑 已废弃</span>
         <template v-else>
           <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
