@@ -5,6 +5,7 @@ Endpoints:
 - GET  /api/data-layer   → 存储归属清单 + 数据流图 + 实时状态 + 一致性体检（严格只读）
 - GET  /api/market/index → 指数日线点位序列 + 交易日历（严格只读，供研判时间线图）
 - POST /api/market-feed  → 登记用户每日指数 OHLCV / 两市成交额（按日期 upsert，唯一写入口）
+- POST /api/market-feed/sync → 自动从腾讯公开日线同步最近交易日（指数 + 两市成交额）
 
 GET 不依赖 app_state._state，不触发初始化/重建，启动前也可用。
 """
@@ -23,6 +24,7 @@ from financial_rag.services.market import (
     index_volume_state,
     trading_calendar,
 )
+from financial_rag.services.market_sync import sync_market_feed
 
 router = APIRouter()
 
@@ -92,3 +94,20 @@ def register_market_feed(payload: dict = Body(...)):
     if turnover_rows:
         out["turnover"] = append_turnover_rows(turnover_rows)
     return out
+
+
+@router.post("/api/market-feed/sync")
+def api_market_feed_sync(payload: dict = Body(default=None)):
+    """从腾讯公开日线自动同步最近交易日（feed 已登记的全部指数 + 两市成交额）。
+
+    body: {"days": 10}（可选，最近 N 个交易日，1~60 默认 10）。
+    只写已收盘的交易日（盘中不采今天半截 bar）；成败都返回明细不抛 500，
+    上游失败时 ok=false + errors 列表，feed 不受影响。
+    """
+    days = 10
+    if isinstance(payload, dict) and payload.get("days") is not None:
+        try:
+            days = int(payload["days"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="days 必须是整数")
+    return sync_market_feed(days=days)

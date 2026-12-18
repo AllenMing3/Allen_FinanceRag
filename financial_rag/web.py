@@ -42,11 +42,42 @@ def _background_init():
         logger.warning(f"[Startup] Background init failed: {e}")
 
 
+def _market_sync_worker():
+    """行情自动同步：启动补录一次 + 交易日收盘后（>=15:05）自动同步（腾讯公开日线）。
+
+    只在已收盘时采信当日 bar（见 market_sync._cutoff_date），盘中只补历史；
+    服务未运行期间缺的日子下次启动补录。失败只记日志不阻断服务。
+    """
+    import time
+    from financial_rag.services.market_sync import auto_sync_tick, sync_market_feed
+    try:
+        res = sync_market_feed()
+        if res.get("ok"):
+            logger.info(f"[MarketSync] 启动补录完成 截止 {res.get('cutoff_date')}")
+        else:
+            logger.warning(f"[MarketSync] 启动补录部分失败: {res.get('errors')}")
+    except Exception as e:
+        logger.warning(f"[MarketSync] 启动补录异常: {e}")
+    while True:
+        time.sleep(300)
+        try:
+            r = auto_sync_tick()
+            if r.get("ran"):
+                logger.info(f"[MarketSync] 收盘后自动同步 ok={r.get('ok')} 截止 {r.get('cutoff_date')}")
+                if not r.get("ok"):
+                    logger.warning(f"[MarketSync] 同步失败明细: {r.get('errors')}")
+        except Exception as e:
+            logger.warning(f"[MarketSync] 自动同步异常: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Start init in background thread on startup
     t = threading.Thread(target=_background_init, daemon=True)
     t.start()
+    # 行情自动同步（启动补录 + 每交易日收盘后自动拉腾讯日线）；MARKET_AUTO_SYNC=0 可关
+    if os.getenv("MARKET_AUTO_SYNC", "1") != "0":
+        threading.Thread(target=_market_sync_worker, name="market-sync", daemon=True).start()
     logger.info("[Startup] Server ready, background init running...")
     yield
     # Shutdown: persist state

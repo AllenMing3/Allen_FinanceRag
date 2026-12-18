@@ -93,6 +93,7 @@ export const DataLayerPanel = {
       close: '', open: '', high: '', low: '', volume: '', turnover: '',
     });
     const saving = ref(false);
+    const syncing = ref(false);
     const marketFeed = computed(() => ((m.value || {}).stores || []).find(s => s.id === 'market_feed') || null);
     const numOrUndef = (v) => {
       const s = String(v === null || v === undefined ? '' : v).trim();
@@ -129,12 +130,34 @@ export const DataLayerPanel = {
       }
       saving.value = false;
     }
+    // 自动同步：后端从腾讯公开日线拉最近交易日（指数 + 两市成交额），只写已收盘交易日
+    async function syncFeed() {
+      syncing.value = true;
+      try {
+        const d = await api('/api/market-feed/sync', { days: 10 });
+        const parts = Object.entries(d.index || {})
+          .filter(([, r]) => !r.error)
+          .map(([code, r]) => `${code} +${r.added || 0} 改${r.updated || 0}`);
+        const t = d.turnover || {};
+        if (t.latest) parts.push(`两市成交额 ${t.latest} ${t.latest_amount} 亿`);
+        if (d.ok === false) {
+          toast(`自动同步部分失败：${parts.join(' · ')}；${(d.errors || []).join('；')}`, 'error');
+          await load();
+        } else {
+          toast(`已同步至 ${d.cutoff_date}：${parts.join(' · ') || '无变化'}`, 'success');
+          await load();
+        }
+      } catch (e) {
+        toast('自动同步失败: ' + e.message, 'error');
+      }
+      syncing.value = false;
+    }
 
     return {
       m, loading, error, load, nameOf, metaRows, countChips, liveCount, LAYER_ICON,
       financeStores, infraStoresByLayer, infraLayers, infraDesc, financeFlows, infraFlows, unitOf,
       financeDeps, infraDeps,
-      feedForm, saving, marketFeed, submitFeed,
+      feedForm, saving, syncing, marketFeed, submitFeed, syncFeed,
     };
   },
   template: `
@@ -157,9 +180,10 @@ export const DataLayerPanel = {
         <label class="dl-feed-field"><span>科创50成交量</span><input class="input" type="number" step="1" v-model="feedForm.volume" placeholder="可选，如 16921513" /></label>
         <label class="dl-feed-field"><span>两市成交额（亿）</span><input class="input" type="number" step="1" v-model="feedForm.turnover" placeholder="如 14200" /></label>
         <button class="btn btn-primary btn-xs" :disabled="saving" @click="submitFeed">{{ saving ? '⏳ 写入中...' : '登记这一天' }}</button>
+        <button class="btn btn-secondary btn-xs" :disabled="syncing" @click="syncFeed" title="从腾讯公开日线拉最近交易日：feed 已登记的全部指数 OHLCV + 两市成交额">{{ syncing ? '⏳ 同步中...' : '⬇ 自动同步最新' }}</button>
       </div>
       <div class="dl-feed-note">
-        收盘必填；开/高/低留空则用收盘补齐，不伪造。同一天重复登记是更新而非新增。成交额只有登记了真实值才注入研判的流动性背景，否则回落模拟数据且不注入数字。成交量只有登记了真实值才参与研判的自身量能背景与时间线量能副图（缺省 0 = 未登记，诚实缺席）。
+        收盘必填；开/高/低留空则用收盘补齐，不伪造。同一天重复登记是更新而非新增。成交额只有登记了真实值才注入研判的流动性背景，否则回落模拟数据且不注入数字。成交量只有登记了真实值才参与研判的自身量能背景与时间线量能副图（缺省 0 = 未登记，诚实缺席）。服务启动时与交易日收盘后（15:05 起）也会自动从腾讯公开日线同步（只写已收盘交易日，未变化不重写）；手填仍可用于兜底或修正。
         <template v-if="marketFeed"> 当前 feed：<strong>{{ liveCount(marketFeed.live) }}</strong> 行 · {{ marketFeed.live.mtime || '' }} · <code>{{ marketFeed.path }}</code></template>
       </div>
     </div>

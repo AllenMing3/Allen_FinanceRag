@@ -298,7 +298,8 @@ POST /api/kline → 直接实例化 AnalysisAgent (intent=kline)
 analysis_router: GET /api/config · POST /api/metadata/clear
 chat_router:     GET|POST /api/chat/sessions · GET|DELETE /api/chat/sessions/{id} · POST /api/chat/followup
 data_router:     GET /api/data-layer（存储归属 / 写入流向 / 一致性体检，只读）·
-                 POST /api/market-feed（行情每日登记：指数 OHLCV + 两市成交额按日期 upsert 同一 feed）
+                 POST /api/market-feed（行情每日登记：指数 OHLCV + 两市成交额按日期 upsert 同一 feed）·
+                 POST /api/market-feed/sync（腾讯公开日线自动同步最近交易日：指数 + 两市成交额，只写已收盘交易日）
 kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · GET /api/kb/search ·
                  GET /api/kb/history · DELETE /api/kb/source/{name} · DELETE /api/kb/keyword/{kw}
 ```
@@ -407,7 +408,7 @@ DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）。主模型 
 ## 9. 已知问题 & Backlog（业务通路优先，其余降级）
 
 ### P0 — 影响研判闭环正确性
-1. **真实行情源未接入**：`services/market.py` 走用户每日 feed → mock 兜底（显式标 `data_source`）。复盘主口径已对齐科创50 指数，但 feed/mock 非实时真实源；Tushare 全接口无权限，东财公开行情源探针已验证可用、未接入（接入只换 `market.py` 兜底分支，调用方契约不变）。
+1. **真实行情源已接入自动同步，但非实时源**：`services/market.py` 走 feed → mock 兜底（显式标 `data_source`）。`services/market_sync.py` 用腾讯公开日线（`newfqkline`，无需 token）抓指数 OHLCV + 两市成交额（上证指数 + 深证综指成交额之和），经 `append_index_rows` / `append_turnover_rows` 按日期 upsert 进同一 feed；`web.py` 后台线程启动补录 + 交易日收盘后（15:05 起）每日一次（`MARKET_AUTO_SYNC=0` 可关），另有 `POST /api/market-feed/sync` 与 `python -m financial_rag.services.market_sync`。盘中不采今天半截 bar、未变化行不重写。Tushare 全接口无权限，东财公开源连续请求即限流（RemoteDisconnected）不可依赖。
 2. **终局口径全是经验初值、无实测校准**：窗口系数 `sqrt(d/7)` 封顶 3.0、`p_big_move` 阈值 3%、12 类事件终局窗口区间、默认 90 天。台账终局样本积累中，样本充足后再实证校准。局限已写进 `magnitude_basis` 与前端卡片，不伪装成实测。
 3. **操作节奏参考卡口径未同步**（`services/judgment/action.py`）：关注窗口 / 兑现条件 / 离场条件仍锚短期验证窗，与终局结算口径冲突；且 `star50_impact.horizon_days` 现在是终局天数，`verification` 缺失时会回落成"90 自然日"却标成验证窗。
 
