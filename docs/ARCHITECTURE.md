@@ -28,9 +28,9 @@
 - 只看科创50 这一个指标，**不做个股映射**（不拆成分股、不给个股权重与幅度）；成分股清单只用于词典注入与指数元信息。
 - 只有通过**重大性硬门槛**（`MATERIALITY_THRESHOLD=40`）的新闻才给幅度区间（"温度"）并建档复盘；小新闻只给方向与简析。
 - 每次判断给**下一个重要节点** `next_node`（相对窗口 + 事件 + 届时判据，**禁绝对日期**；无真实可期事件则 `null`，禁止把窗口包装成节点）。
-- 诚实边界：涨跌 ≠ 判断对错（`direction_match` 仅参考），机器只给证据、裁决权在人；拿不到行情只给 reason，不填 0、不猜代码。
+- 诚实边界：涨跌 ≠ 判断对错（`direction_match` 仅参考），机器只给证据；到期窗口走完可按真实行情自动收集机器裁决（`source="machine"`），但人工裁决优先、随时可改判覆盖；拿不到行情只给 reason，不填 0、不猜代码。
 
-业务优先级：**新闻解读 > 研判复盘闭环 > K线技术分析 / 知识库问答**。
+业务优先级：**新闻解读 > 研判复盘闭环**（K线技术分析工具保留注册；知识库问答/数据管理 Web 入口已下线，2026-12）。
 技术栈：FastAPI + DashScope(Qwen) + ChromaDB + 自研 HybridRetriever + 自研 judgment 评判机制。
 
 ---
@@ -39,21 +39,20 @@
 
 ```
 ┌─ 前端 (static/) ─────────────────────────────────────────────┐
-│  7 页签: 系统概览 | 数据管理 | 智能查询 | 深度分析 |           │
-│          研判复盘 | 数据层 | 质量评估                         │
+│  6 页签: 深度分析 | 研判复盘 | 时间线 | 数据层 |               │
+│          质量评估 | 系统概览                                  │
 │  index.html + app.js(store 驱动 KeepAlive 面板) + modules/   │
-│  (14 个 ES 模块，Vue 3 CDN，无构建步骤)                       │
+│  (12 个 ES 模块，Vue 3 CDN，无构建步骤)                       │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ API 层 (api/) ──────────▼───────────────────────────────────┐
 │  analysis_router | verdict_router | kb_router |              │
-│  ingest_router | query_router | chat_router | data_router    │
+│  chat_router | data_router                                   │
 │  app_state: 全局状态 (_state: llm/registry/conversation_mgr  │
-│             + retriever/filler 懒加载)；重端点同步 def 走     │
-│             FastAPI 线程池，orchestrator/scheduler 每请求新建 │
+│             + kb_docs/meta_store)；重端点同步 def 走          │
+│             FastAPI 线程池，orchestrator 每请求新建           │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ 调度层 (core/) ─────────▼───────────────────────────────────┐
 │  AgentRouter     意图分类(关键词+正则) → Agent 链             │
-│  PipelineScheduler  5阶段: Fetch→Index→Process→Output→Evolve │
 │  AgentOrchestrator  顺序执行链 + AgentContext 数据流          │
 └──────────────────────────┬───────────────────────────────────┘
 ┌─ Agent 层 (agents/) ─────▼───────────────────────────────────┐
@@ -69,7 +68,7 @@
 │  services/analysis* 新闻研判编排 + 输出契约校验               │
 │  retrievers/ 混合检索(BM25 FTS5+Chroma+RRF+Rerank+扩词)      │
 │  llm/ DashScope客户端+LLMCaller     guard/ L1-L4防幻觉        │
-│  output/ 槽位+模板   prompts/ 唯一 prompt 源   eval/ 离线尺子 │
+│  prompts/ 唯一 prompt 源             eval/ 离线尺子           │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -77,35 +76,26 @@
 
 ```mermaid
 graph TD
-    U(["用户 · 前端 7 页签"])
+    U(["用户 · 前端 6 页签"])
 
     subgraph MAIN["① 主线：研判闭环（P0）"]
         A["A 新闻解读 ⭐P0<br/>POST /api/analyze/news"]
         F["F 研判复盘闭环<br/>GET/POST /api/verdicts/*"]
     end
 
-    subgraph AUX["② 辅助通路"]
-        Bq["B 智能查询·KB问答<br/>POST /api/kb-query"]
-        Bp["B 智能查询·深度研究<br/>POST /api/pipeline"]
-        D["D 数据摄取<br/>POST /api/ingest/*"]
-        E["E K线分析<br/>POST /api/kline"]
-    end
-
-    subgraph CORE["③ 调度层 (core/)"]
+    subgraph CORE["② 调度层 (core/)"]
         ORCH["AgentOrchestrator<br/>顺序执行 Agent 链"]
         ROUTER["AgentRouter<br/>意图 → Agent 链"]
-        PIPE["PipelineScheduler<br/>5 阶段编排"]
     end
 
-    subgraph CAP["④ 能力层"]
+    subgraph CAP["③ 能力层"]
         AGENTS["3 Agent 链<br/>Ingestion → Analysis → Scoring"]
         TOOLS["26 工具 (tools/)<br/>分析·数据·抽取"]
     end
 
-    subgraph INFRA["⑤ 基础设施"]
+    subgraph INFRA["④ 基础设施"]
         JUDG["services/judgment<br/>重大性·幅度·融合"]
         LEDGER[("services/verdict<br/>终局台账")]
-        RETR["HybridRetriever<br/>BM25+向量+RRF+Rerank"]
         LLM["DashScope Qwen"]
         GUARD["ReliabilityService<br/>L1-L4 防幻觉"]
     end
@@ -114,39 +104,27 @@ graph TD
 
     U --> A
     U --> F
-    U --> Bq
-    U --> Bp
-    U --> D
-    U --> E
 
     A --> ORCH
-    Bp --> PIPE
-    PIPE --> ROUTER
     ROUTER --> ORCH
-    D --> AGENTS
-    E -. 直连Analysis·不经Orch .-> AGENTS
-    Bq -. 直连检索·不走Agent链 .-> RETR
     F -. 直调台账工具·不走Agent链 .-> TOOLS
 
     ORCH --> AGENTS
     AGENTS --> TOOLS
     AGENTS --> JUDG
     JUDG --> LEDGER
-    TOOLS --> RETR
     TOOLS --> LLM
     TOOLS --> GUARD
-    RETR --> OUT
     AGENTS --> OUT
     A -. 研判结论自动建档 .-> LEDGER
-    LEDGER -. 到期行情快照+人工裁决 .-> F
+    LEDGER -. 到期行情快照+机器自动收集裁决（可改判） .-> F
 
     classDef p0 fill:#ffe6e6,stroke:#d33,stroke-width:2px;
     class A,F p0;
 ```
 
-> **看图说话**：红框是主线——A 新闻解读产出终局预测并自动建档，F 复盘闭环在终局日拉行情、等人裁决；两者通过台账（`services/verdict`）闭环。
-> 灰框是辅助通路：KB 问答直连检索、K线直连 AnalysisAgent、深度研究独有 5 阶段 Pipeline。
-> 检索/LLM/防幻觉是**基础设施**，不是产品主线。
+> **看图说话**：红框是主线——A 新闻解读产出终局预测并自动建档，F 复盘闭环在终局日拉行情、窗口走完自动收集机器裁决（人可改判）；两者通过台账（`services/verdict`）闭环。
+> 辅助通路（KB 问答 / 深度研究 Pipeline / 数据摄取 / K线分析）已随前端页签于 2026-12 下线（见 §4）；LLM / 防幻觉是**基础设施**，不是产品主线。
 
 ---
 
@@ -177,7 +155,7 @@ analysis_router.api_analyze_news
             （仅 user_feed 真实数据才渲染数字；mock 显式标"不可用"，假流动性调幅度是假精度；
              自身量能最新交易日未登记成交量时诚实缺席）
          2  KB 检索已摘除（2026-12 减负）：重大新闻大概率不在 KB、恒零命中；
-            检索引擎与 KB 管理保留可恢复，judgment 侧零命中弃权逻辑不变
+            检索引擎资产保留备用（Web 入口已下线），judgment 侧零命中弃权逻辑不变
          3  LLM 结构化研判 _llm_news_assessment（JSON 主路径 + free-text 降级 +
             契约软错带违规清单修复一轮）；无 LLM → _heuristic_assessment
             输出 verdict / verdict_grade(major·moderate·minor) / key_signals / impact /
@@ -216,10 +194,10 @@ analysis_router.api_analyze_news
 ```
 GET    /api/verdicts?status=&limit=     → verdict.list_entries + summarize（按口径分列）
 GET    /api/verdicts/{id}               → get_entry（status/days_left/terminal_* 读取时派生，不落盘）
-POST   /api/verdicts/auto-adjudicate    → auto_adjudicate_verdicts（到期未裁决自动补当前口径行情，同步 def 进线程池；只补证据不写裁决）
+POST   /api/verdicts/auto-adjudicate    → auto_adjudicate_verdicts（到期未裁决自动补当前口径行情 + 自动收集机器裁决 source=machine，人工可改判覆盖；同步 def 进线程池）
 POST   /api/verdicts/{id}/price-ref     → fetch_verdict_price_ref（同步 def 进线程池，phase=reaction|fermentation）
 POST   /api/verdicts/{id}/review        → review_news_verdict（correct/wrong/inconclusive/unfermented/superseded；confirm_machine 留痕机器预裁确认）
-POST   /api/verdicts/{id}/window        → update_window（target=observation|terminal，重算到期日，已裁决拒改，原窗口留证）
+POST   /api/verdicts/{id}/window        → update_window（target=observation|terminal，重算到期日，人工裁决拒改，原窗口留证；机器收集裁决改窗即作废待重收）
 POST   /api/verdicts/{id}/chain         → link_verdict_chain（人工关联前情，机器漏连时人补上）
 DELETE /api/verdicts/{id}/chain         → unlink_verdict_chain（解除关联，双向摘链）
 POST   /api/verdicts/{id}/deprecate     → deprecate（废弃卡片：记录与证据原样保留，只打 deprecated 标记；不计统计/不自动裁断/不注入分析，直调 service）
@@ -239,7 +217,8 @@ DELETE /api/verdicts/{id}/deprecate     → restore（恢复废弃：摘标记�
 - `record()`：新条目一律落 `caliber="terminal"`；`fermentation` 缺失补默认 90 自然日（`source="default"`，criteria 留空不编造兑现判据）；去重只在**同口径内**复用（旧条目幅度是短期量级，拿终局结论刷新会造成口径错位）。
 - `_decorate()` 派生：`caliber` / `status` / `days_left` / `ferment_days_left` / `terminal_due_at` / `terminal_days_left`，未裁决且未废弃条目另附 `machine_review`（机器预裁决建议，纯派生不落盘）；`caliber` 缺失的旧条目推导为 `reaction_v1`，**不回写历史文件**。
 - 废弃（`deprecate`/`restore`）：人工数据治理标记 `entry.deprecated`（时间+原因），派生状态 `deprecated`（优先于 reviewed/due/pending）；废弃条目不进 `summarize` 任何统计（仅 `summary.deprecated` 计数）、不自动补行情/机器裁断、不进历史佐证/在途前情/同资料去重，也不可裁决/改窗口（需先恢复）；原记录与证据保留，可恢复。
-- 机器预裁决 `machine_suggest(entry)`：仅对已到期未裁决条目给建议（方向相反→wrong；方向一致且落在预期区间→correct；幅度低于预期近端→unfermented；中性→inconclusive；同链 override→superseded）；行情不可用/mock/窗口未走完 → `verdict=None` + 诚实原因；只给建议不写人工裁决，人一键确认（`review.machine_confirmed` 留痕）或改判。
+- 机器预裁决 `machine_suggest(entry)`：仅对已到期未裁决条目给建议（方向相反→wrong；方向一致且落在预期区间→correct；幅度低于预期近端→unfermented；中性→inconclusive；同链 override→superseded）；行情不可用/mock/窗口未走完 → `verdict=None` + 诚实原因；派生建议附在 `machine_review`，人一键确认（`review.machine_confirmed` 留痕）或改判。
+- 自动收集机器裁决 `collect_machine_reviews()`（挂 `auto-adjudicate`，前端打开台账静默触发）：到期 + 窗口走完 + 真实行情 → 用 `machine_suggest` 落盘 `review`（`source="machine"`，`note`=裁断理由，`machine_basis`=证据快照），无人工点击也自动积累命中率/Brier 样本；mock/窗口未走完/证据不足诚实跳过，不硬判。人工裁决 `save_review` 落 `source="human"`（优先级最高，可覆盖机器裁决并留 `overrode_machine`）；`summarize` 各口径出 `review_sources{human,machine}` 透明分列（两者均计入命中率）；改窗口对机器裁决条目作废该裁决，人工裁决仍拒改。
 - `update_window(target=...)`：缺省按条目口径（终局条目 → terminal，旧条目 → observation）；终局窗固定自然日、clamp 30-180，留 `original_fermentation` 作证。
 - 到期计算 `compute_due(created_at, window, calendar, max_days)`：`calendar` 精确加天数；`trading` 用交易日历（`market.trading_calendar`，指数 K 线行反推）数真实交易日，`user_feed` 覆盖到期日 → 精确，mock 日历/无日历 → `ceil(days*7/5)+1` 近似 + `due_is_estimate` 标记。`max_days` 默认 60（过程观察窗），终局窗传 180。
 - 事件链：分析时 `find_active_related` 全量注入在途前情（不预筛，相关性由 LLM 判）→ `chain_relation`（reinforce/weaken/override/independent）→ 建档落 `chain` + 被关联条目 `chain_links` 反向链接；override 不自动关闭旧条目（机器仅给 superseded 建议，人确认）；人工 link/unlink 兜底（已裁决条目也可关联，不影响命中率）。
@@ -251,6 +230,7 @@ DELETE /api/verdicts/{id}/deprecate     → restore（恢复废弃：摘标记�
 `summarize()` 顶层 `hit_rate` / `calibration` / `magnitude` 一律为 `None`，统计读 `by_caliber.terminal` 与 `by_caliber.reaction_v1`（已废弃条目不进任何统计，仅 `deprecated` 字段计数）：
 
 - **命中率** = `correct / (correct + wrong)`；`inconclusive` / `unfermented` / `superseded` 单列不进分母（不美化数字），无裁决时为 `null`。
+- **裁决来源分列**（`review_sources`）：按 `review.source` 归 `human`（含存量无 source）/ `machine`（自动收集），两者均计入命中率口径不变；前端统计面板显式标注「人工 X · 机器收集 Y」，机器收集裁决标注「可改判」，人工改判即覆盖并留 `overrode_machine`。
 - **概率校准**：Brier + 可靠性分箱，只用已兑现样本；`p_big_move` 的大波动阈值按口径取（终局 3% / 旧 1%）；样本为空时 `brier=None`，不给虚假精度。
 - **幅度对账**（`magnitude_stats`）：只统计裁决窗走完且有 `magnitude_check` 的样本；`bias_pct` = 「实际 − 预期区间中值」按判断方向归一后的中位数（>0 低估影响、<0 高估影响）；mock 样本计入但由 `data_source` 标记。
 - **里程碑对账**（`milestone_stats`，挂 `by_caliber.<cal>.milestones`）：按观察窗显式取快照（reaction→`price_ref` / terminal→`ferment_price_ref`，仅终局口径出 terminal 窗）；`reached` = 该窗到期已过的条目数，`n`/`in_range_rate`/`bias_pct`/`n_mock` 只统计窗口走完样本；过程窗无人工裁决，区间命中率即数据化胜率，无样本全 `null`。
@@ -260,48 +240,32 @@ DELETE /api/verdicts/{id}/deprecate     → restore（恢复废弃：摘标记�
 
 ---
 
-## 4. 辅助通路
+## 4. 辅助通路（已下线，2026-12）
 
-### 通路 B：智能查询（双模式）
-```
-KB问答:   POST /api/kb-query (kb_router.py)
-  → retriever.search_with_scores 混合检索 → LLM 生成带 [N] 引用答案
-  → PipelineScoreCard + ReliabilityService(mode="rag") 直连（不走 Agent 链）
-深度研究: POST /api/pipeline (query_router.py)
-  → scheduler.run() 5阶段:
-    1 Fetch   FC会话选数据工具拉新闻 (需 LLM)
-    2 Index   TextPreprocessor 清洗 → retriever 入库+检索
-    3 Process AgentRouter.route(query) → 动态链 → orchestrator.execute()
-    4 Output  SlotFiller 槽位填充（Agent 已有输出则跳过）
-    5 Evolve  ScoreCard 打分 + 防幻觉（结果结构化透出，不拼进最终输出）
-```
+前端「数据管理」「智能查询」页签移除后，对应后端能力同步下线：
 
-### 通路 D：数据摄取
 ```
-新闻:  POST /api/ingest/news → tools/news_tools.run_news_pipeline
-       (RSS/同花顺/新浪/东财 → 元数据 news_metadata.json；优质新闻入 KB)
-文件:  POST /api/ingest/files | /api/ingest/upload (拖拽上传)
-       → IngestionAgent: JSONL/TXT/PDF(PyMuPDF)/图片(qwen-vl) → 清洗 → 相关性门控 → 分类
-         → extract_document_metadata → KB
-辅助:  GET /api/file/preview · GET /api/directories · GET /api/ingest/progress
-```
-
-### 通路 E：K线技术分析
-```
-POST /api/kline → 直接实例化 AnalysisAgent (intent=kline)
-  → analyze_kline(Tushare/模拟数据 + MACD/RSI/KDJ/BOLL) → generate_kline_analysis(LLM)
-  ⚠️ 第三条编排入口（不经 orchestrator / 不评分）
+智能查询: POST /api/kb-query (KB问答) · POST /api/pipeline (5阶段深度研究)
+         → api/query_router.py、core/pipeline.py、output/(templates+slot_filler) 已删除
+数据摄取: POST /api/ingest/files|upload|news · GET /api/file/preview · /api/directories · /api/ingest/progress
+         → api/ingest_router.py、tools/data/news_tools.py 已删除
+K线分析:  POST /api/kline → 原直连 AnalysisAgent 入口已删除（K线工具仍注册，可由 Agent 链调用）
+KB管理:   POST /api/build · /api/kb/clear · GET /api/kb/search · DELETE /api/kb/source/{name} ·
+          DELETE /api/kb/keyword/{kw} · POST /api/metadata/clear 已删除
+CLI:      core/router.py (CommandRouter) 已删除；financial_rag/main.py 仅保留 web 子命令
+资产保留: retrievers/ 混合检索引擎（词典/context_builder 仍被复用，零命中弃权逻辑不变，当前无 Web 入口）
 ```
 
 ### 其他端点
 ```
-analysis_router: GET /api/config · POST /api/metadata/clear
+analysis_router: GET /api/config · GET /api/analyze/hot-quad · POST /api/analyze/news
 chat_router:     GET|POST /api/chat/sessions · GET|DELETE /api/chat/sessions/{id} · POST /api/chat/followup
 data_router:     GET /api/data-layer（存储归属 / 写入流向 / 一致性体检，只读）·
+                 GET /api/market/index（指数点位序列：feed → mock 兜底，显式标 source）·
                  POST /api/market-feed（行情每日登记：指数 OHLCV + 两市成交额按日期 upsert 同一 feed）·
                  POST /api/market-feed/sync（腾讯公开日线自动同步最近交易日：指数 + 两市成交额，只写已收盘交易日）
-kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · GET /api/kb/search ·
-                 GET /api/kb/history · DELETE /api/kb/source/{name} · DELETE /api/kb/keyword/{kw}
+kb_router:       GET /api/kb/status · GET /api/kb/history（只读，供顶栏状态与学习历史卡片）
+verdict_router:  /api/verdicts/*（见 §3.2）
 ```
 
 ### 意图 → Agent 链映射（`core/agent_router.py`）
@@ -323,10 +287,10 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 - **AgentContext**：raw_input / parsed_data / extracted_features / intermediate_findings / final_answer / metadata，Agent 间唯一数据通道。
 - **context_updates 合并规则**（`orchestrator._apply_updates`）：dict 字段 merge、list 字段 extend、标量覆盖；未知 key 落入 metadata。
 - **ScoringAgent 通用接口**：上游经 metadata 传 `scoring_source_items` / `scoring_mode`("rag"|"analysis") / `scoring_text` 三字段即可接入评分。
-- **防幻觉统一入口**：`guard/service.py` 的 `ReliabilityService` —— source 归一 + mode 显式传参 + `check` + **空输入显式 `skipped`**（`empty_answer` / `no_sources`，不再 `return {}` 静默消失）。所有调用点（scoring_tools / analysis_router / kb_router / pipeline / conversation_tools / CLI）必须经由它，禁止直接实例化 `HallucinationGuard`，保证同一输出走任何入口分数可复现。
+- **防幻觉统一入口**：`guard/service.py` 的 `ReliabilityService` —— source 归一 + mode 显式传参 + `check` + **空输入显式 `skipped`**（`empty_answer` / `no_sources`，不再 `return {}` 静默消失）。所有调用点（scoring_tools / analysis_router / conversation_tools）必须经由它，禁止直接实例化 `HallucinationGuard`，保证同一输出走任何入口分数可复现。
   引擎侧 `reflector.HallucinationGuard` 运行时 L1-L4 确定性规则层恒跑（零 LLM）；旧 L5/L6 LLM 层与离线 RAGAS judge 已删除。
   诊断明细经 `serializer` 白名单透出，前端默认只展示"可信度 高/中/低 + 未核实条目"，层得分/计分公式折叠在"校验明细"里。
-  **新闻解读页隐藏可信度与融合置信度展示**（置信度展示易误导；后端仍四层恒跑、仍计算 confidence 并写台账，研判复盘页与知识库问答/追问照常展示）。
+  **新闻解读页隐藏可信度与融合置信度展示**（置信度展示易误导；后端仍四层恒跑、仍计算 confidence 并写台账，研判复盘页与追问照常展示）。
 - **可观测性**：`observability/tracing.observe_span` —— Phoenix/OpenInference 埋点收口（默认关闭走 no-op，未装 OTLP 导出器不报错）。第一期覆盖 LLM(`llm/caller`)、检索(`retrievers/hybrid_engine.search`)、embedding/rerank(`llm/dashscope_client`)；启动挂载在 `core/factory.setup_environment`（`PHOENIX_ENABLED=true` 时把 span 推到**外部独立运行**的 Phoenix collector）。Phoenix 隔离在独立 `.venv-obs`（与主运行时硬性冲突），主环境仅需 `opentelemetry-sdk` + otlp-http-exporter。
 
 ---
@@ -343,7 +307,7 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 
 ---
 
-## 7. 工具清单（26 个 / 11 模块 / 3 分类，`tools/`）
+## 7. 工具清单（26 个 / 9 个工具模块 / 3 分类，`tools/`）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
@@ -352,7 +316,7 @@ kb_router:       GET /api/kb/status · POST /api/build · POST /api/kb/clear · 
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 
 模块结构（`core.py` 基础设施 + `__init__.py` 门面留根）：
-- **data/**：news_tools / kline_tools
+- **data/**：kline_tools
 - **analysis/**：analysis_tools / event_impact_tools / report_tools / scoring_tools / conversation_tools / verdict_tools
 - **extraction/**：extraction_tools / document_parse_tools
 
@@ -384,7 +348,7 @@ LLM 依赖经 `inject_*` 函数注入；verdict_tools 无 LLM 依赖，不需注
 ### retrievers/（混合检索，辅助能力）
 HybridRetriever = BM25(SQLite FTS5 增量) + Chroma 向量 + RRF 融合（**bm25 / vector 权重各 0.5**，权重不从磁盘索引恢复）+ qwen3-rerank + 查询扩展（词典 `synonym_lookup` 205 词条 / `concept_map` 35 概念映射）+ 质量门控（rerank 分低于阈值拦截）。
 `TextChunker` 按 doc_type 选策略（news 500 无重叠 / 财报研报 1500+100 / 概念 1000+80）；`metadata.py` 定义 DocMetadata schema + Chroma 白名单；`context_builder.py` 统一 grounding 组装（同一份同时供 LLM 生成与 Guard 打分，产出 ContextAssemblyTrace 保真率可观测）；`embedding_cache.py` 按**全文 MD5** 做键（曾用 `text[:500]` 撞键污染向量，已修）。
-Web 侧懒加载：启动不创建 retriever/不碰索引，首次进入 KB 通路（kb-query / pipeline / kb 管理）才由 `app_state._ensure_retriever()` 创建并恢复或重建索引（`_ensure_filler()` 同理）。
+Web 侧不再实例化 retriever：知识库问答/管理端点已随前端页签下线（2026-12），检索资产保留备用（零命中弃权逻辑不变）；入库/解析/过滤专项测试已随能力下线移除。
 
 ### llm/
 DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）。主模型 qwen3.8-flash（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`）。Chat 传输走 OpenAI 兼容端点（httpx，`enable_thinking` 默认关，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）；Embedding/Rerank/图片理解仍走原生 SDK 端点。
@@ -394,7 +358,6 @@ DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）。主模型 
 
 ### 其他
 - **datasources/**：rss_fetcher（同花顺/新浪/东财新闻）+ tushare_client（K线/技术指标/标的搜索）+ mock_data（无 Key/无权限兜底，显式标 `data_source`）。
-- **output/**（Pipeline Phase 4）：templates + slot_filler。
 - **prompts/**：全系统 LLM prompt 唯一来源，内容在 `domain.py`，`__init__.py` 门面保证 `from financial_rag.prompts import X` 不变；占位符与输出 schema 由 `tests/test_prompts_contract.py` 锁定。含 `EVENT_REASONING_FRAMEWORK` / `NEXT_NODE_PLAYBOOK` / `TERMINAL_PLAYBOOK` 三套按事件类型渲染的常识清单（常识候选非事实，禁编造日期）。
 - **eval/**（离线质量尺子，不进运行时路径）：L2 输出规则指标（`output_runner.py`，多模板 golden + 区分度 + per-case 关键用例锁）+ AI 预分析（`ai_analysis.py`，`--ai-analysis` 后 digest 压缩报告喂 LLM 产出结论/根因/下一步，失败仅告警不改退出码）+ bad-case 回流（`backflow.py`）。L1 检索 IR 评估与 L3 RAGAS judge 已删除。Web 质量评估页签当前为示例数据（mock）。
 - **数据**（`data/knowledge_base/` 按"能否再生"分三层，路径由 `config.kb_dir` 派生，详见 `data/README.md`）：
@@ -414,15 +377,15 @@ DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）。主模型 
 
 ### P1 — 通路跑通后清理
 4. **存储迁移 PostgreSQL**（用户 2026-10 拍板·待开工）：KB / news_metadata / stats / verdict 均为 JSON 单文件 + RLock + 原子写，整表重写、无跨进程锁；`pyproject.toml` 尚无 psycopg / SQLAlchemy / Alembic 依赖。方向：真相源入 PG，Chroma/BM25 降为可重建派生索引，`persistence.py` 换实现留签名。
-5. **AnalysisAgent 三条入口未收敛**：Agent 链 / `_run_analysis_via_agent_chain` / `api_kline` 直连。
+5. **AnalysisAgent 两条入口未收敛**：Agent 链 / `_run_analysis_via_agent_chain`（原 `api_kline` 直连入口已随端点下线，2026-12）。
 6. **AgentRouter 关键词正则分类 → LLM/Planner 路由**；公司名硬编码正则与 `STOCK_MAP` 双份维护。
 
 ### P2 — 历史债（明确降级，不阻塞业务）
-7. **死代码**：`core/data_orchestrator.py`、`core/protocol.py`（MessageBus）、`llm/model_router.py`（ModelRouter）、`agents/utils.py`、`services/info_filter.py`（及测试）、`tools/kb/`、`tools/data/market_tools.py` 已删除（2026-12）；同轮摘除 20 个僵尸注册工具（46→26，Tushare `fetch_kline_report` 保留）与 8 个无前端端点（slot/score/news/metadata-status/learning-stats/pipeline 白盒诊断）；`core/router.py` 仅 CLI，刻意保留。
+7. **死代码**：`core/data_orchestrator.py`、`core/protocol.py`（MessageBus）、`llm/model_router.py`（ModelRouter）、`agents/utils.py`、`services/info_filter.py`（及测试）、`tools/kb/`、`tools/data/market_tools.py` 已删除（2026-12）；同轮摘除 20 个僵尸注册工具（46→26，Tushare `fetch_kline_report` 保留）与 8 个无前端端点（slot/score/news/metadata-status/learning-stats/pipeline 白盒诊断）。此前刻意保留的 `core/router.py`（CLI）及「数据管理」「智能查询」后端已随前端页签下线一并删除（2026-12）：`api/ingest_router.py`、`api/query_router.py`、`core/pipeline.py`、`core/router.py`、`output/`（templates + slot_filler）、`tools/data/news_tools.py`；kb_router 仅留 status/history，analysis_router 仅留 config/hot-quad/news。
 8. `orchestrator.history` 无界增长；tool call ID 秒级时间戳会撞。
-9. **测试端到端对齐**：当前 507 用例按模块/步骤组织，仍待按业务通路对齐端到端。
+9. **测试端到端对齐**：当前 341 用例按模块组织，仍待按业务通路对齐端到端。
 
-> **已修复并从 Backlog 移除**（避免误导）：ReliabilityService 统一入口已落地（`guard/service.py`，空输入显式 skipped）；embedding 缓存键已改全文 MD5；KB 主路径与追问检索已摘除、研判结论不再写回 KB；L1 检索 IR 评估与 L3 RAGAS judge 已删除。
+> **已修复并从 Backlog 移除**（避免误导）：ReliabilityService 统一入口已落地（`guard/service.py`，空输入显式 skipped）；embedding 缓存键已改全文 MD5；KB 主路径与追问检索已摘除、研判结论不再写回 KB；L1 检索 IR 评估与 L3 RAGAS judge 已删除；Web「数据管理」「智能查询」页签及其后端端点 / 5 阶段 Pipeline / CLI 子命令已下线（2026-12），检索资产保留备用。
 
 ---
 
@@ -432,7 +395,7 @@ DashScopeLLM + LLMCaller（重试/缓存/JSON 平衡括号解析）。主模型 
 uv sync --extra dev                       # 建 .venv，按 uv.lock 精确复现
 .venv\Scripts\activate.bat
 python -m financial_rag.main web          # Web UI: http://127.0.0.1:8000（默认命令）
-pytest -q                                 # 507 用例 / 29 个测试文件，离线
+pytest -q                                 # 341 用例 / 20 个测试文件，离线
 pytest -m critical -q                     # P0 命脉快跑（重要性维度，与执行形态正交）
 python -m financial_rag.eval.output_runner [--ai-analysis]   # L2 输出评估 + 基线锁
 ```

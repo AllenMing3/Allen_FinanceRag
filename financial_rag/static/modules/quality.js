@@ -130,7 +130,7 @@ export const ScoreSuggestions = {
       const subject = ctx.topic || firstCompany || '本话题';
       if (info) {
         if (!info.kb_built) {
-          out.push('知识库尚未构建，本次分析完全没有背景资料支撑。请在「数据管理」导入文档并构建索引。');
+          out.push('知识库尚未构建，本次分析完全没有背景资料支撑（知识库导入/构建入口已下线）。');
         } else if ((info.total_results || 0) === 0) {
           out.push(`知识库检索不到与「${subject}」相关的背景资料，结论只能依赖输入内容本身。建议导入相关公司/行业文档。`);
         } else if ((info.above_threshold || 0) === 0) {

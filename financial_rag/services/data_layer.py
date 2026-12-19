@@ -66,7 +66,7 @@ STORE_REGISTRY = [
     {"id": "news_archive", "name": "新闻原始档案", "layer": "source", "rel": "news_archive.jsonl",
      "kind": "jsonl", "owner": "services/persistence.py",
      "writers": ["append_news_archive"], "regenerable": False, "rebuild_source": None,
-     "desc": "JSONL 追加式原始新闻（5000 行轮转），优质正文另入 kb_docs"},
+     "desc": "JSONL 追加式原始新闻（5000 行轮转；存量历史数据）"},
     {"id": "verdict_ledger", "name": "研判台账", "layer": "source", "rel": "verdict_ledger.json",
      "kind": "json_entries", "owner": "services/verdict.py",
      "writers": ["record", "save_review", "update_window", "save_price_ref"],
@@ -124,9 +124,9 @@ STORE_REGISTRY = [
      "desc": "JSONL 追加式分析结论日志（topic/研判/置信度）"},
     # —— input 输入区（kb_dir 之外，代码只读不写）——
     {"id": "financial_input", "name": "文件输入暂存", "layer": "input", "base": "data_dir", "rel": "",
-     "kind": "dir_files", "owner": "core/router.py（CLI build 默认目录）",
+     "kind": "dir_files", "owner": "人工维护目录（无自动写入方）",
      "writers": [], "regenerable": False, "rebuild_source": None,
-     "desc": "人工投放待导入文件（config.data_dir），导入后内容流入 kb_docs，本目录可删"},
+     "desc": "人工资料目录（config.data_dir；数据管理/导入入口已下线），本目录可删"},
 ]
 
 # ---------------------------------------------------------------------------
@@ -134,24 +134,6 @@ STORE_REGISTRY = [
 # ---------------------------------------------------------------------------
 
 FLOW_MAP = [
-    {"id": "ingest_files", "name": "文件导入", "trigger": "数据管理 → 导入所选 / 上传",
-     "writes_to": ["kb_docs", "bm25", "chroma", "embedding_cache", "kb_index"],
-     "note": "ingest_router：清洗去重 → save_kb → 增量索引 → save_index"},
-    {"id": "ingest_news", "name": "新闻抓取", "trigger": "数据管理 → 抓取",
-     "writes_to": ["news_metadata", "news_archive", "kb_docs"],
-     "note": "analysis_router：标题存元数据，原始正文追加档案，优质正文另入 KB（连带索引）"},
-    {"id": "save_analysis", "name": "分析结论入库", "trigger": "深度分析 → 保存到知识库",
-     "writes_to": ["kb_docs", "bm25", "chroma", "embedding_cache", "kb_index", "learning", "stats"],
-     "note": "kb_router._save_analysis_to_kb：结论成文入库 + 学习记录 + 统计"},
-    {"id": "build_rebuild", "name": "构建/重建索引", "trigger": "数据管理 → 构建索引 / 启动失配自愈",
-     "writes_to": ["bm25", "chroma", "kb_index", "embedding_cache"],
-     "note": "kb_router + app_state：从 kb_docs 全量重建派生索引（真相源不动）"},
-    {"id": "delete_docs", "name": "删除文档", "trigger": "数据管理 → 按来源/关键词删除",
-     "writes_to": ["kb_docs", "bm25", "chroma", "kb_index", "stats"],
-     "note": "kb_router：remove_by_doc_ids 同步三存储 + save_index"},
-    {"id": "clear_kb", "name": "清空知识库", "trigger": "数据管理 → 清空知识库",
-     "writes_to": ["kb_docs", "bm25", "chroma", "kb_index", "stats"],
-     "note": "kb_router：真相源与派生索引一起清空（不可恢复，需重新导入）"},
     {"id": "chat_followup", "name": "追问对话", "trigger": "深度分析 → 追问发送",
      "writes_to": ["conversations"],
      "note": "conversation.py：每轮内存+磁盘双写会话 JSON"},
@@ -179,8 +161,6 @@ FLOW_MAP = [
 DEPENDENCIES = [
     {"from": "dictionaries", "to": "bm25",
      "note": "jieba 分词同源约束：建索引与查询必须同一套词表，词典变更后旧索引词表错位，须重建 BM25"},
-    {"from": "dictionaries", "to": "kb_docs",
-     "note": "入库元数据抽取：metadata.py 直读 stocks_extended.json 公司词典（绕过 DictionaryRegistry，两条独立读取路径）"},
     {"from": "dictionaries", "to": "verdict_ledger",
      "note": "建档标的解析：verdict.resolve_target 直读 stocks_extended.json + kline_tools.STOCK_MAP 反查 ts_code，查不到不猜代码"},
 ]
@@ -334,7 +314,7 @@ def consistency_check(live: dict = None) -> dict:
     else:
         for sid in _CONSISTENCY_IDS[1:]:
             if not exists[sid]:
-                issues.append(f"{sid} 缺失 — 索引未构建，建议到「数据管理」执行构建索引")
+                issues.append(f"{sid} 缺失 — 派生索引未构建（可由 kb_docs 重建）")
             elif counts[sid] != base:
                 issues.append(
                     f"{sid}={counts[sid]} ≠ kb_docs={base} — 可能原因：长文 chunk 切分"

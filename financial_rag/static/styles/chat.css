@@ -149,7 +149,7 @@
 .fuq-src-meta { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-1); color: var(--text3); margin-top: 4px; }
 .fuq-empty { font-size: var(--fs-1); color: var(--text3); padding: 8px 10px; background: var(--surface2); border-radius: var(--radius-sm); }
 
-/* 质量条内复用评分卡层得分条（qs-* 定义于 query.css），收紧间距 */
+/* 质量条内复用评分卡层得分条（qs-* 定义于 components.css），收紧间距 */
 .fu-quality-body .qs-layers { margin-top: 4px; }
 .fu-quality-body .quality-scorecard { margin-bottom: 0; }
 .chat-msg.loading {

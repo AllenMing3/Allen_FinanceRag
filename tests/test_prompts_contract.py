@@ -215,14 +215,3 @@ class TestHotNewsClassifyPrompt:
         for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason"):
             assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
         assert "逐字" in tpl
-
-
-@pytest.mark.critical
-class TestSlotFillerPrompt:
-    def test_slot_filler_system_honesty_rule(self):
-        # 诚实拒答合规语义必须在场（评分器不罚诚实的前提）
-        assert hasattr(prompts, "SLOT_FILLER_SYSTEM")
-        assert "信息不足" in prompts.SLOT_FILLER_SYSTEM
-
-    def test_slot_filler_system_anti_fabrication(self):
-        assert "编造" in prompts.SLOT_FILLER_SYSTEM

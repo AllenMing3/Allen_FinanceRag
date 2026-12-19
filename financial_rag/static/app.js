@@ -16,9 +16,6 @@ import {
   ProvenanceNote, GuardBadge, GuardBadgeLite, EvidenceSources, FollowupQuality,
 } from './modules/quality.js';
 import { OverviewPanel } from './modules/overview.js';
-import { IngestSection } from './modules/ingest.js';
-import { KbSection } from './modules/kb.js';
-import { QueryPanel } from './modules/query.js';
 import { AnalyzePanel } from './modules/analyze.js';
 import { ChatPanel } from './modules/chat.js';
 import { VerdictPanel } from './modules/verdict.js';
@@ -28,24 +25,8 @@ import { EvalPanel } from './modules/eval_panel.js';
 
 const { createApp, computed, onMounted } = Vue;
 
-// ── 数据管理面板 = 导入 + 索引管理两个 section 组合 ──
-const DataPanel = {
-  components: { IngestSection, KbSection },
-  template: `
-  <div class="panel active">
-    <div class="panel-header">
-      <h2>数据管理</h2>
-      <p>导入文件到知识库 · 抓取新闻元数据 · 构建检索索引</p>
-    </div>
-    <ingest-section></ingest-section>
-    <kb-section></kb-section>
-  </div>`,
-};
-
 const PANELS = {
   overview: OverviewPanel,
-  data: DataPanel,
-  query: QueryPanel,
   analyze: AnalyzePanel,
   verdict: VerdictPanel,
   graph: GraphPanel,
@@ -60,12 +41,10 @@ const NAV = [
   { panel: 'verdict', icon: '🎯', label: '研判复盘', sub: 'Verify · Review · Hit Rate', count: () => store.verdictDue },
   { panel: 'graph', icon: '📈', label: '时间线', sub: '点位走势 · 目标带 · 里程碑' },
   { divider: true },
-  { group: '查询与数据' },
-  { panel: 'query', icon: '🔍', label: '智能查询', sub: '知识库问答 · 深度调研 · K线', count: () => store.queryCount },
+  { group: '数据' },
   { panel: 'datalayer', icon: '🗄️', label: '数据层', sub: 'Storage · Flow · Health' },
   { divider: true },
   { group: '支撑工具' },
-  { panel: 'data', icon: '📚', label: '数据管理', sub: 'Import · Build · Manage', count: () => store.kb.doc_count },
   { panel: 'eval', icon: '🩺', label: '质量评估', sub: '离线体检 · AI 预分析' },
   { panel: 'overview', icon: '🤖', label: '系统概览', sub: 'Architecture & Tech' },
 ];
@@ -96,9 +75,9 @@ const Root = {
       if (cfg) {
         const kbs = cfg.kb_status || {};
         if (kbs.state === 'failed') {
-          list.push({ cls: 'hb-error', icon: '🚨', msg: `知识库索引构建失败：${kbs.reason || '未知原因'}`, action: 'data' });
+          list.push({ cls: 'hb-error', icon: '🚨', msg: `知识库索引构建失败：${kbs.reason || '未知原因'}`, action: null });
         } else if (kbs.state === 'empty') {
-          list.push({ cls: 'hb-warn', icon: '⚠️', msg: kbs.reason || '知识库为空，请先导入数据', action: 'data' });
+          list.push({ cls: 'hb-warn', icon: '⚠️', msg: kbs.reason || '知识库为空', action: null });
         }
         for (const err of cfg.init_errors || []) {
           if (err.component === 'kb_build') continue;
@@ -146,7 +125,6 @@ const Root = {
     <div v-for="(b, i) in banners" :key="i" class="health-banner" :class="b.cls">
       <span class="hb-icon">{{ b.icon }}</span>
       <span class="hb-msg">{{ b.msg }}</span>
-      <button v-if="b.action" class="hb-action" @click="gotoPanel(b.action)">前往数据管理</button>
     </div>
   </div>
 
@@ -211,4 +189,4 @@ const GLOBAL_COMPONENTS = {
 for (const [name, comp] of Object.entries(GLOBAL_COMPONENTS)) app.component(name, comp);
 app.mount('#app');
 
-export { Root, DataPanel };
+export { Root };

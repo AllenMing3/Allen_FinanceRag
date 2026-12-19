@@ -6,7 +6,7 @@ LLM 通过 Function Calling 可直接调起这些能力。
 
 子包（按功能分组，本文件为对外门面）:
 - core:        FunctionDef, FunctionRegistry, ToolExecutor, ToolCallSession 等基础设施
-- data/:       数据获取 — news_tools(RSS 新闻) / kline_tools(Tushare K线)
+- data/:       数据获取 — kline_tools(Tushare K线)
 - analysis/:   分析研判 — analysis_tools / event_impact_tools / report_tools /
                scoring_tools / conversation_tools / verdict_tools
 - extraction/: 信息抽取 — extraction_tools(指标/实体/元数据) / document_parse_tools(PDF/图片)

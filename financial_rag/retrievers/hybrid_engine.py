@@ -45,7 +45,7 @@ def decide_quality_gate(
     """检索质量门控决策 — 纯函数（不依赖 self / reranker 实例 / 网络）。
 
     从 HybridRetriever.search() 第 7 步无损抽出（行为不变），使门控决策可被
-    离线评测直接驱动（test_filter_gate_step5.py 标注的前置条件）。
+    离线评测直接驱动。
 
     两个拦截分支：
       1. 零结果（final 为空）→ stage="retrieval"，离线可达。

@@ -1,5 +1,5 @@
 """
-工厂函数 — create_orchestrator, create_hybrid_retriever, setup_environment
+工厂函数 — create_orchestrator, setup_environment
 
 集中管理所有组件的创建逻辑，避免散落在各处。
 """
@@ -61,12 +61,6 @@ def create_orchestrator(retriever=None, llm=None) -> AgentOrchestrator:
     orch.agent_router = create_agent_router()
 
     return orch
-
-
-def create_hybrid_retriever() -> Any:
-    """创建混合检索引擎 — 实际实现在 retrievers/factory.py"""
-    from financial_rag.retrievers.factory import create_hybrid_retriever as _create
-    return _create()
 
 
 def setup_environment() -> bool:

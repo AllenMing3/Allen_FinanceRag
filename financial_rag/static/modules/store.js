@@ -10,11 +10,10 @@ export const store = reactive({
   panel: 'analyze',           // 当前激活面板：默认进主研判通路（深度分析）
   config: null,               // /api/config 响应
   configError: null,          // config 加载失败信息（健康横幅用）
-  kb: {                       // /api/kb/status 镜像（顶栏 + 数据管理 + 概览共用）
+  kb: {                       // /api/kb/status 镜像（顶栏 + 概览共用）
     doc_count: 0, meta_count: 0, kb_built: false,
     file_size_kb: 0, analyzed_count: 0, sources: {},
   },
-  queryCount: 0,              // 侧栏「智能查询」计数
   verdictDue: 0,              // 侧栏「研判复盘」到期待裁决计数
   verdictReload: 0,           // 自增触发台账重载（新建档 / 裁决后）
   learningReload: 0,          // 自增触发学习历史重载

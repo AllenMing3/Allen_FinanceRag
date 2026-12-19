@@ -5,7 +5,7 @@
 - 第一组: ToolCallSession 引擎行为锁（特征化）——轮次语义/预算/未知工具
 - 第二组: 深度分析主路径集成（llm=None 降级回归 + KB 摘除锁：零检索）
 
-stub LLM 只测接线行为，不评估生成质量（沿用 test_slot_filler StubLLM 先例）；
+stub LLM 只测接线行为，不评估生成质量；
 ScriptedRetriever 只 mock KB 数据源，不 mock 检索算法本身。
 
 运行: python -m pytest tests/test_agentic_retrieval.py -v

@@ -1,12 +1,10 @@
 """
-Analysis + news + metadata + kline endpoints
+Analysis + news endpoints
 
 Endpoints:
 - GET  /api/config
 - GET  /api/analyze/hot-quad
 - POST /api/analyze/news
-- POST /api/metadata/clear
-- POST /api/kline
 """
 import asyncio
 import time
@@ -14,13 +12,8 @@ import logging
 
 from fastapi import APIRouter, HTTPException
 
-from financial_rag.api.app_state import (
-    _state, _state_lock, _ensure_init,
-    _save_meta,
-)
-from financial_rag.api.models import (
-    AnalyzeNewsRequest, KlineRequest,
-)
+from financial_rag.api.app_state import _state, _ensure_init
+from financial_rag.api.models import AnalyzeNewsRequest
 from financial_rag.core.base import AgentContext
 from financial_rag.guard.service import ReliabilityService
 from financial_rag.guard.serializer import serialize_guard_result
@@ -205,7 +198,7 @@ async def api_config():
     init_errors = _state.get("init_errors", [])
     kb_err = next((e for e in init_errors if e["component"] == "kb_build"), None)
     if len(kb_docs) == 0:
-        kb_status = {"state": "empty", "reason": "知识库为空，请先导入数据"}
+        kb_status = {"state": "empty", "reason": "知识库为空"}
     elif kb_built or kb_err is None:
         kb_status = {"state": "ready", "doc_count": len(kb_docs)}
     else:
@@ -346,53 +339,3 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         logger.warning(f"[API] /analyze/news 研判建档异常: {e}")
 
     return result
-
-
-@router.post("/api/metadata/clear")
-async def api_metadata_clear():
-    """Clear collected news metadata"""
-    await asyncio.to_thread(_ensure_init)
-    with _state_lock:
-        _state["meta_store"] = []
-        _save_meta([])
-    return {"ok": True}
-
-
-@router.post("/api/kline")
-def api_kline(req: KlineRequest):
-    """K线技术分析 — 按需查询，不进知识库"""
-    _ensure_init()
-    from financial_rag.core.base import AgentContext
-    from financial_rag.agents.analysis_agent import AnalysisAgent
-
-    agent = AnalysisAgent()
-    registry = _state.get("registry")
-    executor = _state.get("executor")
-    if registry and executor:
-        agent.bind_tools(registry, executor)
-    ctx = AgentContext(
-        raw_input=req.query,
-        metadata={
-            "intent": "kline",
-            "ts_code": req.ts_code,
-            "name": req.name,
-            "days": req.days,
-            "period": req.period,
-        }
-    )
-    result = agent.run(ctx)
-
-    if not result.success:
-        return {"success": False, "error": result.message, "query": req.query}
-
-    data = result.data or {}
-    return {
-        "success": True,
-        "ts_code": data.get("ts_code", ""),
-        "name": data.get("name", ""),
-        "days": data.get("days", req.days),
-        "data_points": data.get("data_points", 0),
-        "stats": data.get("stats", {}),
-        "indicators": data.get("indicators", {}),
-        "analysis": data.get("analysis", ""),
-    }

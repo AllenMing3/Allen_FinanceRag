@@ -139,8 +139,8 @@ class TestFlowMap:
 
     def test_key_operations_present(self):
         flow_ids = {f["id"] for f in data_layer.FLOW_MAP}
-        required = {"ingest_files", "ingest_news", "save_analysis",
-                    "build_rebuild", "delete_docs", "clear_kb", "chat_followup"}
+        required = {"chat_followup", "record_verdict", "review_verdict",
+                    "register_market_feed", "sync_market_feed"}
         assert required <= flow_ids, f"缺关键操作: {required - flow_ids}"
 
 

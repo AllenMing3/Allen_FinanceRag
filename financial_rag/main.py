@@ -1,9 +1,15 @@
-"""Financial RAG — CLI 入口 (开发用，用户请用 python main.py 启动 Web UI)"""
+"""Financial RAG — CLI 入口（Web UI 启动）
+
+用法:
+    python -m financial_rag.main web [--host 127.0.0.1] [--port 8000]
+
+旧 CLI 子命令（pipeline/query/build/news/kline/analyze/score/slot/toolcall）
+已随「数据管理 / 智能查询」能力下线（2026-12）。
+"""
 import argparse
 import sys
 import os
 
-from financial_rag.core.router import CommandRouter
 from financial_rag.core.factory import setup_environment
 
 
@@ -19,77 +25,22 @@ def main():
     wp.add_argument("--host", default="127.0.0.1")
     wp.add_argument("--port", type=int, default=8000)
 
-    # pipeline
-    plp = sub.add_parser("pipeline", help="端到端 Pipeline")
-    plp.add_argument("query")
-    plp.add_argument("-t", "--template", default="quick", choices=["quick", "fin", "news", "deep"])
-    plp.add_argument("-v", "--verbose", action="store_true")
-
-    # query
-    qp = sub.add_parser("query", help="交互查询")
-    qp.add_argument("-q", "--question")
-    qp.add_argument("-i", "--interactive", action="store_true")
-
-    # build
-    bp = sub.add_parser("build", help="构建知识库")
-    bp.add_argument("--dir")
-
-    # news
-    np = sub.add_parser("news", help="拉取新闻")
-    np.add_argument("query")
-    np.add_argument("-s", "--summarize", action="store_true")
-
-    # kline
-    kp = sub.add_parser("kline", help="K线分析")
-    kp.add_argument("query")
-    kp.add_argument("--days", type=int, default=30)
-    kp.add_argument("-s", "--summarize", action="store_true")
-
-    # analyze
-    ap = sub.add_parser("analyze", help="Multi-Agent 分析")
-    ap.add_argument("file")
-    ap.add_argument("--parallel", action="store_true")
-
-    # score
-    sp = sub.add_parser("score", help="检索打分")
-    sp.add_argument("query")
-    sp.add_argument("-k", "--top_k", type=int, default=5)
-    sp.add_argument("--json", dest="json")
-    sp.add_argument("--local", action="store_true")
-
-    # slot
-    slp = sub.add_parser("slot", help="槽位填充")
-    slp.add_argument("query")
-    slp.add_argument("-t", "--template", default="quick", choices=["quick", "fin", "news", "deep"])
-    slp.add_argument("-k", "--top_k", type=int, default=5)
-    slp.add_argument("--no-freeform", dest="no_freeform", action="store_true")
-
-    # toolcall
-    tp = sub.add_parser("toolcall", help="Function Calling")
-    tp.add_argument("query", nargs="?", default="")
-    tp.add_argument("-l", "--list-tools", dest="list_tools", action="store_true")
-    tp.add_argument("--multi-turn", dest="multi_turn", action="store_true")
-    tp.add_argument("-v", "--verbose", action="store_true")
-
     args = parser.parse_args()
 
-    # 初始化环境
-    if not setup_environment() and args.command not in ("score", "web", None):
-        sys.exit(1)
+    # 初始化环境（建目录 + 可观测性）
+    setup_environment()
 
-    # web 命令单独处理
-    if args.command == "web" or args.command is None:
+    if args.command in (None, "web"):
         from financial_rag.web import main as web_main
-        host = getattr(args, 'host', '127.0.0.1')
-        port = getattr(args, 'port', 8000)
+        host = getattr(args, "host", "127.0.0.1")
+        port = getattr(args, "port", 8000)
         os.environ["WEB_HOST"] = host
         os.environ["WEB_PORT"] = str(port)
         web_main()
         return
 
-    # 交给 CommandRouter 处理
-    router = CommandRouter()
-    router.dispatch(args)
+    parser.print_help()
+    sys.exit(1)
 
 
 if __name__ == "__main__":

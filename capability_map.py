@@ -8,7 +8,7 @@
 CAPABILITY_MAP = {
     "知识库管理": {
         "tools": ["(内部基础设施，不注册为 tool)"],
-        "入口": "financial_rag/api/kb_router.py  ← KB 管理端点",
+        "入口": "无 Web 入口（KB 管理端点已下线 2026-12；kb_router 仅留 GET /api/kb/status · /api/kb/history）",
         "实现": "financial_rag/services/persistence.py",
         "说明": "KB文档的增删改查、去重、版本管理。换存储格式只改 persistence.py",
     },
@@ -20,14 +20,14 @@ CAPABILITY_MAP = {
     },
     "文本清洗 + 门控": {
         "tools": ["(未注册，P1待收编)"],
-        "入口": "financial_rag/api/ingest_router.py → _preprocess_docs()",
+        "入口": "financial_rag/retrievers/preprocessor.py（数据摄取端点已下线 2026-12，无 Web 入口）",
         "实现": "financial_rag/retrievers/preprocessor.py",
-        "说明": "HTML去除、样板行删除、相关性门控、最低字数。改门控标准去 ingest_router 第36行",
+        "说明": "HTML去除、样板行删除、相关性门控、最低字数。改门控标准 → preprocessor.py 的 RelevanceGate",
     },
     "Metadata 治理": {
         "tools": ["(内部基础设施，不注册为 tool)"],
         "入口": "financial_rag/retrievers/metadata.py  ← Schema定义 + 正则抽取器",
-        "实现": "入库: api/ingest_router.py _preprocess_docs() 调用 extract_metadata()",
+        "实现": "入库端点已下线（2026-12）；抽取器: retrievers/metadata.py extract_metadata()",
         "子模块": {
             "Schema定义": "retrievers/metadata.py → DocMetadata dataclass",
             "正则抽取": "retrievers/metadata.py → extract_metadata() (company/date/sector)",
@@ -37,8 +37,8 @@ CAPABILITY_MAP = {
         "说明": "改metadata字段 → metadata.py; 改抽取规则 → metadata.py; 改过滤逻辑 → filters.py",
     },
     "检索（混合）": {
-        "tools": ["(无注册工具，由 /api/kb-query 与 pipeline 直接调用)"],
-        "入口": "financial_rag/api/kb_router.py → /api/kb-query",
+        "tools": ["(无注册工具；原 /api/kb-query 与 pipeline 调用方已下线 2026-12)"],
+        "入口": "无 Web 入口（资产保留备用；可直接实例化 HybridRetriever）",
         "实现": "financial_rag/retrievers/hybrid_engine.py  ← 调度层（BM25+向量+RRF+Rerank）",
         "子模块": {
             "BM25关键词": "retrievers/bm25_engine.py",
@@ -53,9 +53,9 @@ CAPABILITY_MAP = {
     },
     "新闻/数据获取": {
         "tools": ["fetch_date_events", "fetch_kline_context"],
-        "入口": "financial_rag/tools/data/news_tools.py (采集流水线) + tools/analysis/event_impact_tools.py (日期事件 / K线上下文)",
+        "入口": "financial_rag/tools/analysis/event_impact_tools.py (日期事件 / K线上下文)",
         "实现": "financial_rag/datasources/rss_fetcher.py (新闻) + datasources/tushare_client.py (K线)",
-        "说明": "外部数据源。新闻=同花顺/新浪/东方财富，K线=Tushare",
+        "说明": "外部数据源。新闻=同花顺/新浪/东方财富，K线=Tushare（新闻采集流水线 news_tools 已随数据管理下线 2026-12）",
     },
     "深度分析": {
         "tools": ["analyze_news_deep"],
@@ -149,8 +149,8 @@ CAPABILITY_MAP = {
         "入口": "financial_rag/static/",
         "实现": {
             "HTML": "static/index.html",
-            "JS模块": "static/modules/ (app.js, query.js, analyze.js, overview.js...)",
-            "CSS": "static/styles/ (base.css, query.css, analyze.css...)",
+            "JS模块": "static/modules/ (app.js, analyze.js, overview.js...)",
+            "CSS": "static/styles/ (base.css, analyze.css...)",
         },
         "说明": "改页面 → index.html; 改交互 → modules/对应.js; 改样式 → styles/对应.css",
     },
@@ -158,14 +158,14 @@ CAPABILITY_MAP = {
         "tools": ["(无)"],
         "入口": "financial_rag/api/",
         "实现": {
-            "KB管理": "api/kb_router.py",
-            "数据导入": "api/ingest_router.py  ← 入库门控也在这",
-            "深度分析": "api/analysis_router.py",
+            "KB状态/历史（只读）": "api/kb_router.py",
+            "深度分析": "api/analysis_router.py  ← config/hot-quad/news",
             "研判复盘": "api/verdict_router.py",
-            "智能查询": "api/query_router.py",
+            "聊天会话": "api/chat_router.py",
+            "数据层/行情": "api/data_router.py",
             "共享状态": "api/app_state.py  ← 启动初始化在这",
         },
-        "说明": "改接口 → 对应router; 改启动逻辑 → app_state.py",
+        "说明": "改接口 → 对应router; 改启动逻辑 → app_state.py（ingest/query 路由已随数据管理、智能查询下线 2026-12）",
     },
     "领域字典": {
         "tools": ["(无)"],

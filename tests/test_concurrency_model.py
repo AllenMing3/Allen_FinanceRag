@@ -8,18 +8,16 @@
 本资产锁定修复后的契约：
   ① 重端点必须是同步 def（FastAPI 自动扔线程池，事件循环不被阻塞）
   ② app_state 不再持有 orchestrator/scheduler 全局单例
-  ③ 分析链与 pipeline 端点每请求新建 orchestrator（请求间天然隔离）
+  ③ 分析链每请求新建 orchestrator（请求间天然隔离）
 
-对应生产代码：financial_rag/api/{analysis,query,kb,ingest}_router.py、app_state.py
+对应生产代码：financial_rag/api/analysis_router.py、app_state.py
 """
 import inspect
-from types import SimpleNamespace
 
 import pytest
 
-from financial_rag.api import analysis_router, query_router, kb_router, ingest_router
+from financial_rag.api import analysis_router
 from financial_rag.api.app_state import _ensure_init
-from financial_rag.api.models import QueryRequest
 
 pytestmark = pytest.mark.unit  # 全部离线：静态契约 + stub 隔离探针，无网络/无落盘
 
@@ -30,13 +28,6 @@ pytestmark = pytest.mark.unit  # 全部离线：静态契约 + stub 隔离探针
 # 若改回 async def 且未把重活包进 to_thread，单请求会冻结全站（含静态资源）。
 _HEAVY_ENDPOINTS = [
     (analysis_router, "api_analyze_news"),
-    (analysis_router, "api_kline"),
-    (query_router, "api_pipeline"),
-    (kb_router, "api_kb_query"),
-    (kb_router, "api_build_kb"),
-    (ingest_router, "api_ingest_files"),
-    (ingest_router, "api_ingest_upload"),
-    (ingest_router, "api_ingest_news"),
 ]
 
 
@@ -94,37 +85,3 @@ class TestPerRequestIsolation:
         assert r1 is None and r2 is None  # stub 空链 → 走 fallback 分支，符合预期
         assert len(created) == 2
         assert created[0] is not created[1], "两次请求共享了同一 orchestrator，并发会串台"
-
-    @pytest.mark.critical
-    def test_pipeline_endpoint_creates_fresh_scheduler_per_request(self, monkeypatch):
-        orchs = []
-        sched_orchs = []
-
-        def _orch_spy(retriever=None, llm=None):
-            orch = _StubOrchestrator()
-            orchs.append(orch)
-            return orch
-
-        stub_result = SimpleNamespace(
-            query="探针", final_output="ok", scorecard=None, errors=[],
-            fetch_elapsed_ms=0.0, index_elapsed_ms=0.0, process_elapsed_ms=0.0,
-            output_elapsed_ms=0.0, total_elapsed_ms=0.0,
-        )
-
-        def _sched_spy(orchestrator=None, **kwargs):
-            sched_orchs.append(orchestrator)
-            return SimpleNamespace(run=lambda **kw: stub_result)
-
-        monkeypatch.setattr(query_router, "_ensure_init", lambda: None)
-        monkeypatch.setattr(query_router, "_ensure_retriever", lambda: SimpleNamespace())
-        monkeypatch.setattr(query_router, "_ensure_filler", lambda: None)
-        monkeypatch.setitem(query_router._state, "has_key", True)
-        monkeypatch.setattr("financial_rag.core.factory.create_orchestrator", _orch_spy)
-        monkeypatch.setattr("financial_rag.core.pipeline.create_pipeline_scheduler", _sched_spy)
-
-        query_router.api_pipeline(QueryRequest(query="并发探针A"))
-        query_router.api_pipeline(QueryRequest(query="并发探针B"))
-
-        assert len(orchs) == 2 and orchs[0] is not orchs[1]
-        # 每个 scheduler 必须绑定自己那份 orchestrator，而非共享单例
-        assert sched_orchs == orchs

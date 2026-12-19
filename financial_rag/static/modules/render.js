@@ -52,10 +52,6 @@ export function scoreColor(s) {
   return s >= 0.8 ? 'var(--ok)' : s >= 0.6 ? 'var(--warn)' : 'var(--danger)';
 }
 
-export function rankClass(s) {
-  return s >= 0.7 ? 'rank-high' : s >= 0.4 ? 'rank-mid' : 'rank-low';
-}
-
 // ── 科创50 温度（指数预期幅度区间，只对重大新闻给）──
 
 /**
