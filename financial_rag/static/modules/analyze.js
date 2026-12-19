@@ -1,12 +1,14 @@
-// FinRAG — analyze.js | News analysis + learning history (Vue)
+// FinRAG — analyze.js | News analysis + intercept observation (Vue)
 //
-// 布局：输入控制台（热门四条 + 新闻全文）→ 结论卡（方向/幅度/一句话/行动）→ 吸顶阅读条 →
-//       编号分段手风琴（为什么 → 影响面 → 怎么做 → 风险）→ 技术明细折叠 → 追问 → 学习积累。
+// 布局：输入控制台（热门四条 + 新闻全文）→ 结论卡（方向/幅度/一句话/行动）→
+//       看板（走势主图 + 事件次序 / 持仓位置推荐 / 同类事件胜率 三卡）→ 吸顶阅读条 →
+//       编号分段手风琴（为什么 → 影响面 → 跟踪细节 → 风险）→ 技术明细折叠 → 追问 → 拦截观察。
 // 一次只展开一段，段头自带一句话摘要（收起也拿得到要点）；长文按需「展开全文」；
 // 内部机制（思考计划/融合系数/校验警告/抽取统计）全部收进技术明细，不占正文。
 import { api, apiGet } from './api.js';
 import { store, toast, openChat, gotoPanel } from './store.js';
 import { star50Magnitude } from './render.js';
+import { AzTrendChart } from './az_trend.js';
 
 const { ref, reactive, computed, watch, onMounted, onActivated, onUnmounted, nextTick } = Vue;
 
@@ -93,8 +95,8 @@ export const AnalyzePanel = {
       return cur > 0 && cur <= f.chars + 30;
     });
 
-    // ── 学习历史 ──
-    const history = reactive({ count: 0, items: [] });
+    // ── 拦截观察（被重大性门槛拦下的信号留档 + 到期行情检验）──
+    const history = reactive({ count: 0, items: [], summary: {} });
     const historyError = ref('');
 
     let stepTimer = null;
@@ -131,6 +133,8 @@ export const AnalyzePanel = {
         newsResult.value = d;
         openSec.value = 'why'; allOpen.value = false; techOpen.value = false;
         if (d.verdict_id) store.verdictReload++;   // 新建档立刻进台账，侧栏到期计数同步
+        if (d.intercept_id) store.learningReload++;   // 被拦截即进观察簿，底部拦截观察同步
+        loadMarket();   // 看板：走势主图 + 持仓位置推荐锚点
         if (d.session_id) openChat(d.session_id);
         scrollToResult();
       } catch (e) {
@@ -182,17 +186,33 @@ export const AnalyzePanel = {
 
     async function loadHistory() {
       try {
-        const d = await apiGet('/api/kb/history');
+        const d = await apiGet('/api/analyze/intercepts');
         history.count = d.count || 0;
-        history.items = d.history || [];
+        history.items = d.items || [];
+        history.summary = d.summary || {};
         historyError.value = '';
       } catch (e) {
         historyError.value = e.message;
       }
     }
 
+    // ── 看板行情：走势主图 + 持仓位置推荐锚点（/api/market/index 最新收盘 + 交易日历）──
+    const market = reactive({ loading: false, error: '', data: null });
+    async function loadMarket() {
+      if (market.loading) return;
+      market.loading = true;
+      market.error = '';
+      try {
+        market.data = await apiGet('/api/market/index?days=140');
+      } catch (e) {
+        market.error = e.message;
+      }
+      market.loading = false;
+    }
+
     watch(() => store.learningReload, loadHistory);
-    onActivated(loadHistory);
+    onActivated(() => { loadHistory(); if (newsResult.value) loadMarket(); });
+    onMounted(() => { if (newsResult.value) loadMarket(); });
     onUnmounted(stopSteps);
 
     // ── 展示助手 ──
@@ -231,8 +251,25 @@ export const AnalyzePanel = {
     const chainPrior = (d) => { const c = chainRelOf(d); return c ? (((d && d.active_events) || []).find(x => x.id === c.related_verdict_id) || null) : null; };
     const signalColor = (t) => t === 'positive' ? 'var(--ok)' : t === 'negative' ? 'var(--danger)' : 'var(--text2)';
     const signalArrow = (t) => t === 'positive' ? '▲' : t === 'negative' ? '▼' : '●';
-    const histType = (item) => (item.analysis_type || '').startsWith('news') ? '📰 新闻解读' : '📄 历史研判';
-    const histColor = (a) => (a || '').includes('利好') ? '#0d8a3e' : (a || '').includes('利空') ? '#d93025' : 'var(--text2)';
+    // 拦截观察：观测状态 → [标签, 颜色]；观测行文字；当时判定方向标签
+    const IC_META = {
+      suspected_miss: ['⚠️ 疑似误杀', 'var(--danger)'],
+      cleared: ['✅ 拦截成立', 'var(--ok)'],
+      observing: ['👁 观察中', 'var(--text2)'],
+      no_data: ['— 行情缺席', 'var(--text3)'],
+    };
+    const icMeta = (o) => IC_META[(o || {}).status] || ['—', 'var(--text3)'];
+    const dirLabel = (a) => a === 'bullish' ? '利好' : a === 'bearish' ? '利空' : a === 'neutral' ? '中性' : (a || '未判');
+    const icObs = (it) => {
+      const o = (it && it.observation) || {};
+      if (!o.available) return '行情缺席：' + (o.reason || '真实行情 feed 未覆盖');
+      const pct = (o.change_pct > 0 ? '+' : '') + o.change_pct + '%';
+      const head = `科创50 ${o.base_date || '—'} → ${o.end_date || '—'} 累计 ${pct}`;
+      if (o.status === 'suspected_miss') return `⚠️ 窗口走完（${o.window_days} 自然日内）${head}，|涨跌| ≥ ${o.big_move_pct}% → 疑似误杀，值得回看`;
+      if (o.status === 'cleared') return `✅ 窗口走完，${head}，未达 ${o.big_move_pct}% 大波动 → 拦截成立`;
+      const tail = o.early_warning ? ' · ⚠️ 已现大波动，到期确认是否误杀' : '';
+      return `👁 观察中（还剩 ${o.days_left} 天 / ${o.window_days} 自然日）：${head}${tail}`;
+    };
     const secs = (ms) => ((ms || 0) / 1000).toFixed(1);
     const heroStyle = (a) => {
       const hex = VERDICT_HEX[a] || VERDICT_HEX.neutral;
@@ -308,11 +345,12 @@ export const AnalyzePanel = {
           summary: impactSummary(s) || firstSentence((d.star50_impact || {}).transmission) || firstSentence(d.analysis),
           badge: s.impact ? '4 个维度' : '',
           has: !!(s.impact || d.analysis || (d.star50_impact || {}).transmission) },
-        { id: 'action', icon: '⏱', title: '怎么做 · 跟踪节奏', tone: 'warn',
-          summary: [(d.terminal_due_at || d.ferment_due_at) ? '终局到期 ' + (d.terminal_due_at || d.ferment_due_at) : '',
-            (nn && nn.in_days) ? nn.in_days + ' 日后看节点' : '',
-            ap ? (ap.stance === 'bullish' ? '利好节奏' : '利空节奏') : ''].filter(Boolean).join(' · ') || '终局窗与节点',
-          badge: ap ? '关注 / 兑现 / 离场' : '',
+        { id: 'action', icon: '⏱', title: '怎么做 · 跟踪细节', tone: 'warn',
+          summary: [(nn && nn.in_days) ? nn.in_days + ' 日后看节点' : '',
+            (d.terminal_due_at || d.ferment_due_at) ? '终局到期 ' + (d.terminal_due_at || d.ferment_due_at) : '',
+            chainRelOf(d) ? '事件链' : '',
+            ap ? '节奏依据与边界' : ''].filter(Boolean).join(' · ') || '依据与口径细节（要点见上方看板）',
+          badge: '',
           has: !!(ap || d.verdict_id || d.verdict_skipped || (nn && nn.in_days) || chainRelOf(d) || d.fermentation) },
         { id: 'risk', icon: '⚠️', title: '风险与观察', tone: 'danger',
           summary: firstSentence(risks[0]) || firstSentence(watch[0]) || '无额外风险提示',
@@ -339,24 +377,177 @@ export const AnalyzePanel = {
       if (st.attempts > 1) out.push('重试 ' + (st.attempts - 1) + ' 次');
       return out;
     };
+
+    // ── 看板三卡：事件次序 / 持仓位置推荐 / 同类事件胜率 ──
+    const DAY_MS = 86400000;
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const isoDay = (t) => { const d = new Date(t); return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`; };
+    const isoToUTC = (s) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''));
+      return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : null;
+    };
+    // 需观察节点日期：自然日 → 今日 + n 天；交易日 → 行情返回的交易日历（未覆盖按工作日近似）
+    const nextNodeDate = (d) => {
+      const nn = nextNodeOf(d);
+      if (!nn || !nn.in_days) return '';
+      const n = Math.max(1, Math.round(Number(nn.in_days) || 0));
+      const data = market.data || {};
+      const today = data.today || isoDay(Date.now());
+      const todayT = isoToUTC(today) ?? Date.now();
+      if (nn.horizon_type === 'calendar') return isoDay(todayT + n * DAY_MS);
+      const dates = ((data.calendar || {}).dates) || [];
+      let i = dates.findIndex((x) => x >= today);
+      if (i < 0) i = dates.length;
+      return dates[i + n] || `约 ${isoDay(todayT + Math.round(n * 1.5) * DAY_MS)}（工作日近似）`;
+    };
+    const anchorRow = () => {
+      const rows = (((market.data || {}).rows) || []).filter((x) => x && x.date && Number.isFinite(Number(x.close)));
+      return rows.length ? rows[rows.length - 1] : null;
+    };
+    // 持仓位置推荐：前端镜像后端 verdict_tools._trade_check/_position_pct 同规则（零编造，不给则说原因）
+    const POS_FULL = 70;       // 全仓上限（%）——70% 仓位即用户口径的「全仓」
+    const POS_DOWN_CAP = 25;   // 单边下跌行情封顶
+    const POS_GRADE = { major: 1.0, moderate: 0.5, minor: 0.25 };
+    const POS_CONF = { high: 1.0, medium: 0.7, low: 0.4 };
+    const posTierOf = (n) => n >= 70 ? '全仓' : n >= 50 ? '重仓' : n >= 25 ? '中仓' : '轻仓试探';
+    const GRADE_TEXT = { major: '重大', moderate: '中等', minor: '轻微' };
+    const CONF_TEXT = { high: '高置信', medium: '中置信', low: '低置信' };
+    const posRec = (d) => {
+      const imp = (d && d.star50_impact) || {};
+      const dir = imp.direction || (d && d.assessment) || '';
+      const mag = Array.isArray(imp.magnitude_pct) && imp.magnitude_pct.length === 2
+        ? imp.magnitude_pct.map((v) => Number(v)) : null;
+      if (dir !== 'bullish' && dir !== 'bearish') {
+        return { ok: false, reason: '方向判为中性：不给进出场基准与仓位建议（无方向不硬给数字）' };
+      }
+      if (!mag || !Number.isFinite(mag[0]) || !Number.isFinite(mag[1])) {
+        return { ok: false, reason: '本次无幅度区间：不给目标位与仓位建议（依据不足，不编数字）' };
+      }
+      const row = anchorRow();
+      if (!row) {
+        return { ok: false, reason: market.error ? ('行情加载失败：' + market.error) : '行情缺失：取不到科创50最新收盘，暂不给价位与仓位' };
+      }
+      const anchor = Number(row.close);
+      const far = Math.max(Math.abs(mag[0]), Math.abs(mag[1]));
+      if (!(anchor > 0) || !(far > 0)) return { ok: false, reason: '锚点或幅度无效：不给价位与仓位建议' };
+      const up = dir === 'bullish';
+      const s = up ? 1 : -1;
+      const target = Math.round(anchor * (1 + (s * far) / 100) * 100) / 100;
+      const pct = Math.round(s * far * 100) / 100;
+      const grade = String(sOf(d).verdict_grade || '').toLowerCase();
+      const conf = String((d && d.confidence) || '').trim().toLowerCase();
+      const gf = POS_GRADE[grade] ?? 0.5;
+      const cf = POS_CONF[conf] ?? 0.7;
+      const down = regimeOf(d) === 'down';
+      const cap = down ? POS_DOWN_CAP : POS_FULL;
+      const pos = Math.max(10, Math.min(cap, Math.round((POS_FULL * gf * cf) / 5) * 5));
+      return {
+        ok: true, up, side: up ? 'buy' : 'sell',
+        anchorDate: String(row.date), anchor: anchor.toFixed(2),
+        target: target.toFixed(2), targetPct: (pct > 0 ? '+' : '') + pct.toFixed(2) + '%',
+        pos, tier: posTierOf(pos), down, cap,
+        barPct: Math.min(100, Math.round((pos / POS_FULL) * 100)),
+        gradeText: GRADE_TEXT[grade] || '强度未标（按中等保守折算）',
+        confText: CONF_TEXT[conf] || '置信未标（按中置信保守折算）',
+        mock: ((market.data || {}).source === 'mock'),
+      };
+    };
+    // 同类事件胜率：读后端 base_rate（台账全量实证）；幅度中位只在当前口径里读（不跨口径混算）
+    const CAL_LABEL = { terminal: '终局结算口径', reaction_v1: '旧短期反应口径' };
+    const rateRec = (d) => {
+      const br = d && d.base_rate;
+      if (!br) return { ok: false, reason: '本次结果未带同类基率（后端未返回 base_rate）' };
+      const et = br.event_type || ((d.materiality || {}).event_type) || '';
+      if (!et || et === 'other' || !br.n_total) {
+        return { ok: false, reason: `台账里暂无同类事件样本（事件类型：${(d.materiality || {}).event_label || et || '未识别'}）——不编胜率，等样本积累` };
+      }
+      const cal = d.caliber || 'terminal';
+      const bc = ((br.by_caliber || {})[cal]) || {};
+      return {
+        ok: true,
+        label: (d.materiality || {}).event_label || et,
+        calLabel: CAL_LABEL[cal] || cal,
+        hit: br.hit_rate == null ? null : Math.round(br.hit_rate * 100),
+        reliable: !!br.reliable,
+        nResolved: br.n_resolved || 0, nTotal: br.n_total || 0,
+        minResolved: br.min_resolved || 3,
+        medianPred: bc.median_pred_abs_pct ?? null,
+        medianActual: bc.median_actual_abs_pct ?? null,
+        nActual: bc.n_actual ?? br.n_actual ?? 0,
+        nActualMock: bc.n_actual_mock ?? br.n_actual_mock ?? 0,
+        cases: (d.historical_cases || []).slice(0, 3),
+      };
+    };
+    const eventSteps = computed(() => {
+      const d = newsResult.value;
+      if (!d || isMinor(d)) return null;
+      const nn = nextNodeOf(d), steps = [];
+      const cr = chainRelOf(d);
+      if (cr) {
+        const p = chainPrior(d), cm = chainMeta(cr.relation);
+        steps.push({
+          cls: 'past', color: cm[1], date: (p && p.created_at) || '',
+          title: '前情 · ' + ((p && (p.topic || p.news_excerpt)) || cr.related_verdict_id || '关联前情'),
+          sub: cm[0] + '关系' + (cr.reason ? ' · ' + cr.reason : ''),
+        });
+      }
+      const mag = magOf(d), gr = String(sOf(d).verdict_grade || '').toLowerCase();
+      steps.push({
+        cls: 'now', color: dirColor(d.assessment), date: (market.data || {}).today || '当前',
+        title: '本事件 · ' + ((d.materiality || {}).event_label || '新闻解读'),
+        sub: [dirLabel(d.assessment), GRADE_TEXT[gr] || '', mag ? mag.text : ''].filter(Boolean).join(' · '),
+      });
+      if (nn && nn.in_days) {
+        steps.push({
+          cls: 'node', color: 'var(--accent)', date: nextNodeDate(d),
+          title: '⏭ 需观察节点 · 约 ' + nn.in_days + ' ' + (nn.horizon_type === 'calendar' ? '自然日' : '交易日') + '后',
+          sub: [nn.event || '待补充', nn.criteria ? '届时看：' + nn.criteria : ''].filter(Boolean).join(' · '),
+        });
+      }
+      if (d.verdict_id && d.verdict_due_at) {
+        steps.push({
+          cls: 'obs', color: 'var(--text2)', date: d.verdict_due_at,
+          title: '👁 过程观察窗到期', sub: '只看市场是否即时定价，不计对错',
+        });
+      }
+      if (d.verdict_id) {
+        steps.push({
+          cls: 'due', color: 'var(--warn)', date: d.terminal_due_at || d.ferment_due_at || '',
+          title: '🏁 闭环节点 · 终局结算',
+          sub: [(((d.fermentation || {}).horizon_days) || 30) + ' 自然日累计结算',
+            ((d.fermentation || {}).criteria) ? '到期看：' + d.fermentation.criteria : ''].filter(Boolean).join(' · '),
+        });
+      } else {
+        steps.push({
+          cls: 'skip', color: 'var(--text3)', date: '',
+          title: '未进复盘台账', sub: d.verdict_skipped || '未建档（不参与终局裁决）',
+        });
+      }
+      return steps;
+    });
+    const board = computed(() => {
+      const d = newsResult.value;
+      if (!d || isMinor(d)) return null;
+      return { trade: posRec(d), rate: rateRec(d) };
+    });
     return {
       newsText, newsQuery, newsRegion, newsLoading, newsStep, newsResult, newsError, analyzeNews, clearNews,
       hot, hotPickKey, hotFill, hotFillDraft, loadHot, pickHot,
-      history, historyError, loadHistory,
+      history, historyError, loadHistory, market, board, eventSteps, nextNodeDate,
       IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS,
       sOf, magOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
       chainRelOf, chainMeta, chainPrior,
-      histType, histColor, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
+      icMeta, icObs, dirLabel, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
       openSec, allOpen, techOpen, isOpen, toggleSec, jumpSec, openTech, backToTop,
       newsSections, heroLine, heroFlags, regimeOf, tvOf,
     };
   },
-  components: { AzSection, AzClamp },
+  components: { AzSection, AzClamp, AzTrendChart },
   template: `
   <div class="panel active">
     <div class="panel-header">
       <h2>深度分析</h2>
-      <p>粘贴新闻全文或一键抓取 AI·芯片热门四条：重大节点给科创50 影响温度（幅度区间）· 开卷追问 · 学习积累</p>
+      <p>粘贴新闻全文或一键抓取 AI·芯片热门四条：重大节点给科创50 影响温度（幅度区间）· 开卷追问 · 拦截观察</p>
     </div>
 
     <!-- ══ 输入控制台 ══ -->
@@ -423,7 +614,7 @@ export const AnalyzePanel = {
             <span v-if="newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
             <span class="az-chip" style="color:var(--text3)">影响力 {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
           </div>
-          <div class="az-minor-note">影响力未达重大门槛 → 不参与结论卡片与幅度预测（小新闻不进复盘台账，不消耗研判与复盘统计）</div>
+          <div class="az-minor-note">影响力未达重大门槛 → 不参与结论卡片与幅度预测（小新闻不进复盘台账，不消耗研判与复盘统计）；已记入底部「拦截观察」，到期用科创50真实行情检验是否误杀</div>
           <div v-if="((newsResult.materiality || {}).reasons || []).length" class="az-block" style="margin-bottom:0">
             <div class="az-block-title">🚦 拦截原因</div>
             <div v-for="(r, i) in newsResult.materiality.reasons" :key="i" class="az-watch-item">• {{ r }}</div>
@@ -463,7 +654,7 @@ export const AnalyzePanel = {
             <div class="az-action-title">🎯 跟踪与裁决</div>
             <div v-if="newsResult.verdict_id" class="az-action-due">
               终局到期 <strong>{{ newsResult.terminal_due_at || newsResult.ferment_due_at || '—' }}</strong>
-              <span>{{ (newsResult.fermentation || {}).horizon_days || 90 }} 自然日累计结算</span>
+              <span>{{ (newsResult.fermentation || {}).horizon_days || 30 }} 自然日累计结算</span>
             </div>
             <div v-if="newsResult.verdict_id && newsResult.verdict_due_at" class="az-side-note" style="margin-top:4px">👁 过程观察窗 {{ newsResult.verdict_due_at }}（只看市场是否即时定价，不计对错）</div>
             <div v-if="nextNodeOf(newsResult) && nextNodeOf(newsResult).in_days" class="az-action-node">⏭ {{ nextNodeOf(newsResult).in_days }} 日后：{{ nextNodeOf(newsResult).event || '待补充' }}</div>
@@ -478,6 +669,85 @@ export const AnalyzePanel = {
         </div>
       </div>
       
+      <!-- 看板：走势主图 + 图注 + 三卡（事件次序 / 持仓位置推荐 / 同类事件胜率） -->
+      <div v-if="board" class="az-board">
+        <div class="az-board-head">
+          <span class="az-board-title">🧭 一图看全</span>
+          <span class="az-board-sub">走势主图 → 事件次序 / 持仓位置推荐 / 同类事件胜率 · 文字依据在下方四段手风琴</span>
+        </div>
+        <az-trend-chart :r="newsResult" :mkt="market"></az-trend-chart>
+        <div class="az-board-grid">
+          <!-- ① 事件次序 -->
+          <div v-if="eventSteps" class="az-bcard">
+            <div class="az-bcard-head"><span class="az-bcard-title">⏳ 事件次序</span><span class="az-bcard-sub">前情 → 本事件 → 节点 → 闭环</span></div>
+            <div class="az-steps">
+              <div v-for="(st, i) in eventSteps" :key="i" class="az-step" :class="'az-step-' + st.cls">
+                <span class="az-step-dot" :style="{ borderColor: st.color }"></span>
+                <div class="az-step-body">
+                  <div class="az-step-head"><span class="az-step-title">{{ st.title }}</span><span v-if="st.date" class="az-step-date">{{ st.date }}</span></div>
+                  <div v-if="st.sub" class="az-step-sub">{{ st.sub }}</div>
+                </div>
+              </div>
+            </div>
+            <div v-if="!chainRelOf(newsResult) && (newsResult.active_events || []).length" class="az-bcard-note">已对照 {{ newsResult.active_events.length }} 条在途前情，未建立关联（判为独立）</div>
+            <div v-if="newsResult.verdict_reused" class="az-bcard-note">♻️ 同一份资料已建档：复用并刷新结论</div>
+          </div>
+
+          <!-- ② 持仓位置推荐 -->
+          <div class="az-bcard">
+            <div class="az-bcard-head"><span class="az-bcard-title">🎯 持仓位置推荐</span><span class="az-bcard-sub">规则推导 · 同台账口径</span></div>
+            <template v-if="board.trade.ok">
+              <div class="az-pos-pair">
+                <div class="az-pos-cell">
+                  <div class="az-pos-k">{{ board.trade.up ? '进场基准（买点思路）' : '离场基准（卖点思路）' }} · {{ board.trade.anchorDate }} 收盘</div>
+                  <div class="az-pos-v">{{ board.trade.anchor }}</div>
+                </div>
+                <div class="az-pos-cell">
+                  <div class="az-pos-k">{{ board.trade.up ? '目标位（区间远端）' : '回补目标（区间远端）' }}</div>
+                  <div class="az-pos-v" :style="{ color: board.trade.up ? 'var(--ok)' : 'var(--danger)' }">{{ board.trade.target }} <span class="az-pos-pct">{{ board.trade.targetPct }}</span></div>
+                </div>
+              </div>
+              <div class="az-pos-meter">
+                <div class="az-pos-bar"><span :style="{ width: board.trade.barPct + '%', background: board.trade.up ? 'var(--ok)' : 'var(--danger)' }"></span></div>
+                <div class="az-pos-meter-txt">建议仓位 <strong>{{ board.trade.pos }}%</strong> · {{ board.trade.tier }}<template v-if="board.trade.down">（单边下跌封顶 {{ board.trade.cap }}%）</template></div>
+              </div>
+              <div v-if="newsResult.action_plan" class="az-pos-plan">
+                <div><span>👀 关注</span>{{ newsResult.action_plan.watch.items.join('；') }}</div>
+                <div><span>🎯 兑现</span>{{ newsResult.action_plan.realize.items.join('；') }}</div>
+                <div><span>🚪 离场</span>{{ newsResult.action_plan.exit.items.join('；') }}</div>
+              </div>
+              <div class="az-bcard-note">{{ board.trade.gradeText }}强度 × {{ board.trade.confText }} → 70% 全仓上限折算<template v-if="board.trade.mock"> · ⚠️ 模拟行情锚点（非真实 feed）</template> · 仅供参考，可能错</div>
+            </template>
+            <div v-else class="az-bcard-empty">{{ board.trade.reason }}</div>
+          </div>
+
+          <!-- ③ 同类事件胜率 -->
+          <div class="az-bcard">
+            <div class="az-bcard-head"><span class="az-bcard-title">📊 历史依据 · 同类事件胜率</span><span class="az-bcard-sub">同类历史事件判断得怎么样 · 台账实证</span></div>
+            <template v-if="board.rate.ok">
+              <div class="az-win-top">
+                <span class="az-win-big" :style="{ color: board.rate.hit == null ? 'var(--text3)' : board.rate.reliable ? 'var(--ok)' : 'var(--warn)' }">{{ board.rate.hit == null ? '—' : board.rate.hit + '%' }}</span>
+                <span class="az-win-side">已裁决 {{ board.rate.nResolved }} / 同类 {{ board.rate.nTotal }} 条</span>
+              </div>
+              <div class="az-win-bar"><span :style="{ width: (board.rate.hit || 0) + '%', background: board.rate.reliable ? 'var(--ok)' : 'var(--warn)' }"></span></div>
+              <div class="az-win-meta">
+                <span class="az-chip">{{ board.rate.label }}</span>
+                <span class="az-chip">{{ board.rate.calLabel }}</span>
+                <span v-if="board.rate.hit == null" class="az-win-warn">尚无人工裁决</span>
+                <span v-else-if="!board.rate.reliable" class="az-win-warn">样本不足（{{ board.rate.nResolved }}/{{ board.rate.minResolved }}），仅供参考</span>
+                <span v-else class="az-win-ok">样本可靠（≥{{ board.rate.minResolved }} 条裁决）</span>
+              </div>
+              <div v-if="board.rate.nActual" class="az-win-line">幅度中位：预测 {{ board.rate.medianPred != null ? board.rate.medianPred + '%' : '—' }} vs 实际 {{ board.rate.medianActual != null ? board.rate.medianActual + '%' : '—' }}<template v-if="board.rate.nActualMock">（含模拟 {{ board.rate.nActualMock }} 条）</template> · 样本 {{ board.rate.nActual }} 条</div>
+              <div v-if="board.rate.cases.length" class="az-win-cases">
+                <div v-for="(c, i) in board.rate.cases" :key="i" class="az-win-case">• {{ histCase(c) }}</div>
+              </div>
+              <div class="az-bcard-note">{{ (newsResult.base_rate || {}).note || '命中率只用人工裁决样本；幅度中位按口径分列' }}</div>
+            </template>
+            <div v-else class="az-bcard-empty">{{ board.rate.reason }}</div>
+          </div>
+        </div>
+      </div>
+
       <!-- 吸顶阅读条：结论常驻 + 编号导航，滚到哪里都知道自己在看什么 -->
       <div class="az-navbar">
         <verdict-badge class="az-nav-badge" :value="newsResult.assessment" :grade="sOf(newsResult).verdict_grade || ''"></verdict-badge>
@@ -543,36 +813,10 @@ export const AnalyzePanel = {
         </template>
       
         <template v-if="sec.id === 'action'">
-          <div v-if="newsResult.action_plan" class="az-plan">
-            <div class="az-plan-head">
-              <span class="az-plan-title">🧭 操作节奏参考</span>
-              <span class="az-plan-stance" :style="{ color: newsResult.action_plan.stance === 'bullish' ? 'var(--ok)' : 'var(--danger)' }">{{ newsResult.action_plan.stance === 'bullish' ? '利好节奏' : '利空节奏' }}</span>
-            </div>
-            <div class="az-plan-grid">
-              <div class="az-plan-col">
-                <div class="az-plan-col-title">👀 关注窗口</div>
-                <div v-for="(t, i) in newsResult.action_plan.watch.items" :key="'w' + i" class="az-plan-item">{{ t }}</div>
-              </div>
-              <div class="az-plan-col">
-                <div class="az-plan-col-title">🎯 兑现条件</div>
-                <div v-for="(t, i) in newsResult.action_plan.realize.items" :key="'r' + i" class="az-plan-item">{{ t }}</div>
-              </div>
-              <div class="az-plan-col">
-                <div class="az-plan-col-title">🚪 离场条件</div>
-                <div v-for="(t, i) in newsResult.action_plan.exit.items" :key="'e' + i" class="az-plan-item">{{ t }}</div>
-              </div>
-            </div>
-            <div class="az-plan-basis">
-              <span v-for="(b, i) in newsResult.action_plan.basis" :key="'b' + i" class="az-chip">{{ b }}</span>
-            </div>
-            <div class="az-plan-bound">⚠️ {{ newsResult.action_plan.boundaries.join(' ') }}</div>
-          </div>
-      
+          <div class="az-side-note" style="margin:0 0 10px">要点已在上方看板（事件次序 / 持仓位置推荐）；这里保留节点、终局、事件链与节奏的依据口径细节。</div>
           <div class="az-track-grid">
             <div v-if="nextNodeOf(newsResult) && nextNodeOf(newsResult).in_days" class="az-side-card" style="border-left:3px solid var(--accent)">
-              <div class="az-side-title">⏭ 下一个重要节点
-                <span class="az-chip" style="color:var(--accent)">{{ nextNodeOf(newsResult).in_days }} {{ nextNodeOf(newsResult).horizon_type === 'calendar' ? '自然日' : '交易日' }}后</span>
-              </div>
+              <div class="az-side-title">⏭ 节点依据 · {{ nextNodeOf(newsResult).in_days }} {{ nextNodeOf(newsResult).horizon_type === 'calendar' ? '自然日' : '交易日' }}后<template v-if="nextNodeDate(newsResult)">（{{ nextNodeDate(newsResult) }}）</template></div>
               <div class="az-side-event">{{ nextNodeOf(newsResult).event || '待补充' }}</div>
               <div v-if="nextNodeOf(newsResult).criteria" class="az-side-sub">届时看：{{ nextNodeOf(newsResult).criteria }}</div>
               <div v-if="nextNodeOf(newsResult).basis" class="az-side-sub">依据：<span :style="{ color: nodeDimMeta(nextNodeOf(newsResult))[1] }">{{ nodeDimMeta(nextNodeOf(newsResult))[0] }}</span> · {{ nextNodeOf(newsResult).basis }}</div>
@@ -580,7 +824,7 @@ export const AnalyzePanel = {
             </div>
       
             <div v-if="newsResult.verdict_id" class="az-side-card" style="border-left:3px solid var(--warn)">
-              <div class="az-side-title">🏁 终局结算窗 · {{ (newsResult.fermentation || {}).horizon_days || 90 }} 自然日</div>
+              <div class="az-side-title">🏁 终局窗口径 · {{ (newsResult.fermentation || {}).horizon_days || 30 }} 自然日</div>
               <div class="az-side-sub">到期 {{ newsResult.terminal_due_at || newsResult.ferment_due_at || '' }} · 累计幅度区间与裁决都锚在这一天</div>
               <div v-if="(newsResult.fermentation || {}).criteria" class="az-side-sub">到期看：{{ newsResult.fermentation.criteria }}</div>
               <div v-else class="az-side-note">系统默认终局窗（模型未给判据），到期看累计影响是否真正兑现</div>
@@ -591,10 +835,11 @@ export const AnalyzePanel = {
             <div v-else-if="newsResult.verdict_skipped" class="az-side-card">
               <div class="az-side-title" style="margin-bottom:2px">🎯 未进复盘台账</div>
               <div class="az-side-note" style="margin-top:0">{{ newsResult.verdict_skipped }}</div>
+              <div v-if="newsResult.intercept_id" class="az-side-note">🛡️ 已记入底部「拦截观察」：30 自然日后用科创50真实行情检验这次拦截是否误杀</div>
             </div>
       
             <div v-if="chainRelOf(newsResult)" class="az-side-card" style="border-left:3px solid var(--accent)">
-              <div class="az-side-title">🔗 事件链
+              <div class="az-side-title">🔗 事件链细节
                 <span class="az-chip" :style="{ color: chainMeta(chainRelOf(newsResult).relation)[1] }">{{ chainMeta(chainRelOf(newsResult).relation)[0] }}前事件</span>
               </div>
               <div v-if="chainPrior(newsResult)" class="az-side-event">前情：{{ chainPrior(newsResult).topic || chainPrior(newsResult).news_excerpt || chainRelOf(newsResult).related_verdict_id }}</div>
@@ -602,6 +847,16 @@ export const AnalyzePanel = {
               <div v-if="chainRelOf(newsResult).reason" class="az-side-sub">{{ chainRelOf(newsResult).reason }}</div>
               <div v-if="chainRelOf(newsResult).combined_view" class="az-side-sub" style="color:var(--text1)">合成看法：{{ chainRelOf(newsResult).combined_view }}</div>
               <div class="az-side-note">已串联进台账，复盘页可按链回看；覆盖不自动关闭前事件，由你裁决</div>
+            </div>
+
+            <div v-if="newsResult.action_plan" class="az-side-card" style="border-left:3px solid var(--accent)">
+              <div class="az-side-title">🧭 节奏依据与边界
+                <span class="az-chip" :style="{ color: newsResult.action_plan.stance === 'bullish' ? 'var(--ok)' : 'var(--danger)' }">{{ newsResult.action_plan.stance === 'bullish' ? '利好节奏' : '利空节奏' }}</span>
+              </div>
+              <div v-if="(newsResult.action_plan.basis || []).length" class="az-plan-basis" style="margin-top:0;padding-top:0;border-top:none">
+                <span v-for="(b, i) in newsResult.action_plan.basis" :key="'b' + i" class="az-chip">{{ b }}</span>
+              </div>
+              <div class="az-plan-bound">⚠️ {{ (newsResult.action_plan.boundaries || []).join(' ') }}</div>
             </div>
           </div>
         </template>
@@ -680,19 +935,39 @@ export const AnalyzePanel = {
     <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">基于案件档案作答 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>
     <chat-panel></chat-panel>
 
-    <collapse-section title="学习积累" icon="📚" desc="系统从分析中自动积累的知识" collapsible default-collapsed>
-      <collapse-card cid="card-learning-history">
-        <template #header><h3 style="margin:0"><span class="card-icon">📖</span> 学习历史</h3><button class="btn btn-secondary btn-xs" @click.stop="loadHistory">刷新</button></template>
+    <collapse-section title="拦截观察" icon="🛡️" desc="被重大性门槛拦下的信号 · 到期用科创50真实行情检验是否误杀" collapsible default-collapsed>
+      <collapse-card cid="card-intercept-ledger">
+        <template #header><h3 style="margin:0"><span class="card-icon">🛡️</span> 拦截观察簿</h3><button class="btn btn-secondary btn-xs" @click.stop="loadHistory">刷新</button></template>
         <div v-if="historyError" style="color:var(--danger);font-size:12px">加载失败: {{ historyError }}</div>
-        <empty-state v-else-if="history.count === 0" icon="🧠" text="尚未积累学习记录" hint="历史存量记录（结论已不再自动写入知识库）" compact></empty-state>
+        <empty-state v-else-if="history.count === 0" icon="🛡️" text="尚无被拦截的信号" hint="被重大性门槛拦下的新闻会自动留档于此，30 自然日后用科创50真实行情检验拦截是否精准" compact></empty-state>
         <template v-else>
-          <div style="font-size:12px;color:var(--text2);margin-bottom:10px">已积累 <strong>{{ history.count }}</strong> 条分析结论</div>
-          <div v-for="(item, i) in history.items" :key="i" class="history-item">
+          <div class="ic-summary">
+            <span>累计拦截 <strong>{{ history.count }}</strong></span>
+            <span>窗口走完 <strong>{{ history.summary.complete || 0 }}</strong></span>
+            <span style="color:var(--danger)">⚠️ 疑似误杀 <strong>{{ history.summary.suspected_miss || 0 }}</strong></span>
+            <span>👁 观察中 <strong>{{ history.summary.observing || 0 }}</strong></span>
+            <span v-if="history.summary.no_data">行情缺席 <strong>{{ history.summary.no_data }}</strong></span>
+            <span v-if="history.summary.big_move_rate_pct != null">大波动率 <strong>{{ history.summary.big_move_rate_pct }}%</strong></span>
+          </div>
+          <div class="ic-note">口径：拦截日起 {{ history.summary.window_days || 30 }} 自然日窗口，科创50 累计 |涨跌| ≥ {{ history.summary.big_move_pct || 3 }}% 标「疑似误杀」（与终局结算同口径）；只读真实行情 feed，无 feed 诚实标缺席。</div>
+          <div v-for="item in history.items" :key="item.id" class="history-item">
             <div class="history-header">
-              <span class="history-topic">{{ histType(item) }}：{{ item.topic || '未知话题' }}</span>
-              <span class="history-verdict" :style="{ color: histColor(item.assessment) }">{{ item.assessment || '' }}</span>
+              <span class="history-topic">{{ item.topic || (item.news_excerpt || '').slice(0, 24) || '未知话题' }}</span>
+              <span class="history-verdict" :style="{ color: icMeta(item.observation)[1] }">{{ icMeta(item.observation)[0] }}</span>
             </div>
-            <div class="history-time">⏱️ {{ item.timestamp || '' }}</div>
+            <div class="ic-meta">
+              影响力 {{ (item.materiality || {}).score }}/{{ (item.materiality || {}).threshold }}
+              <template v-if="(item.materiality || {}).event_label"> · {{ item.materiality.event_label }}</template>
+              · 当时判定 {{ dirLabel(item.assessment) }}
+              · 拦截于 {{ (item.created_at || '').slice(0, 10) }}
+              <template v-if="item.reanalyze_count"> · 重析 {{ item.reanalyze_count }} 次</template>
+            </div>
+            <div v-if="((item.materiality || {}).reasons || []).length" class="ic-reasons">拦截原因：{{ item.materiality.reasons.join('；') }}</div>
+            <div class="ic-obs">{{ icObs(item) }}</div>
+            <details v-if="item.news_excerpt" class="ic-excerpt">
+              <summary>原文摘要</summary>
+              <div>{{ item.news_excerpt }}</div>
+            </details>
           </div>
         </template>
       </collapse-card>

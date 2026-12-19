@@ -230,6 +230,8 @@ class AnalysisAgent(BaseAgent):
                 "star50_impact": result.get("star50_impact"),
                 "judgment_trace": result.get("judgment_trace"),
                 "next_node": result.get("next_node"),
+                # 同类基率（台账实证统计）：结果页「同类事件胜率」卡展示，样本不足时如实标注
+                "base_rate": result.get("base_rate"),
                 # 判断增强：历史同类佐证（台账实证）；reasoning_plan 随 structured 透传
                 "historical_cases": result.get("historical_cases", []),
                 # 事件链在途前情（2026-12-16 修复）：此前 agent 链丢弃 → 前端"已对照 N 条前情"恒 0

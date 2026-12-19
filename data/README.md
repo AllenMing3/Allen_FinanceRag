@@ -24,6 +24,7 @@
 | `news_metadata.json` | 新闻元数据（关键词/标题/来源/时间），仅作上下文标签、非 KB 知识 | `save_meta()` |
 | `news_archive.jsonl` | 原始新闻归档（append-only，超 5000 行滚动截断保留最新） | `append_news_archive()` |
 | `verdict_ledger.json` | 研判台账 `{entries:{id:条目}}`：验证窗口/到期日/行情快照/人工裁决（裁决与快照是不可再生观测事实，故归 source） | `services/verdict.py` record/save_review/update_window/save_price_ref |
+| `intercept_ledger.json` | 拦截观察簿 `{entries:{id:条目}}`：被重大性门槛拦下的新闻留档（拦截分数/原因/决策全貌），读取时派生 30 自然日科创50窗口观测（只读真实 feed，|涨跌|≥3% 标疑似误杀） | `services/intercept.py` record |
 
 ### `index/` — 派生索引层（**可整个删除，重启自动重建** · 不进 git）
 

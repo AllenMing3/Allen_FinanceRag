@@ -73,6 +73,11 @@ STORE_REGISTRY = [
      "regenerable": False, "rebuild_source": None,
      "desc": "新闻研判闭环：验证窗口/到期日/行情快照/人工裁决。裁决与快照是不可再生观测事实，"
              "故归 source 而非 state；status 不落盘，读取时派生"},
+    {"id": "intercept_ledger", "name": "拦截观察簿", "layer": "source", "rel": "intercept_ledger.json",
+     "kind": "json_entries", "owner": "services/intercept.py",
+     "writers": ["record"], "regenerable": False, "rebuild_source": None,
+     "desc": "被重大性门槛拦下的新闻留档（拦截分数/原因/重大性决策全貌）+ 拦截日起 30 自然日科创50窗口"
+             "观测（读取时派生，只读真实 feed，|涨跌|≥3% 标疑似误杀），为校准门槛积累样本"},
     {"id": "dictionaries", "name": "领域词典", "layer": "source", "base": "dict_dir", "rel": "",
      "kind": "dir_json", "owner": "retrievers/dictionary_registry.py",
      "writers": ["save_external", "add_words"], "regenerable": False, "rebuild_source": None,
@@ -137,9 +142,10 @@ FLOW_MAP = [
     {"id": "chat_followup", "name": "追问对话", "trigger": "深度分析 → 追问发送",
      "writes_to": ["conversations"],
      "note": "conversation.py：每轮内存+磁盘双写会话 JSON"},
-    {"id": "record_verdict", "name": "研判建档", "trigger": "深度分析 → 新闻解读（仅重大新闻）",
-     "writes_to": ["verdict_ledger"],
-     "note": "analysis_router 委托 record_news_verdict：重大性硬门槛达标才建档（非重大只给方向不入库），"
+    {"id": "record_verdict", "name": "研判建档", "trigger": "深度分析 → 新闻解读（重大入台账 / 非重大入拦截观察）",
+     "writes_to": ["verdict_ledger", "intercept_ledger"],
+     "note": "analysis_router 委托 record_news_verdict：重大性硬门槛达标建档 verdict_ledger（非重大不入台账但留档 "
+             "intercept_ledger 拦截观察簿，到期用科创50真实行情（30 自然日、|涨跌|≥3%）检验是否误杀）；"
              "存验证窗口/口径/标的/到期日 + 科创50 温度与重大性得分；失败只警告不阻断分析"},
     {"id": "review_verdict", "name": "复盘裁决", "trigger": "研判复盘 → 拉行情 / 裁决 / 改窗口",
      "writes_to": ["verdict_ledger"],

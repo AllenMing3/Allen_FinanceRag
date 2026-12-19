@@ -4,6 +4,7 @@ Analysis + news endpoints
 Endpoints:
 - GET  /api/config
 - GET  /api/analyze/hot-quad
+- GET  /api/analyze/intercepts
 - POST /api/analyze/news
 """
 import asyncio
@@ -169,6 +170,8 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "star50_impact": data.get("star50_impact"),
         "judgment_trace": data.get("judgment_trace"),
         "next_node": data.get("next_node"),
+        # 同类基率（台账实证全量统计）：结果页「同类事件胜率」卡展示（此前 agent 链丢字段）
+        "base_rate": data.get("base_rate"),
         # 判断增强：历史同类佐证（台账实证）；reasoning_plan 随 structured 透传
         "historical_cases": data.get("historical_cases", []),
         # 事件链：在途前情列表；chain_relation 随 structured 透传
@@ -319,8 +322,10 @@ def api_analyze_news(req: AnalyzeNewsRequest):
                 source_region=req.source_region,
             )
             if rec and rec.get("skipped"):
-                # 非重大新闻不建档：小新闻不追求准确率，不往台账里灌水
+                # 非重大不入研判台账，但已记入拦截观察簿（到期用行情检验是否误杀）
                 result["verdict_skipped"] = rec.get("reason", "")
+                if rec.get("intercept_id"):
+                    result["intercept_id"] = rec["intercept_id"]
                 logger.info(f"[API] /analyze/news 不建档: {rec.get('reason')}")
             elif rec and not rec.get("error"):
                 result["verdict_id"] = rec["verdict_id"]
@@ -339,3 +344,10 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         logger.warning(f"[API] /analyze/news 研判建档异常: {e}")
 
     return result
+
+
+@router.get("/api/analyze/intercepts")
+def api_analyze_intercepts(limit: int = 50):
+    """重大性拦截观察簿：被拦信号留档 + 到期/观察中科创50 真实行情检验"""
+    from financial_rag.services import intercept
+    return intercept.list_intercepts(limit=limit)

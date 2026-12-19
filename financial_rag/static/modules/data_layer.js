@@ -1,6 +1,6 @@
 // FinRAG — data_layer.js | 数据层面板（金融真相源 · 行情每日登记 · 基建与索引折叠）(Vue)
 //
-// 正文只留金融数据：行情 feed / 研判台账 / 新闻档案与元数据 / 领域词典，以及写它们的操作流。
+// 正文只留金融数据：行情 feed / 研判台账 / 拦截观察簿 / 新闻档案与元数据 / 领域词典，以及写它们的操作流。
 // KB 真相源与派生索引、运行状态、输入区、一致性体检、元数据覆盖率、基建数据流与依赖
 // 全部收进默认收起的「基建与索引」折叠（数据一条不丢，体检有问题在折叠头直接报）。
 // 后端 /api/data-layer 仍返回全量，本面板只做展示分层；巡检仍严格只读。
@@ -11,10 +11,10 @@ const { ref, reactive, computed, onActivated } = Vue;
 
 const LAYER_ICON = { source: '🔒', index: '⚙️', state: '📊', input: '📥' };
 
-// 金融真相源（正文展示，按阅读顺序）：行情 → 研判 → 新闻 → 词典
-const FINANCE_IDS = ['market_feed', 'verdict_ledger', 'news_archive', 'news_metadata', 'dictionaries'];
+// 金融真相源（正文展示，按阅读顺序）：行情 → 研判 → 拦截 → 新闻 → 词典
+const FINANCE_IDS = ['market_feed', 'verdict_ledger', 'intercept_ledger', 'news_archive', 'news_metadata', 'dictionaries'];
 const FINANCE_UNITS = {
-  market_feed: '行', verdict_ledger: '条研判', news_archive: '条新闻',
+  market_feed: '行', verdict_ledger: '条研判', intercept_ledger: '条拦截', news_archive: '条新闻',
   news_metadata: '条标题', dictionaries: '个词典文件',
 };
 
@@ -164,7 +164,7 @@ export const DataLayerPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>数据层 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>行情 / 研判 / 新闻 / 词典四类金融真相源 · 行情每日登记是本页唯一写入口 · KB 与索引基建收在折叠里（巡检只读，不触发重建）</p>
+      <p>行情 / 研判 / 拦截 / 新闻 / 词典五类金融真相源 · 行情每日登记是本页唯一写入口 · KB 与索引基建收在折叠里（巡检只读，不触发重建）</p>
     </div>
     <loading-box :show="loading" text="正在巡检数据层..."></loading-box>
     <div v-if="error" class="dl-health dl-health-bad">🚨 数据层加载失败: {{ error }} — 请确认服务已启动后点「刷新」</div>
@@ -189,7 +189,7 @@ export const DataLayerPanel = {
     </div>
 
     <template v-if="m">
-      <div class="section-divider"><span class="sd-icon">💰</span><span class="sd-title">金融真相源</span><span class="sd-desc">不可再生 · 务必备份 · 行情 / 研判 / 新闻 / 词典</span></div>
+      <div class="section-divider"><span class="sd-icon">💰</span><span class="sd-title">金融真相源</span><span class="sd-desc">不可再生 · 务必备份 · 行情 / 研判 / 拦截 / 新闻 / 词典</span></div>
       <div class="dl-store-grid">
         <div v-for="s in financeStores" :key="s.id" class="dl-store dl-store-fin" :class="{ 'dl-store-missing': !(s.live && s.live.exists) }">
           <div class="dl-store-head">

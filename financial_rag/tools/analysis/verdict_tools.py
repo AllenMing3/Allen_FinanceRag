@@ -2,7 +2,7 @@
 研判闭环工具 — 新闻解读结论建档 / 行情参考 / 人工裁决
 
 提供:
-- record_news_verdict: 研判结论建档（终局结算窗 + 过程观察窗 + 口径 + 标的 + 到期日），非重大新闻不建档
+- record_news_verdict: 研判结论建档（终局结算窗 + 过程观察窗 + 口径 + 标的 + 到期日），非重大新闻不入台账但记入拦截观察簿
 - fetch_verdict_price_ref: 指数级验证（主口径，双窗 phase）+ 个股辅助参考 + 预期幅度偏差对照
 - auto_adjudicate_verdicts: 到期未裁决条目自动补当前口径行情证据，并自动收集机器裁决（source=machine，人可随时改判）
 - review_news_verdict: 人工裁决落盘（判对/判错/无法判定/未发酵/被覆盖）
@@ -54,11 +54,21 @@ def record_news_verdict(
     # 重大性硬门槛：只复盘大节点，小新闻不往台账里灌水
     materiality = result.get("materiality") or {}
     if materiality and not materiality.get("is_material"):
-        return {
-            "skipped": True,
-            "reason": (f"未达重大性门槛（{materiality.get('score')} < "
-                       f"{materiality.get('threshold')}），只做大节点复盘"),
-        }
+        reason = (f"未达重大性门槛（{materiality.get('score')} < "
+                  f"{materiality.get('threshold')}），只做大节点复盘")
+        out = {"skipped": True, "reason": reason}
+        # 拦截≠正确：记入拦截观察簿，到期用科创50真实行情检验是否误杀
+        try:
+            from financial_rag.services import intercept
+            ic = intercept.record(
+                result=result, session_id=session_id, news_text=news_text,
+                topic=topic or result.get("topic") or "",
+                source_region=source_region,
+            )
+            out["intercept_id"] = ic["id"]
+        except Exception as e:
+            logger.warning(f"[record_news_verdict] 拦截留档失败: {e}")
+        return out
 
     try:
         entry = ledger.record(

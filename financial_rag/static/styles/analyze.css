@@ -609,11 +609,155 @@
 .az-tech-sec:first-child { margin-top: 0; padding-top: 0; border-top: none; }
 .az-tech-sec-title { font-size: var(--fs-1); font-weight: 600; color: var(--text2); margin-bottom: 5px; }
 
+/* ── 看板：走势主图 + 三卡（事件次序 / 持仓位置推荐 / 同类事件胜率）── */
+.az-board { margin: 0 0 12px; }
+.az-board-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 0 2px 8px; }
+.az-board-title { font-size: var(--fs-3); font-weight: 700; color: var(--text); }
+.az-board-sub { font-size: var(--fs-1); color: var(--text3); }
+.az-board-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+
+/* 走势主图（az_trend.js）*/
+.az-chart {
+  padding: 12px 14px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.az-chart-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.az-chart-title { font-size: var(--fs-3); font-weight: 700; color: var(--text); }
+.az-chart-sub { font-size: var(--fs-1); color: var(--text3); }
+.az-chart-mock {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(227,179,65,.35);
+  background: rgba(227,179,65,.08);
+  font-size: var(--fs-1);
+  color: var(--warn);
+  white-space: nowrap;
+}
+.az-chart-svg { display: block; width: 100%; height: auto; margin-top: 4px; }
+.az-chart-empty { padding: 26px 10px; text-align: center; font-size: var(--fs-2); color: var(--text3); }
+.az-chart-cap { margin-top: 4px; font-size: var(--fs-1); line-height: 1.65; color: var(--text2); }
+
+/* 三卡通用 */
+.az-bcard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.az-bcard-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.az-bcard-title { font-size: var(--fs-3); font-weight: 700; color: var(--text); }
+.az-bcard-sub { font-size: var(--fs-1); color: var(--text3); }
+.az-bcard-note { margin-top: 8px; font-size: var(--fs-1); color: var(--text3); line-height: 1.55; }
+.az-bcard-empty { padding: 6px 0; font-size: var(--fs-2); color: var(--text3); line-height: 1.7; }
+
+/* ① 事件次序（竖向步骤条）*/
+.az-steps { display: flex; flex-direction: column; }
+.az-step { position: relative; display: flex; gap: 10px; padding: 0 0 10px; }
+.az-step:last-child { padding-bottom: 0; }
+.az-step::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 12px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--border);
+}
+.az-step:last-child::before { display: none; }
+.az-step-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border-radius: 50%;
+  border: 2px solid var(--text3);
+  background: var(--surface);
+}
+.az-step-body { flex: 1; min-width: 0; }
+.az-step-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.az-step-title { font-size: var(--fs-2); font-weight: 600; color: var(--text); line-height: 1.5; }
+.az-step-date { font-size: var(--fs-1); color: var(--text3); white-space: nowrap; }
+.az-step-sub { margin-top: 2px; font-size: var(--fs-1); color: var(--text2); line-height: 1.6; }
+.az-step-now .az-step-dot { background: var(--accent); }
+.az-step-past .az-step-title { color: var(--text2); }
+.az-step-skip .az-step-title { color: var(--text3); }
+
+/* ② 持仓位置推荐 */
+.az-pos-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.az-pos-cell {
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.az-pos-k { font-size: var(--fs-1); color: var(--text3); line-height: 1.5; }
+.az-pos-v { margin-top: 2px; font-size: var(--fs-5); font-weight: 700; letter-spacing: -.2px; }
+.az-pos-pct { margin-left: 2px; font-size: var(--fs-2); font-weight: 600; }
+.az-pos-meter { margin-top: 10px; }
+.az-pos-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.az-pos-bar span { display: block; height: 100%; border-radius: 99px; }
+.az-pos-meter-txt { margin-top: 6px; font-size: var(--fs-2); color: var(--text2); }
+.az-pos-meter-txt strong { font-size: var(--fs-3); color: var(--text); }
+.az-pos-plan { margin-top: 10px; display: flex; flex-direction: column; gap: 5px; }
+.az-pos-plan > div { font-size: var(--fs-2); line-height: 1.65; color: var(--text2); }
+.az-pos-plan > div span {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface2);
+  font-size: var(--fs-1);
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* ③ 同类事件胜率 */
+.az-win-top { display: flex; align-items: baseline; gap: 10px; }
+.az-win-big { font-size: 30px; font-weight: 800; letter-spacing: -.6px; line-height: 1.1; }
+.az-win-side { font-size: var(--fs-2); color: var(--text2); }
+.az-win-bar {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.az-win-bar span { display: block; height: 100%; border-radius: 99px; }
+.az-win-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.az-win-warn { font-size: var(--fs-1); color: var(--warn); }
+.az-win-ok { font-size: var(--fs-1); color: var(--ok); }
+.az-win-line { margin-top: 8px; font-size: var(--fs-1); color: var(--text2); line-height: 1.6; }
+.az-win-cases {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.az-win-case { font-size: var(--fs-1); color: var(--text3); line-height: 1.6; }
+
 /* ── 响应式 ── */
 @media (max-width: 1200px) {
   .az-impact-grid { grid-template-columns: repeat(2, 1fr); }
   .az-columns { grid-template-columns: minmax(0, 1fr); }
   .az-watch-card { position: static; }
+  .az-board-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 980px) {
   .az-hero { grid-template-columns: 1fr; }
@@ -624,4 +768,5 @@
   /* 窄屏段头换行：摘要独占一行，不丢要点 */
   .az-sec-head { flex-wrap: wrap; }
   .az-sec-summary { flex-basis: 100%; order: 5; white-space: normal; }
+  .az-win-big { font-size: 24px; }
 }

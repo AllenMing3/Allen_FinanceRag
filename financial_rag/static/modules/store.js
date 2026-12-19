@@ -16,7 +16,7 @@ export const store = reactive({
   },
   verdictDue: 0,              // 侧栏「研判复盘」到期待裁决计数
   verdictReload: 0,           // 自增触发台账重载（新建档 / 裁决后）
-  learningReload: 0,          // 自增触发学习历史重载
+  learningReload: 0,          // 自增触发拦截观察簿重载（被拦新闻留档 / 重析后）
   chatRequest: null,          // { sessionId, ts } 打开追问会话请求
   toasts: [],                 // { id, msg, type, removing }
   confirm: null,              // { title, message, confirmText, cancelText, danger, resolve }

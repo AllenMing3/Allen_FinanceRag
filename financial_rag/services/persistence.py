@@ -28,6 +28,8 @@ META_PATH = os.path.join(_cfg.source_dir, "news_metadata.json")
 NEWS_ARCHIVE_PATH = os.path.join(_cfg.source_dir, "news_archive.jsonl")
 # 研判台账：人工裁决与行情快照是不可再生的观测事实，故归 source 而非 state
 VERDICT_LEDGER_PATH = os.path.join(_cfg.source_dir, "verdict_ledger.json")
+# 重大性拦截观察簿：被门槛拦下新闻的判定留档 + 到期行情检验（不可再生观测事实）
+INTERCEPT_LEDGER_PATH = os.path.join(_cfg.source_dir, "intercept_ledger.json")
 
 # —— 运行状态层（可删）——
 STATS_PATH = os.path.join(_cfg.state_dir, "stats.json")

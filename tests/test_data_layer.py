@@ -22,7 +22,7 @@ pytestmark = pytest.mark.unit
 
 # 计划中声明的全部存储（source 3 + index 4 + state 4）+ 补录（词典 + 输入区 + 研判台账）
 EXPECTED_STORE_IDS = {
-    "kb_docs", "news_metadata", "news_archive", "verdict_ledger",
+    "kb_docs", "news_metadata", "news_archive", "verdict_ledger", "intercept_ledger",
     "kb_index", "bm25", "chroma", "embedding_cache",
     "stats", "kb_version", "conversations", "learning",
     "dictionaries", "financial_input",

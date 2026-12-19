@@ -51,12 +51,12 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 ┌─ 前端 (static/) ────────────────────────────────────────────────┐
 │ 6 页签：核心研判（深度分析 / 研判复盘 / 时间线）                  │
 │         数据（数据层）· 支撑工具（质量评估 / 系统概览）            │
-│ index.html + app.js（store 驱动 KeepAlive 面板）+ 13 个 ES 模块   │
+│ index.html + app.js（store 驱动 KeepAlive 面板）+ 14 个 ES 模块   │
 │ （Vue 3 CDN，无构建步骤）                                        │
 └──────────────────────────────┬──────────────────────────────────┘
 ┌─ API 层 (api/) ──────────────▼──────────────────────────────────┐
 │ analysis_router · chat_router · verdict_router · kb_router ·     │
-│ data_router（共 24 个端点）                                       │
+│ data_router（共 25 个端点）                                       │
 │ app_state：全局状态（llm / registry / conversation_mgr +         │
 │            kb_docs / meta_store）；重端点同步 def 进线程池，      │
 │            orchestrator 每请求新建                                │
@@ -75,6 +75,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 ┌─ 领域服务与基础设施 ─────────▼──────────────────────────────────┐
 │ services/judgment   自研评判（幅度 / 重大性 / 融合 / 操作节奏）    │
 │ services/verdict    研判台账（终局窗 / 裁决 / 统计 / 事件链合成） │
+│ services/intercept  拦截观察簿（被拦留档 + 30 日行情验是否误杀）   │
 │ services/analysis*  新闻研判编排 + 输出契约校验                   │
 │ services/market + market_sync  行情 feed 与腾讯日线自动同步       │
 │ services/hot_news   今日热门四条                                  │
@@ -89,12 +90,12 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 
 | 目录 | 职责 |
 |------|------|
-| `static/` | 单页工作台：`index.html`、`app.js`（导航 + KeepAlive 面板调度）、`modules/`（13 个 ES 模块：analyze / verdict / graph / data_layer / eval_panel / overview / chat / chain / quality / render / ui / store / api）、`styles/` |
+| `static/` | 单页工作台：`index.html`、`app.js`（导航 + KeepAlive 面板调度）、`modules/`（14 个 ES 模块：analyze / az_trend / verdict / graph / data_layer / eval_panel / overview / chat / chain / quality / render / ui / store / api）、`styles/` |
 | `api/` | 5 组 FastAPI router + `app_state.py`（后台初始化、注册表、配置）+ `models.py`（请求模型） |
 | `core/` | `orchestrator.py`（顺序执行 + 更新合并）· `agent_router.py`（意图映射）· `factory.py`（环境与依赖装配）· `base.py` · `scorer.py` · `ingestion_scorer.py` |
 | `agents/` | 3 个 Agent：Ingestion / Analysis / Scoring |
 | `tools/` | 9 个工具模块（analysis 6 / data 1 / extraction 2）+ `core.py`（FunctionRegistry 与注册） |
-| `services/` | `judgment/` 子包 · verdict · analysis* · market / market_sync · hot_news · lexicon · calibration · data_layer · conversation · persistence |
+| `services/` | `judgment/` 子包 · verdict · intercept · analysis* · market / market_sync · hot_news · lexicon · calibration · data_layer · conversation · persistence |
 | `guard/` | `service.py`（ReliabilityService 统一入口）· `reflector.py`（引擎）· `rule_layers.py`（L1-L4）· `serializer.py` |
 | `llm/` | `dashscope_client.py` · `caller.py`（重试 / 缓存 / JSON 解析） |
 | `prompts/` | 全系统 prompt 唯一来源（`domain.py` + 门面） |
@@ -129,6 +130,7 @@ graph TD
     subgraph INFRA["领域服务与基础设施"]
         JUDG["services/judgment<br/>重大性 · 幅度 · 融合"]
         LEDGER[("services/verdict<br/>研判台账")]
+        ICEPT[("services/intercept<br/>拦截观察簿")]
         MARKET[("services/market<br/>行情 feed")]
         SYNC["services/market_sync<br/>腾讯日线自动同步"]
         HOT["services/hot_news<br/>热门四条"]
@@ -156,6 +158,8 @@ graph TD
     D --> MARKET
     SYNC --> MARKET
     LEDGER -. 到期 + 真实行情 → 机器裁决与人工裁决 .-> V
+    A -. 非重大拦截留档 .-> ICEPT
+    ICEPT -. 30 日科创50窗口观测（/api/analyze/intercepts） .-> A
     LEDGER -. 历史同类佐证 / 在途前情 .-> A
     MARKET -. 指数对账行情 .-> LEDGER
 
@@ -182,7 +186,8 @@ graph TD
   → 汇合后处理（只接线一处）：
     · judgment.build_action_plan → result["action_plan"]（操作节奏参考，纯规则、不含价位）
     · _finalize_analysis：创建会话（供追问）+ provenance{model, provider, generated_at} + Guard
-    · 委托 record_news_verdict 建档（重大性达标才建；非重大返回 skipped → verdict_skipped；
+    · 委托 record_news_verdict 建档（重大性达标才建 verdict_ledger；非重大返回 skipped →
+      同时记入拦截观察簿 intercept_ledger → verdict_skipped + intercept_id；
       失败只警告不阻断；同资料复用既有建档 → verdict_reused）
     · 透出 verdict_id / verification / verdict_due_at / fermentation / ferment_due_at /
       caliber / terminal_due_at
@@ -220,7 +225,7 @@ graph TD
 - `next_node`：`dimension` / `in_days` / `horizon_type` / `event` / `criteria` / `basis` / `evidence`，或 `null`
 - `probabilities`：`p_hit` / `p_big_move`
 - `chain_relation`：reinforce / weaken / override / independent，或 `null`
-- 顶层还包含：`materiality`（门槛结论与原因）、`judgment_trace`（决策与幅度流水线）、`historical_cases`、`action_plan`、`verdict_id` / `verdict_skipped` / `verdict_reused` 等。
+- 顶层还包含：`materiality`（门槛结论与原因）、`judgment_trace`（决策与幅度流水线）、`historical_cases`、`base_rate`（同类基率，按口径分列）、`active_events`（在途前情）、`action_plan`、`verdict_id` / `verdict_skipped` / `verdict_reused` / `intercept_id` 等。
 
 ### 3.4 热门四选（`GET /api/analyze/hot-quad`）
 
@@ -302,16 +307,28 @@ graph TD
 ### 4.6 前端展示约束
 
 - 时间线（`graph.js`）：点位序列取自 `GET /api/market/index`（feed → mock 兜底，显式标 source）；无锚点不画目标带；建档后无行情画「行情待登记」区，绝不补造点位；不画当日涨跌幅；里程碑旗标带同口径历史区间命中率（仅有样本时显示）；可导出 / 复制当前状态 SVG；已废弃研判不画入时间线。
-- 复盘（`verdict.js`）：卡片展示四维影响 / 关键信号（旧条目缺字段只展示已落盘内容，不补造）、手段构成、事件链供链（直接渲染 `chain_plan`）。
+- 复盘（verdict.js）：卡片展示四维影响 / 关键信号（旧条目缺字段只展示已落盘内容，不补造）、手段构成、事件链供链（直接渲染 `chain_plan`）。
+- 深度分析（`analyze.js` + `az_trend.js`）：结论卡 → 看板（走势主图 + 图注 + 事件次序 / 持仓位置推荐 / 同类事件胜率三卡）→ 吸顶阅读条 → 四段手风琴（「怎么做 · 跟踪细节」只留依据与口径）。走势主图取 `GET /api/market/index?days=140`（近 120 交易日 + 未来窗，叠加预判区间带 / 目标位 / 需观察节点 / 过程观察窗 / 闭环节点旗标，同日节点去重，图注显式标 mock）；持仓位置推荐前端镜像 `verdict_tools._trade_check/_position_pct` 同规则（锚点取最新收盘，中性 / 无幅度 / 无行情只给原因不给数字）；同类事件胜率读 `base_rate`（样本不足标 warn，幅度中位只在当前口径里读）。
+
+### 4.7 重大性拦截观察簿（`services/intercept.py`）
+
+被重大性门槛拦下的新闻不入研判台账，但「拦截是否精准」不能只靠感觉：深度分析页底部「拦截观察」展示全部被拦信号，到期用真实行情回验，为后续校准门槛积累样本。
+
+- **存储**：`data/knowledge_base/source/intercept_ledger.json`（source 层 · 不可再生：拦截时判定与后续行情观测是观测事实），单文件 JSON + RLock + 原子写，与 verdict_ledger 同模式。
+- **留档 `record()`**：拦截时的 `materiality`（分数 / 门槛 / 原因 / 事件类型）+ `gate` 决策全貌（policy / source / reason / flipped / rule / llm / final / mismatch）+ 判定方向 / 置信度 / 摘要前 300 字 / 指纹 / 地域 / 市场分档；去重口径同 verdict（精确指纹 + 10-gram shingle 包含度 ≥ 0.55），同资料重析复用既有条并保留首次拦截日锚点（`reanalyze_count+1`）。
+- **窗口观测 `_observe()`（读取时派生，不落盘）**：拦截日起 30 自然日（与终局结算窗同口径），锚点 → `min(截止日, 真实 feed 最新交易日)` 科创50 累计涨跌；窗走完且 |涨跌| ≥ 3%（与终局 `p_big_move` 阈值一致）→ `suspected_miss`（疑似误杀）；窗走完未达 → `cleared`（拦截成立）；窗未走完 → `observing`（已现大波动标 `early_warning`）；真实 feed 缺席 → `no_data` 诚实给原因（mock 永不参与）。
+- **汇总 `summarize()`**：走完数 / 疑似误杀数 / 拦截成立数 / 观察中 / 缺席数 / 大波动率（只统计窗走完样本）。
+- **端点**：`GET /api/analyze/intercepts`（前端「深度分析 → 拦截观察」卡片消费）；`POST /api/analyze/news` 非重大时返回 `intercept_id`。
 
 ---
 
-## 5. API 一览（24 个端点）
+## 5. API 一览（25 个端点）
 
 | 模块 | 方法 路径 | 用途 |
 |------|-----------|------|
 | `analysis_router` | `GET /api/config` | 前端启动配置（模型 / 工具数 / Agent 数 / mock / kb_status / init_errors） |
 | | `GET /api/analyze/hot-quad` | 今日 AI·芯片热门四条（`?refresh=1` 重抓） |
+| | `GET /api/analyze/intercepts` | 重大性拦截观察簿（被拦信号留档 + 科创50 30 日窗口观测，只读真实 feed） |
 | | `POST /api/analyze/news` | 新闻研判主入口（text / query / source_region） |
 | `chat_router` | `GET` `POST /api/chat/sessions`；`GET` `DELETE /api/chat/sessions/{id}` | 追问会话管理 |
 | | `POST /api/chat/followup` | 追问（委托 `answer_followup` 工具） |
@@ -328,9 +345,9 @@ graph TD
 | | `POST /api/market-feed` | 行情每日登记（指数 OHLCV + 两市成交额，按日期 upsert） |
 | | `POST /api/market-feed/sync` | 腾讯公开日线自动同步最近交易日 |
 | `kb_router` | `GET /api/kb/status` | 知识库状态（顶栏 / 概览） |
-| | `GET /api/kb/history` | 历史记录（学习积累卡片） |
+| | `GET /api/kb/history` | 历史存量学习记录（前端已不消费，保留兼容） |
 
-端点计数：analysis 3 · chat 5 · verdict 10 · data 4 · kb 2 = 24。
+端点计数：analysis 4 · chat 5 · verdict 10 · data 4 · kb 2 = 25。
 
 ---
 
@@ -410,9 +427,9 @@ LLM 依赖经 `inject_*` 函数注入；verdict_tools 无 LLM 依赖。
 - **analysis_context.py**：prompt 上下文构造（star50 / 历史佐证 + 基率 / 在途前情 / 市场环境）+ `build_full_analysis_text`（API Guard 与 ScoringAgent 共用的唯一文本真相源）。
 - 另有 **conversation.py**（追问会话）与 **persistence.py**（KB / 元数据 / 学习记录持久化）。
 
-### 7.3 `services/verdict.py`
+### 7.3 `services/verdict.py` · `intercept.py`
 
-见 §4。
+verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 
 ### 7.4 `services/market.py` · `market_sync.py`
 
@@ -460,7 +477,7 @@ HybridRetriever = BM25（SQLite FTS5 增量）+ Chroma 向量 + RRF 融合（bm2
 
 | 层 | 性质 | 内容 |
 |----|------|------|
-| `source/` | 真相源 · 不可再生 · 入库 | `kb_docs.json` / `news_metadata.json` / `news_archive.jsonl` / `verdict_ledger.json` |
+| `source/` | 真相源 · 不可再生 · 入库 | `kb_docs.json` / `news_metadata.json` / `news_archive.jsonl` / `verdict_ledger.json` / `intercept_ledger.json` |
 | `index/` | 派生索引 · 可删重建 · 不入库 | `kb_index.json` / `bm25_index.db` / `chroma/` / `embedding_cache.json` |
 | `state/` | 运行状态 · 可删 · 不入库 | `stats.json` / `.kb_version` / `conversations/` / `learning/` |
 
@@ -472,7 +489,7 @@ HybridRetriever = BM25（SQLite FTS5 增量）+ Chroma 向量 + RRF 融合（bm2
 
 ### 8.2 写入与一致性
 
-- 研判建档 / 裁决 / 行情快照写 `verdict_ledger.json`（单文件 + RLock + 原子写）。
+- 研判建档 / 裁决 / 行情快照写 `verdict_ledger.json`（单文件 + RLock + 原子写）；非重大拦截留档写 `intercept_ledger.json`（同模式，窗口观测读取时派生不落盘）。
 - 行情 feed 唯一写入口为 `POST /api/market-feed`（及内部 `market_sync`）；数据层页签可手工登记兜底。
 - `services/data_layer.py` 的一致性体检对真相源与派生索引计数对账，巡检严格只读。
 
@@ -481,7 +498,7 @@ HybridRetriever = BM25（SQLite FTS5 增量）+ Chroma 向量 + RRF 融合（bm2
 ## 9. 前端
 
 - `index.html` + `app.js`（Vue 3 CDN，全局 reactive store + `<keep-alive>` 动态面板；面板切换由 `store.panel` 驱动，各面板 `onActivated` 自行刷新，跨面板联动走 store）。
-- 13 个 ES 模块：`analyze` / `verdict` / `graph` / `data_layer` / `eval_panel` / `overview` / `chat` / `chain` / `quality` / `render` / `ui` / `store` / `api`；无构建步骤。
+- 14 个 ES 模块：`analyze` / `az_trend` / `verdict` / `graph` / `data_layer` / `eval_panel` / `overview` / `chat` / `chain` / `quality` / `render` / `ui` / `store` / `api`；无构建步骤。
 - 导航（`app.js` NAV）：核心研判（深度分析 / 研判复盘（带已到期计数）/ 时间线）→ 数据（数据层）→ 支撑工具（质量评估 / 系统概览）；`store.panel` 默认 `'analyze'`。
 - 顶栏：知识库状态徽章、元数据计数、MOCK 标识、模型信息；健康横幅展示初始化错误（critical / warning）。
 - 静态资源 `RevalidateStaticFiles` 强制 `Cache-Control: no-cache`（回源 304），避免前端重构后老访客看到旧资源。

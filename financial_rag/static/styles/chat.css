@@ -187,3 +187,25 @@
 .history-item .history-topic { font-weight: 600; font-size: var(--fs-3); }
 .history-item .history-verdict { font-size: var(--fs-1); font-weight: 600; }
 .history-item .history-time { font-size: var(--fs-1); color: var(--text3); margin-top: 4px; }
+
+/* ── 拦截观察簿（被重大性门槛拦下的信号 + 到期行情检验）── */
+.ic-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: var(--fs-2);
+  color: var(--text2);
+  margin-bottom: 6px;
+}
+.ic-note {
+  font-size: var(--fs-1);
+  color: var(--text3);
+  line-height: 1.6;
+  margin-bottom: 10px;
+}
+.history-item .ic-meta { font-size: var(--fs-1); color: var(--text2); margin-top: 2px; }
+.history-item .ic-reasons { font-size: var(--fs-1); color: var(--text3); margin-top: 4px; line-height: 1.6; }
+.history-item .ic-obs { font-size: var(--fs-2); color: var(--text1); margin-top: 6px; line-height: 1.6; }
+.history-item .ic-excerpt { margin-top: 6px; font-size: var(--fs-1); color: var(--text3); }
+.history-item .ic-excerpt summary { cursor: pointer; user-select: none; }
+.history-item .ic-excerpt > div { margin-top: 4px; line-height: 1.6; color: var(--text2); white-space: pre-wrap; word-break: break-word; }
