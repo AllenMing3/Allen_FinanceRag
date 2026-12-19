@@ -2,8 +2,9 @@
 Financial RAG — 研判台账（新闻解读闭环）
 
 新闻解读给出利好/利空后自动建档：验证窗口 + 验证口径 + 标的 + 到期日。
-到期后由人裁决"判对/判错/无法判定"，行情涨跌幅只作客观参考——
-利好出尽也会跌，涨跌不等于判断对错，所以机器只给证据、人做裁决。
+到期后可由机器按行情证据自动收集裁决（review.source=machine，自动积累战绩
+样本），也可由人工裁决/改判覆盖（source=human，优先级最高）；行情涨跌幅只作
+客观参考——利好出尽也会跌，涨跌不等于判断对错。
 
 存储归 source 层（不可再生）：人工裁决与行情快照是观测事实，
 state 层"可删"会丢证据。单文件 JSON dict + RLock + 原子写，与 kb_docs 同模式。
@@ -203,6 +204,11 @@ def _price_ref(entry: dict) -> dict:
     return entry.get("price_ref") or {}
 
 
+def _review_source(entry: dict) -> str:
+    """裁决来源：machine=自动收集的机器裁断；其余（含旧条目无 source）归 human。"""
+    return "machine" if (entry.get("review") or {}).get("source") == "machine" else "human"
+
+
 def derive_status(entry: dict, today: str = None) -> str:
     """deprecated（已废弃）> reviewed（已裁决）> due（裁决窗到期）> pending（未到期）。today == 裁决窗算到期。"""
     if entry.get("deprecated"):
@@ -400,6 +406,7 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
     """单一口径的汇总（命中率/校准/幅度对账都在同口径内算）。"""
     counts = {"pending": 0, "due": 0, "reviewed": 0}
     reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
+    sources = {"human": 0, "machine": 0}
     for e in entries:
         st = e.get("status") or derive_status(e)
         if st in counts:
@@ -407,6 +414,7 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
         hv = (e.get("review") or {}).get("human_verdict")
         if hv in reviews:
             reviews[hv] += 1
+            sources[_review_source(e)] += 1
     denom = reviews["correct"] + reviews["wrong"]
     caliber = caliber or (_caliber(entries[0]) if entries else CALIBER_REACTION_V1)
     # 里程碑对账：过程观察窗始终有；终局结算窗仅终局口径（旧口径的过程窗即结算窗）
@@ -417,6 +425,7 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
         "total": len(entries),
         **counts,
         **reviews,
+        "review_sources": sources,
         "hit_rate": round(reviews["correct"] / denom, 4) if denom else None,
         # 概率校准（2026-12 P0）：Brier + 可靠性分箱，无样本时为 None
         "calibration": calibration(entries),
@@ -449,6 +458,7 @@ def summarize(entries: list) -> dict:
                   for cal in _CALIBERS}
     counts = {"pending": 0, "due": 0, "reviewed": 0}
     reviews = {"correct": 0, "wrong": 0, "inconclusive": 0, "unfermented": 0, "superseded": 0}
+    sources = {"human": 0, "machine": 0}
     for e in active:
         st = e.get("status") or derive_status(e)
         if st in counts:
@@ -456,11 +466,13 @@ def summarize(entries: list) -> dict:
         hv = (e.get("review") or {}).get("human_verdict")
         if hv in reviews:
             reviews[hv] += 1
+            sources[_review_source(e)] += 1
     return {
         "total": len(active),
         "deprecated": n_deprecated,
         **counts,
         **reviews,
+        "review_sources": sources,
         # 跨口径命中率无意义 → 顶层不给，调用方读 by_caliber
         "hit_rate": None,
         "calibration": None,
@@ -1516,8 +1528,10 @@ def save_review(verdict_id: str, human_verdict: str, note: str = "",
                 path: str = VERDICT_LEDGER_PATH, machine_confirmed: bool = False) -> dict:
     """人工裁决落盘。非法枚举抛 ValueError；条目不存在返回 {}。
 
-    machine_confirmed=True 表示人一键确认了机器预裁决建议（review.machine_confirmed 留痕）：
-    仅当当前机器建议与裁决一致时才落痕，防陈旧/伪造确认。
+    人工裁决 source="human"（优先级最高，可覆盖机器自动收集的裁决；覆盖时
+    review.overrode_machine 留痕）。machine_confirmed=True 表示人一键确认了
+    机器预裁决建议（review.machine_confirmed 留痕）：仅当当前机器建议与裁决
+    一致时才落痕，防陈旧/伪造确认。
     """
     if human_verdict not in REVIEW_ENUM:
         raise ValueError(f"非法裁决: {human_verdict!r}（须为 correct/wrong/inconclusive/unfermented/superseded）")
@@ -1532,20 +1546,68 @@ def save_review(verdict_id: str, human_verdict: str, note: str = "",
             "human_verdict": human_verdict,
             "note": (note or "")[:500],
             "reviewed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "source": "human",
         }
         if machine_confirmed and (machine_suggest(entry) or {}).get("verdict") == human_verdict:
             review["machine_confirmed"] = True
+        if (entry.get("review") or {}).get("source") == "machine":
+            review["overrode_machine"] = True
         entry["review"] = review
         _save_ledger(data, path)
     logger.info(f"[Verdict] 裁决: {verdict_id} → {human_verdict}")
     return _decorate(entry)
 
 
+def collect_machine_reviews(path: str = VERDICT_LEDGER_PATH) -> dict:
+    """自动收集机器裁决：到期 + 窗口走完 + 真实行情 → 用 machine_suggest 裁断落盘。
+
+    写 review（source="machine"，note=裁断理由，machine_basis=证据快照），
+    让命中率与 Brier 无需逐条人工点击也能自动积累样本；人工可随时改判覆盖
+    （save_review → source="human"，overrode_machine 留痕）。
+    只收「已到期未裁决」且机器能给出明确结论的条目：行情不可用 / mock /
+    窗口未走完 / 证据不足 → 诚实跳过并在 skipped 给原因，不硬判。
+    返回 {"due", "collected", "by_verdict", "items", "skipped"}。
+    """
+    collected, skipped, by_verdict = [], [], {}
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _lock:
+        data = load_ledger(path)
+        for e in data["entries"].values():
+            if e.get("deprecated") or e.get("review"):
+                continue
+            if derive_status(e) != "due":
+                continue
+            sug = machine_suggest(e) or {}
+            v = sug.get("verdict")
+            if v not in REVIEW_ENUM:
+                skipped.append({"id": e.get("id", ""),
+                                "reason": sug.get("reason", "机器未能裁断")})
+                continue
+            e["review"] = {
+                "human_verdict": v,
+                "note": (sug.get("reason") or "")[:500],
+                "reviewed_at": now,
+                "source": "machine",
+                "machine_basis": sug.get("basis") or {},
+            }
+            collected.append({"id": e.get("id", ""), "verdict": v,
+                              "reason": sug.get("reason", "")})
+            by_verdict[v] = by_verdict.get(v, 0) + 1
+        if collected:
+            _save_ledger(data, path)
+    if collected:
+        logger.info(f"[Verdict] 机器裁决收集: {len(collected)} 条 {by_verdict}")
+    return {"due": len(collected) + len(skipped), "collected": len(collected),
+            "by_verdict": by_verdict, "items": collected, "skipped": skipped}
+
+
 def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str = None,
                   criteria: str = None, target: str = None,
                   path: str = VERDICT_LEDGER_PATH) -> dict:
-    """改窗口/口径并重算到期日。已裁决条目拒绝（保住原判与窗口的一致性）。
+    """改窗口/口径并重算到期日。人工裁决条目拒绝（保住原判与窗口的一致性）。
 
+    机器自动收集的裁决（source=machine）不是终局人工判断：改窗口时作废该裁决，
+    等新窗口走完重新收集。
     target：observation 改过程观察窗（verification），terminal 改终局结算窗（fermentation）；
     缺省按条目口径（旧条目 → observation，终局条目 → terminal）。
     终局窗固定自然日，horizon_type 传入时被忽略。
@@ -1557,7 +1619,7 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
             return {}
         if entry.get("deprecated"):
             raise ValueError("已废弃的研判不可修改验证窗口，请先恢复")
-        if entry.get("review"):
+        if entry.get("review") and _review_source(entry) != "machine":
             raise ValueError("已裁决的研判不可修改验证窗口")
 
         cal = _caliber(entry)
@@ -1602,6 +1664,9 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
             due_log = entry["due_at"]
 
         entry["window_edited"] = True
+        # 机器自动收集的裁决不是终局人工判断：窗口改了旧结论即失效，作废待新窗走完重收
+        if _review_source(entry) == "machine":
+            entry["review"] = None
         _save_ledger(data, path)
     logger.info(f"[Verdict] 改窗口({tgt}): {verdict_id} → {due_log}")
     return _decorate(entry)

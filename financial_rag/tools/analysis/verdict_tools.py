@@ -4,7 +4,7 @@
 提供:
 - record_news_verdict: 研判结论建档（终局结算窗 + 过程观察窗 + 口径 + 标的 + 到期日），非重大新闻不建档
 - fetch_verdict_price_ref: 指数级验证（主口径，双窗 phase）+ 个股辅助参考 + 预期幅度偏差对照
-- auto_adjudicate_verdicts: 到期未裁决条目自动补当前口径行情证据（机器预裁决前置，只补证据不写裁决）
+- auto_adjudicate_verdicts: 到期未裁决条目自动补当前口径行情证据，并自动收集机器裁决（source=machine，人可随时改判）
 - review_news_verdict: 人工裁决落盘（判对/判错/无法判定/未发酵/被覆盖）
 - link_verdict_chain / unlink_verdict_chain: 人工关联/解除事件链（机器漏连时人补上）
 
@@ -144,12 +144,17 @@ def fetch_verdict_price_ref(verdict_id: str = "", index_code: str = "000688.SH",
 
 
 def auto_adjudicate_verdicts() -> Dict[str, Any]:
-    """到期未裁决条目自动补当前口径行情证据（供机器预裁决，人只需确认或改判）。
+    """到期未裁决条目自动补当前口径行情证据，并自动收集机器裁决（人可随时改判）。
 
-    只补行情快照、不写人工裁决（裁决权在人）；只读本地每日 feed / mock，不触网。
-    当前口径：终局条目 → fermentation，旧条目 → reaction。
-    已有可用且窗口走完的快照不重拉；不可用或窗口未走完的当天已拉过也不重拉
-    （feed 按日更新，次日自动重试）。
+    1) 到期未裁决条目补当前口径行情：终局条目 → fermentation，旧条目 → reaction；
+       已有可用且窗口走完的快照不重拉；不可用或窗口未走完的当天已拉过也不重拉
+       （feed 按日更新，次日自动重试）。
+    2) 补完行情后调 ledger.collect_machine_reviews()：到期 + 窗口走完 + 真实行情
+       → 按 machine_suggest 自动落盘机器裁决（review.source="machine"，含裁断理由
+       与证据快照），无人工点击也能自动积累命中率/Brier 样本；人工仍可在工作台
+       改判覆盖（save_review → source="human"，overrode_machine 留痕）。
+       mock 行情 / 窗口未走完 / 证据不足 → 诚实跳过，不硬判（零编造）。
+    只读本地每日 feed / mock，不触网。
     """
     today = date.today().strftime("%Y-%m-%d")
     due_entries = [e for e in ledger.list_entries("due", 0) if not e.get("review")]
@@ -170,9 +175,16 @@ def auto_adjudicate_verdicts() -> Dict[str, Any]:
             failed.append({"id": e["id"], "error": res["error"]})
         else:
             refreshed += 1
-    if due_entries:
-        logger.info(f"[auto_adjudicate] 到期未裁决 {len(due_entries)} 条 · 补行情 {refreshed} 条 · 失败 {len(failed)} 条")
-    return {"due": len(due_entries), "refreshed": refreshed, "failed": failed}
+    col = ledger.collect_machine_reviews()
+    if due_entries or col.get("collected"):
+        logger.info(
+            f"[auto_adjudicate] 到期未裁决 {len(due_entries)} 条 · 补行情 {refreshed} 条 · 失败 {len(failed)} 条"
+            f" · 机器收集裁决 {col.get('collected', 0)} 条 {col.get('by_verdict') or {}}"
+        )
+    return {"due": len(due_entries), "refreshed": refreshed, "failed": failed,
+            "collected": col.get("collected", 0),
+            "by_verdict": col.get("by_verdict", {}),
+            "collected_items": col.get("items", [])}
 
 
 def _magnitude_check(entry: dict, actual_pct: float) -> dict:

@@ -4,7 +4,7 @@
 Endpoints:
 - GET  /api/verdicts                      台账列表 + 命中率汇总（按口径分列）
 - GET  /api/verdicts/{id}                 单条详情
-- POST /api/verdicts/auto-adjudicate      到期未裁决条目自动补当前口径行情（机器预裁决前置，只补证据）
+- POST /api/verdicts/auto-adjudicate      到期未裁决条目自动补当前口径行情，并自动收集机器裁决（人可改判）
 - POST /api/verdicts/{id}/price-ref       拉行情作客观参考（重活，同步 def 进线程池；phase 双窗）
 - POST /api/verdicts/{id}/review          人工裁决（判对/判错/无法判定/未发酵/被覆盖；可一键确认机器预裁）
 - POST /api/verdicts/{id}/window          改窗口/口径，重算到期日（target 指定改哪个窗）
@@ -78,13 +78,16 @@ async def api_get_verdict(verdict_id: str):
 
 @router.post("/api/verdicts/auto-adjudicate")
 def api_auto_adjudicate_verdicts():
-    """到期未裁决条目自动补当前口径行情证据，供机器预裁决（人只需确认或改判）。
+    """到期未裁决条目自动补当前口径行情，并自动收集机器裁决（source=machine，人可改判）。
 
-    只补行情快照、不写人工裁决；只读本地 feed/mock，同步 def 进线程池。
+    先补行情快照（只读本地 feed/mock，不触网），行情窗口走完即按 machine_suggest
+    自动落盘机器裁决供命中率/Brier 积累样本；人工仍可随时改判覆盖。
+    同步 def 进线程池。
     """
     _ensure_init()
     res = verdict_tools.auto_adjudicate_verdicts()
-    logger.info(f"[API] /verdicts/auto-adjudicate → due={res.get('due')} refreshed={res.get('refreshed')}")
+    logger.info(f"[API] /verdicts/auto-adjudicate → due={res.get('due')} refreshed={res.get('refreshed')} "
+                f"collected={res.get('collected')} {res.get('by_verdict') or ''}")
     return res
 
 
