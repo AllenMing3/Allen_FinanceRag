@@ -343,6 +343,7 @@ def machine_suggest(entry: dict) -> dict:
 def _decorate(entry: dict, today: str = None) -> dict:
     """给条目附派生字段（不落盘）。"""
     out = dict(entry)
+    out["chain_plan"] = None   # 链级合成结果由 list_entries 全量成组后统一附加
     out["caliber"] = _caliber(entry)
     out["status"] = derive_status(entry, today)
     out["days_left"] = days_left(entry, today)
@@ -391,11 +392,16 @@ def get_entry(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
 
 def list_entries(status: str = "all", limit: int = 50,
                  path: str = VERDICT_LEDGER_PATH) -> list:
-    """按创建时间倒序列出，可按派生状态筛选。"""
+    """按创建时间倒序列出，可按派生状态筛选。
+
+    链级合成结果 chain_plan 由全量台账成组计算后再筛/截断：前端筛选单条时仍能看到
+    完整链的合成结论（口径唯一，前端不再各算一遍）。
+    """
     with _lock:
         entries = list(load_ledger(path)["entries"].values())
     today = date.today().strftime("%Y-%m-%d")
     decorated = [_decorate(e, today) for e in entries]
+    _attach_chain_plans(decorated)
     if status in STATUS_ENUM:
         decorated = [e for e in decorated if e["status"] == status]
     decorated.sort(key=lambda e: e.get("created_at", ""), reverse=True)
@@ -1215,6 +1221,290 @@ def find_active_related(news_text: str = "",
         })
     matched.sort(key=lambda c: c["created_at"], reverse=True)
     return matched[:limit] if limit else matched
+
+
+# ---------------------------------------------------------------------------
+# 事件链合成（唯一口径：服务端计算，graph.js / verdict.js 只展示）
+# ---------------------------------------------------------------------------
+
+# 关系语义（子条目相对前情）：override=以新代旧，前项累计区间作废不计入；
+# reinforce/independent=区间相加；weaken=前项累计区间 × _CHAIN_WEAKEN_DECAY 后相加；
+# 多根（链首/断链根）各自求值后相加。各条幅度是「相对各自建档日锚点」的百分比，
+# 跨期相加为非复利近似（启发式估算），rule_text 如实标注。
+_CHAIN_WEAKEN_DECAY = 0.5
+_CHAIN_PLAN_VERSION = 1
+
+
+def _chain_range(entry: dict):
+    """条目自身有符号预期幅度区间 [lo, hi]：bearish 正数取负；缺失/非法/已废弃 → None。"""
+    if entry.get("deprecated"):
+        return None
+    imp = entry.get("star50_impact") or {}
+    raw = imp.get("magnitude_pct")
+    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+        return None
+    try:
+        lo, hi = float(raw[0]), float(raw[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return None
+    if imp.get("direction") == "bearish" and lo > 0 and hi > 0:
+        lo, hi = -lo, -hi
+    if lo > hi:
+        lo, hi = hi, lo
+    return [lo, hi]
+
+
+def _chain_relation_of(member_id: str, members: list) -> tuple:
+    """成员相对前情的关系：(relation, reason)。先读自身 chain，反向从组内 chain_links 兜底。"""
+    for m in members:
+        if m.get("id") != member_id:
+            continue
+        c = m.get("chain") or {}
+        rel = c.get("relation") or ""
+        if rel:
+            return rel, c.get("reason") or ""
+        break
+    for p in members:
+        for l in (p.get("chain_links") or []):
+            if isinstance(l, dict) and l.get("id") == member_id:
+                return (l.get("relation") or "independent"), (l.get("reason") or "")
+    return "independent", ""
+
+
+def synthesize_chain(members: list):
+    """把一条事件链合成为一个研判单元（纯函数，不落盘）；成员不足 2 条返回 None。
+
+    所有成员（含 deprecated）参与成组与树结构，但 deprecated 条目贡献按 0 计、
+    不进 counted——已废弃试错样本不影响链结论，同时不因前端过滤而截断链结构。
+    锚点收盘点位 / 目标点位带由前端按链首有效成员换算（点位数不在服务端口径内）。
+    """
+    ms = sorted([m for m in (members or []) if isinstance(m, dict) and m.get("id")],
+                key=lambda m: ((m.get("created_at") or ""), str(m.get("id"))))
+    if len(ms) < 2:
+        return None
+    by_id = {m["id"]: m for m in ms}
+    id_set = set(by_id)
+    parent_of = {}
+    for m in ms:
+        mid = m["id"]
+        rid = ((m.get("chain") or {}).get("related_verdict_id"))
+        if rid and rid != mid and rid in id_set:
+            parent_of[mid] = rid
+            continue
+        for p in ms:
+            if p["id"] != mid and any(isinstance(l, dict) and l.get("id") == mid
+                                      for l in (p.get("chain_links") or [])):
+                parent_of[mid] = p["id"]
+                break
+    children: dict = {}
+    roots = []
+    for m in ms:
+        pid = parent_of.get(m["id"])
+        if pid:
+            children.setdefault(pid, []).append(m)
+        else:
+            roots.append(m)
+    cycle = False
+    if not roots:
+        cycle = True
+        children = {}
+        roots = list(ms)
+    root_ids = {m["id"] for m in roots}
+    superseded = set()
+    own_has: dict = {}
+
+    def visit(m, stack):
+        mid = m["id"]
+        rg = _chain_range(m)
+        own_has[mid] = rg is not None
+        cur = {"lo": rg[0] if rg else 0.0, "hi": rg[1] if rg else 0.0,
+               "ids": [mid] if rg else [], "has": rg is not None}
+        if mid in stack:
+            return cur
+        stack.add(mid)
+        for c in children.get(mid, []):
+            cr = visit(c, stack)
+            rel = _chain_relation_of(c["id"], ms)[0]
+            if rel == "override":
+                for i in cur["ids"]:
+                    superseded.add(i)
+                cur = cr
+            elif rel == "weaken":
+                cur = {"lo": cur["lo"] * _CHAIN_WEAKEN_DECAY + cr["lo"],
+                       "hi": cur["hi"] * _CHAIN_WEAKEN_DECAY + cr["hi"],
+                       "ids": cur["ids"] + cr["ids"], "has": cur["has"] or cr["has"]}
+            else:
+                cur = {"lo": cur["lo"] + cr["lo"], "hi": cur["hi"] + cr["hi"],
+                       "ids": cur["ids"] + cr["ids"], "has": cur["has"] or cr["has"]}
+        stack.discard(mid)
+        return cur
+
+    tot = {"lo": 0.0, "hi": 0.0, "has": False}
+    for r in roots:
+        res = visit(r, set())
+        tot["lo"] += res["lo"]
+        tot["hi"] += res["hi"]
+        tot["has"] = tot["has"] or res["has"]
+
+    lo = round(tot["lo"], 4) if tot["has"] else None
+    hi = round(tot["hi"], 4) if tot["has"] else None
+    if not tot["has"]:
+        direction = "neutral"
+    elif lo >= 0 and hi > 0:
+        direction = "bullish"
+    elif hi <= 0 and lo < 0:
+        direction = "bearish"
+    else:
+        direction = "neutral"
+    conflict = bool(tot["has"] and lo < 0 and hi > 0)
+
+    magnitude = None
+    reason = ""
+    if tot["has"]:
+        if direction == "neutral":
+            band = f"{lo:.2f}% ~ {hi:.2f}%"
+        else:
+            a0, b0 = abs(lo), abs(hi)
+            band = f"{min(a0, b0):.2f}% ~ {max(a0, b0):.2f}%"
+        move = "涨" if direction == "bullish" else ("跌" if direction == "bearish" else "波动")
+        magnitude = {"move": move, "band": band, "text": f"预期{move} {band}"}
+    elif superseded:
+        reason = "链上覆盖后的最新条目未给合法幅度区间，链合成目标带缺席（被覆盖项不再计入，不补造）"
+    else:
+        reason = "链上各条均未给合法幅度区间，链合成目标带缺席（不补造）"
+
+    term_dates, obs_dates = [], []
+    for m in ms:
+        if m.get("deprecated"):
+            continue
+        tt = (m.get("terminal_due_at") or m.get("ferment_due_at") or "")[:10]
+        to = (m.get("due_at") or "")[:10]
+        if tt:
+            term_dates.append(tt)
+        if to:
+            obs_dates.append(to)
+    due_at = max(term_dates) if term_dates else (min(obs_dates) if obs_dates else "")
+    kind = "terminal" if term_dates else ("observation" if obs_dates else "")
+
+    # 合成看法：链上最新一条非空 combined_view（不沿用已废弃条目的旧看法）；附来源条目便于前端诚实例注
+    combined_view, combined_source = "", None
+    for m in reversed(ms):
+        if m.get("deprecated"):
+            continue
+        cv = str(((m.get("chain") or {}).get("combined_view")) or "").strip()
+        if cv:
+            combined_view = cv
+            combined_source = {"id": m["id"], "date": (m.get("created_at") or "")[:10]}
+            break
+
+    topics = []
+    active_ms = [m for m in ms if not m.get("deprecated")]
+    for m in active_ms:
+        t = (m.get("topic") or "").strip()
+        if t and t not in topics:
+            topics.append(t)
+    if not topics:
+        topics = [((active_ms or ms)[-1].get("topic") or "事件链").strip()]
+    title = " / ".join(topics[:4])
+
+    node_info = {}
+    rel_count = {"override": 0, "reinforce": 0, "weaken": 0, "independent": 0}
+    for m in ms:
+        mid = m["id"]
+        rel, rel_reason = _chain_relation_of(mid, ms)
+        is_root = mid in root_ids
+        if not is_root and rel in rel_count:
+            rel_count[rel] += 1
+        node_info[mid] = {
+            "rel": rel, "reason": rel_reason, "root": is_root,
+            "overridden": mid in superseded, "deprecated": bool(m.get("deprecated")),
+            "has_range": bool(own_has.get(mid)), "range": _chain_range(m),
+        }
+    counted = [m["id"] for m in active_ms
+               if m["id"] not in superseded and own_has.get(m["id"])]
+    overridden_count = sum(1 for m in ms if m["id"] in superseded)
+    deprecated_count = len(ms) - len(active_ms)
+
+    rule_parts = []
+    if rel_count["override"]:
+        rule_parts.append(f"覆盖 ×{rel_count['override']}（以新代旧，被覆盖项不计入）")
+    if rel_count["reinforce"]:
+        rule_parts.append(f"增强 ×{rel_count['reinforce']}（幅度区间相加）")
+    if rel_count["weaken"]:
+        rule_parts.append(f"削弱 ×{rel_count['weaken']}（前项累计 ×{_CHAIN_WEAKEN_DECAY} 后相加）")
+    if rel_count["independent"]:
+        rule_parts.append(f"独立 ×{rel_count['independent']}（幅度区间相加）")
+    warn = []
+    if conflict:
+        warn.append("多空方向冲突已相互抵消，合成区间跨零")
+    if cycle:
+        warn.append("链关系存在循环引用，已按并列处理")
+    if deprecated_count:
+        warn.append(f"已废弃 {deprecated_count} 条不计入")
+    rule_text = (f"按事件链关系合成（估算）：{('，'.join(rule_parts) if rule_parts else '同链并列')}；"
+                 f"计入 {len(counted)} 条{('，已被覆盖 ' + str(overridden_count) + ' 条') if overridden_count else ''}，"
+                 f"结算日取链上最晚终局（{due_at or '—'}）；各事件百分比相对各自建档日锚点，"
+                 f"跨期相加为非复利近似" + ("；" + "；".join(warn) if warn else ""))
+    return {
+        "version": _CHAIN_PLAN_VERSION,
+        "member_ids": [m["id"] for m in ms],
+        "root_ids": sorted(root_ids),
+        "superseded": sorted(superseded),
+        "node_info": node_info,
+        "lo": lo, "hi": hi, "direction": direction, "magnitude": magnitude,
+        "conflict": conflict, "cycle": cycle, "reason": reason,
+        "term_due_at": max(term_dates) if term_dates else "",
+        "obs_due_at": min(obs_dates) if obs_dates else "",
+        "due_at": due_at, "kind": kind,
+        "combined_view": combined_view, "combined_view_source": combined_source,
+        "title": title, "rule_text": rule_text,
+        "counted_ids": counted,
+    }
+
+
+def _attach_chain_plans(entries: list) -> None:
+    """给列表中的条目附链级合成结果 chain_plan（全量台账成组，不受 status 筛选/limit 影响）。
+
+    单条（不在多成员链上）保持 None；多成员链同一份 plan 附给组内每条（含 deprecated）。
+    """
+    if not entries:
+        return
+    idx = {}
+    for i, e in enumerate(entries):
+        if e.get("id"):
+            idx[e["id"]] = i
+    parent = list(range(len(entries)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i, e in enumerate(entries):
+        rid = ((e.get("chain") or {}).get("related_verdict_id"))
+        if rid and rid in idx:
+            union(i, idx[rid])
+        for l in (e.get("chain_links") or []):
+            if isinstance(l, dict) and l.get("id") in idx:
+                union(i, idx[l["id"]])
+    groups: dict = {}
+    for i, e in enumerate(entries):
+        groups.setdefault(find(i), []).append(e)
+    for grp in groups.values():
+        if len(grp) < 2:
+            continue
+        plan = synthesize_chain(grp)
+        if plan:
+            for m in grp:
+                m["chain_plan"] = plan
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@
 import { api, apiGet, apiDelete } from './api.js';
 import { store, toast, openChat } from './store.js';
 import { star50Magnitude } from './render.js';
+import { chainComponents, relationOf } from './chain.js';
 
 const { ref, reactive, computed, watch, onActivated, nextTick } = Vue;
 
@@ -193,27 +194,18 @@ export const VerdictPanel = {
       else { toast('关联条目不在当前筛选列表，切到「全部」可见', 'info'); }
     }
 
-    // ── 链组视图：chain/chain_links 连通分量成组，组内按时间升序 → 一条故事线时间轴 ──
+    // ── 链组视图：共享 chain.js 连通分量成组，组内按时间升序 → 一条故事线时间轴 ──
     const groups = computed(() => {
-      const es = visibleEntries.value;
-      const idx = new Map(es.map((e, i) => [e.id, i]));
-      const parent = es.map((_, i) => i);
-      const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-      const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
-      for (let i = 0; i < es.length; i++) {
-        const rid = ((es[i].chain || {}).related_verdict_id);
-        if (rid && idx.has(rid)) union(i, idx.get(rid));
-        for (const l of (es[i].chain_links || [])) if (idx.has(l.id)) union(i, idx.get(l.id));
-      }
-      const byRoot = new Map();
-      es.forEach((e, i) => { const r = find(i); if (!byRoot.has(r)) byRoot.set(r, []); byRoot.get(r).push(e); });
-      return [...byRoot.values()]
+      return chainComponents(visibleEntries.value)
         .map((list) => {
-          const sorted = [...list].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
-          // 合成看法取链上最新一条（后端只在较新那条写 combined_view）
-          const combined = [...sorted].reverse().map(e => (e.chain || {}).combined_view).find(Boolean) || '';
+          const sorted = [...list].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')
+            || String(a.id).localeCompare(String(b.id)));
+          // 链级合成结论来自后端（唯一口径）：同组每条附同一份 chain_plan；单条为空
+          const plan = sorted.map(e => e.chain_plan).find(Boolean) || null;
+          const combined = plan ? (plan.combined_view || '') : '';
+          const combinedSource = plan ? (plan.combined_view_source || null) : null;
           const g = {
-            key: sorted[0].id, list: sorted, multi: sorted.length > 1, combined,
+            key: sorted[0].id, list: sorted, multi: sorted.length > 1, plan, combined, combinedSource,
             dueCount: sorted.filter(e => e.status === 'due' && !e.review).length,
           };
           // 时间轴节点：每条自带「接前情的关系」标签，渲染成一条故事线而不是两张卡粘一起
@@ -231,16 +223,8 @@ export const VerdictPanel = {
     // 事件链组头的主题串：OpenAI / DeepSeek / 美国 …… 一眼知道这条链讲的是谁
     const groupTopics = (g) => [...new Set(g.list.map((e) => (e.topic || '').trim()).filter(Boolean))].slice(0, 4).join(' / ');
     const edgeInfo = (g, e) => {
-      const c = e.chain || {};
-      let rel = c.relation, reason = c.reason || '', relatedId = c.related_verdict_id;
-      // 反向兜底：较新那条没写 chain 时，从较早那条的 chain_links 里把关系读回来，不冤枉成「独立」
-      if (!rel) {
-        for (const p of g.list) {
-          const l = (p.chain_links || []).find(x => x.id === e.id);
-          if (l) { rel = l.relation; reason = l.reason || ''; relatedId = p.id; break; }
-        }
-      }
-      rel = rel || 'independent';
+      const r = relationOf(g.list, e);
+      const rel = r.rel, reason = r.reason, relatedId = r.relatedId;
       const meta = chainMeta(rel);
       const i = g.list.findIndex(x => x.id === e.id);
       const prev = i > 0 ? g.list[i - 1] : null;
@@ -887,7 +871,13 @@ export const VerdictPanel = {
         <span class="vd-story-spacer"></span>
         <button class="vd-mini-btn" @click.stop="toggleGroupCards(g)">{{ groupAllOpen(g) ? '收起全部' : '展开全部' }}</button>
       </div>
-      <div v-if="g.multi && g.combined" class="vd-story-combined">🧩 合成看法：{{ g.combined }}</div>
+      <div v-if="g.multi && g.plan" class="vd-story-plan">
+        <span class="vd-story-plan-item"><i>链级方向</i><verdict-badge :value="g.plan.direction"></verdict-badge></span>
+        <span class="vd-story-plan-item"><i>合成幅度</i><b>{{ (g.plan.magnitude && g.plan.magnitude.text) || g.plan.reason || '未给合法幅度区间' }}</b></span>
+        <span class="vd-story-plan-item"><i>最晚结算</i><b>{{ g.plan.due_at ? day(g.plan.due_at) : '—' }}</b></span>
+        <span class="vd-story-plan-item"><i>合成规则</i><b class="vd-story-plan-rule">{{ g.plan.rule_text || '—' }}</b></span>
+      </div>
+      <div v-if="g.multi" class="vd-story-combined" :class="{ 'vd-story-combined-empty': !g.combined }">🧩 合成看法：<template v-if="g.combined">{{ g.combined }}<span v-if="g.combinedSource" class="vd-story-combined-src">（来源 {{ g.combinedSource.date }} 条目）</span></template><template v-else>未生成</template></div>
 
       <div v-show="!g.multi || groupOpen[g.key] !== false" class="vd-story-body">
       <!-- 事件集共用表：链接了就是一个事件集，行情证据不再每卡各显各的，统一在这张表拉取/对照 -->

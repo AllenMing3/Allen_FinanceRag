@@ -192,7 +192,7 @@ analysis_router.api_analyze_news
 ### 3.2 通路 F：研判复盘闭环（`/api/verdicts/*`）
 
 ```
-GET    /api/verdicts?status=&limit=     → verdict.list_entries + summarize（按口径分列）
+GET    /api/verdicts?status=&limit=     → verdict.list_entries + summarize（按口径分列；每条附 chain_plan 链级合成结果，全量台账口径不受筛选影响）
 GET    /api/verdicts/{id}               → get_entry（status/days_left/terminal_* 读取时派生，不落盘）
 POST   /api/verdicts/auto-adjudicate    → auto_adjudicate_verdicts（到期未裁决自动补当前口径行情 + 自动收集机器裁决 source=machine，人工可改判覆盖；同步 def 进线程池）
 POST   /api/verdicts/{id}/price-ref     → fetch_verdict_price_ref（同步 def 进线程池，phase=reaction|fermentation）
@@ -222,6 +222,7 @@ DELETE /api/verdicts/{id}/deprecate     → restore（恢复废弃：摘标记�
 - `update_window(target=...)`：缺省按条目口径（终局条目 → terminal，旧条目 → observation）；终局窗固定自然日、clamp 30-180，留 `original_fermentation` 作证。
 - 到期计算 `compute_due(created_at, window, calendar, max_days)`：`calendar` 精确加天数；`trading` 用交易日历（`market.trading_calendar`，指数 K 线行反推）数真实交易日，`user_feed` 覆盖到期日 → 精确，mock 日历/无日历 → `ceil(days*7/5)+1` 近似 + `due_is_estimate` 标记。`max_days` 默认 60（过程观察窗），终局窗传 180。
 - 事件链：分析时 `find_active_related` 全量注入在途前情（不预筛，相关性由 LLM 判）→ `chain_relation`（reinforce/weaken/override/independent）→ 建档落 `chain` + 被关联条目 `chain_links` 反向链接；override 不自动关闭旧条目（机器仅给 superseded 建议，人确认）；人工 link/unlink 兜底（已裁决条目也可关联，不影响命中率）。
+- 链级合成（唯一口径在服务端 `synthesize_chain`，`list_entries` 全量成组后给组内每条附 `chain_plan`，不落盘）：override=以新代旧（被覆盖项不计入；覆盖后新条无幅度则合成带缺席）；reinforce/independent=区间相加；weaken=前项累计 ×0.5 后相加；多根各自求值后相加；deprecated 条目贡献按 0 计（不截断链结构、不进 counted）；结算日取链上最晚终局；各事件百分比相对各自建档日锚点，跨期相加为非复利近似（rule_text 如实标注）；方向冲突/循环引用/废弃条数写入 `rule_text`；合成看法取链上最新非空 `combined_view` 并附来源条目 `combined_view_source`（不回退已废弃或旧条目而不标注）。前端共享模块 `static/modules/chain.js` 只负责并查集成组与关系读取，`graph.js` / `verdict.js` 只展示不重算（锚点收盘→目标点位带仍由前端按行情序列换算）。
 - 标的：`resolve_target` 反查 `stocks_extended.json` + `STOCK_MAP` → A / HK / UNLISTED / UNKNOWN（不猜代码）。
 - 存储：`source/verdict_ledger.json`（source 层·不可再生：人工裁决与行情快照是观测事实），单文件 JSON + RLock + 原子写。
 

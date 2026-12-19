@@ -9,6 +9,7 @@
 import { apiGet } from './api.js';
 import { store, toast, gotoPanel } from './store.js';
 import { star50Magnitude } from './render.js';
+import { chainComponents, relationOf } from './chain.js';
 
 const { ref, reactive, computed, watch, onActivated, onMounted, onBeforeUnmount } = Vue;
 
@@ -289,14 +290,50 @@ export const GraphPanel = {
     const compareRows = computed(() => {
       if (!view.compare) return [];
       const out = [];
+      const seenUnits = new Set();
       for (const id of compareIds.value) {
         const e = entries.value.find((x) => x.id === id);
         if (!e) continue;
-        const a = anchorOf(e, series.value);
-        const tg = targetOf(e, a);
+        // 同一条事件链只出一条对比行：链合成是整条链一个研判单元，同链多条不重复画矛盾目标带
+        const raw = e.chain_plan || null;
+        const chainIds = raw && Array.isArray(raw.member_ids) && raw.member_ids.length > 1 ? raw.member_ids : null;
+        const unitKey = chainIds ? `chain:${chainIds.join('|')}` : `entry:${id}`;
+        if (seenUnits.has(unitKey)) continue;
+        seenUnits.add(unitKey);
+        let a, tg, dir, isChain = false, chainSize = 0, basis = e, name;
+        if (chainIds) {
+          // 链合成口径：锚点取链首有效成员、目标带用后端 chain_plan 合成区间换算（不在前端重算数学）
+          const members = chainIds.map((mid) => entries.value.find((x) => x.id === mid)).filter(Boolean)
+            .sort((p, q) => (p.created_at || '').localeCompare(q.created_at || '') || String(p.id).localeCompare(String(q.id)));
+          const first = members[0] || e;
+          a = anchorOf(first, series.value);
+          const lo = raw.lo, hi = raw.hi;
+          const dueT = toUTC(raw.due_at);
+          const kind = raw.kind || '';
+          let reason = raw.reason || '';
+          if (!reason) {
+            if (!a || a.close === null) reason = '无锚点收盘点位，无法换算目标点位';
+            else if (dueT === null) reason = '无结算窗日期';
+            else if (kind === 'observation') reason = '链上条目均无终局结算窗，带只延伸到最晚观察窗截止';
+          }
+          const hasMag = lo !== null && lo !== undefined && hi !== null && hi !== undefined && a && a.close !== null;
+          const mag = raw.magnitude || null;
+          tg = { mag, lo, hi, dueT, kind, reason,
+            loP: hasMag ? a.close * (1 + lo / 100) : null, hiP: hasMag ? a.close * (1 + hi / 100) : null };
+          dir = raw.direction || 'neutral';
+          isChain = true; chainSize = chainIds.length;
+          const overridden = new Set(raw.superseded || []);
+          const activeValid = members.filter((m) => !overridden.has(m.id));
+          basis = activeValid.length ? activeValid[activeValid.length - 1] : (members[members.length - 1] || e);
+          name = `事件链 · ${raw.title || eventName(first)}`;
+        } else {
+          a = anchorOf(e, series.value);
+          tg = targetOf(e, a);
+          dir = (e.star50_impact || {}).direction || e.verdict;
+          name = eventName(e);
+        }
         const post = a ? series.value.filter((r) => r.t >= a.t) : [];
         const last = post.length ? post[post.length - 1] : null;
-        const dir = (e.star50_impact || {}).direction || e.verdict;
         const hasBand = !!(tg && a && a.close !== null && Number.isFinite(tg.loP)
           && Number.isFinite(tg.hiP) && tg.dueT !== null && tg.dueT > a.t);
         let state = '无目标带', stateTone = 'na';
@@ -313,12 +350,11 @@ export const GraphPanel = {
             stateTone = 'out';
           } else { state = '仍在带内'; stateTone = 'in'; }
         }
-        const pos = posOf(e);
-        const name = eventName(e);
-        const region = regionOf(e);
-        const idx = entries.value.findIndex((x) => x.id === id);
+        const pos = posOf(basis);
+        const region = isChain ? '' : regionOf(e);
+        const idx = entries.value.findIndex((x) => x.id === (isChain ? basis.id : id));
         out.push({
-          id, e, a, tg, hasBand, state, stateTone, last, dir,
+          id, e, a, tg, hasBand, state, stateTone, last, dir, isChain, chainSize, name,
           // 色相固定跟条目走（按台账顺序取色），勾选/取消其他条目不会让颜色平移；超过色板容量才循环
           color: CMP_COLORS[(idx >= 0 ? idx : out.length) % CMP_COLORS.length],
           label: clip(name, 16),
@@ -362,14 +398,18 @@ export const GraphPanel = {
       if (view.compare) return null;   // 买卖点是单条口径，对比模式下不画（见下表）
       const e = entry.value, a = anchor.value, tg = target.value;
       if (!e || !a || a.close === null || !tg || tg.loP === null || tg.loP === undefined) return null;
-      const dir = chainPlan.value ? chainPlan.value.direction : (((e.star50_impact || {}).direction) || e.verdict);
+      const plan = chainPlan.value;
+      const dir = plan ? plan.direction : (((e.star50_impact || {}).direction) || e.verdict);
       if (dir !== 'bullish' && dir !== 'bearish') return null;
       const buySide = dir === 'bullish';
-      // 已结算条目优先读快照落盘值；旧快照无仓位字段时前端同规则补算（含单边下跌封顶）
-      const { tc, posPct, posTier } = posOf(e);
+      // 已结算条目优先读快照落盘值；旧快照无仓位字段时前端同规则补算（含单边下跌封顶）。
+      // 链模式：仓位按链上最新有效条目定标（聚焦被覆盖旧条不沿用旧条仓位）；trade_check
+      // 是单条自身点位的落盘快照，与链合成点位不同源 → 链模式不借用聚焦条目快照
+      const pos = posOf(plan ? (plan.validMember || e) : e);
+      const tc = plan ? null : pos.tc;
       return {
         buySide, entryP: a.close, targetP: buySide ? tg.hiP : tg.loP, dueT: tg.dueT,
-        tc, posPct, posTier,
+        tc, posPct: pos.posPct, posTier: pos.posTier,
         entryLabel: buySide ? '买点' : '卖点',
         targetLabel: buySide ? '卖点（止盈）' : '买点（回补）',
       };
@@ -392,169 +432,82 @@ export const GraphPanel = {
       return `${(s.win_rate * 100).toFixed(0)}% · 触及 ${s.n_hit} / 未触 ${s.n_miss} / 进行中 ${s.n_pending}`;
     });
 
-    // ── 事件链组：与复盘台账同口径（chain / chain_links 用并查集求连通分量）──
+    // ── 事件链组：并查集与关系读取统一走共享 chain.js（与复盘台账同口径）──
     // 复盘把一条链合成一张故事线卡片；时间线同样把整条链的里程碑合画在一张图里，不拆成多张
-    const chainGroups = computed(() => {
-      const es = entries.value;
-      const idx = new Map(es.map((e, i) => [e.id, i]));
-      const parent = es.map((_, i) => i);
-      const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-      const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
-      for (let i = 0; i < es.length; i++) {
-        const rid = ((es[i].chain || {}).related_verdict_id);
-        if (rid && idx.has(rid)) union(i, idx.get(rid));
-        for (const l of (es[i].chain_links || [])) if (idx.has(l.id)) union(i, idx.get(l.id));
-      }
-      const byRoot = new Map();
-      es.forEach((e, i) => { const r = find(i); if (!byRoot.has(r)) byRoot.set(r, []); byRoot.get(r).push(e); });
-      return [...byRoot.values()].map((list) => {
-        const members = [...list].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')
-          || String(a.id).localeCompare(String(b.id)));
-        return { key: members[0].id, members, multi: members.length > 1 };
-      });
-    });
+    const chainGroups = computed(() => chainComponents(entries.value).map((list) => {
+      const members = [...list].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')
+        || String(a.id).localeCompare(String(b.id)));
+      return { key: members[0].id, members, multi: members.length > 1 };
+    }));
     const chainGroup = computed(() => {
       const e = entry.value;
       return e ? (chainGroups.value.find((g) => g.members.some((m) => m.id === e.id)) || null) : null;
     });
-    // 链上条目对前情的关系：先读自身 chain，反向兜底从组内 chain_links 读回（与复盘链组同口径）
-    function relationOf(group, m) {
-      const c = m.chain || {};
-      let rel = c.relation, reason = c.reason || '';
-      if (!rel) {
-        for (const p of ((group && group.members) || [])) {
-          const l = (p.chain_links || []).find((x) => x.id === m.id);
-          if (l) { rel = l.relation; reason = l.reason || ''; break; }
-        }
-      }
-      return { rel: rel || 'independent', reason };
-    }
 
     // ── 事件链合成：整条链作为一个研判单元（一张目标带、一个结算日、一条串联线）──
-    // 关系语义（子条目相对前情）：override=以新代旧，前项全部被覆盖不再计入；
-    // reinforce/independent=幅度区间相加；weaken=前项 × 0.5 + 本条；多根（链首）各自求值后相加。
+    // 合成数学唯一口径在服务端 verdict.synthesize_chain（随条目下发 chain_plan），前端只做展示适配、不重算；
+    // 锚点收盘与目标点位带按链首成员在前端换算（指数点位数不在服务端口径内）。
     const chainPlan = computed(() => {
       const grp = chainGroup.value;
       if (!grp || !grp.multi) return null;
       const members = grp.members;
-      const idSet = new Set(members.map((m) => m.id));
-      // 父节点：优先本条 chain 指向组内前情，否则从组内他条 chain_links 反查兜底
-      const parentOf = new Map();
-      for (const m of members) {
-        const rid = (m.chain || {}).related_verdict_id;
-        if (rid && rid !== m.id && idSet.has(rid)) { parentOf.set(m.id, rid); continue; }
-        for (const p of members) {
-          if (p.id !== m.id && (p.chain_links || []).some((l) => l.id === m.id)) { parentOf.set(m.id, p.id); break; }
-        }
-      }
-      const children = new Map();
-      const roots = [];
-      for (const m of members) {
-        const pid = parentOf.get(m.id);
-        if (pid) { if (!children.has(pid)) children.set(pid, []); children.get(pid).push(m); }
-        else roots.push(m);
-      }
-      // 防环：每条都有父节点（成环）时退化为全部并列根，不再沿链传递
-      if (!roots.length) { children.clear(); roots.push(...members); }
-      const rootIds = new Set(roots.map((m) => m.id));
-      const superseded = new Set();   // 被 override 取代、不计入合成的条目
-      const ownHas = new Map();       // 自身是否有合法幅度
-      const visit = (m, stack) => {
-        const rg = rangeOf(m);
-        ownHas.set(m.id, !!rg);
-        let cur = rg ? { lo: rg[0], hi: rg[1], ids: [m.id], has: true } : { lo: 0, hi: 0, ids: [], has: false };
-        if (stack.has(m.id)) return cur;
-        stack.add(m.id);
-        for (const c of (children.get(m.id) || [])) {
-          const cr = visit(c, stack);
-          const rel = relationOf(grp, c).rel;
-          if (rel === 'override') {
-            for (const id of cur.ids) superseded.add(id);
-            cur = cr;
-          } else if (rel === 'weaken') {
-            cur = { lo: cur.lo * 0.5 + cr.lo, hi: cur.hi * 0.5 + cr.hi, ids: cur.ids.concat(cr.ids), has: cur.has || cr.has };
-          } else {
-            cur = { lo: cur.lo + cr.lo, hi: cur.hi + cr.hi, ids: cur.ids.concat(cr.ids), has: cur.has || cr.has };
-          }
-        }
-        stack.delete(m.id);
-        return cur;
-      };
-      let tot = { lo: 0, hi: 0, has: false };
-      for (const r of roots) {
-        const res = visit(r, new Set());
-        tot = { lo: tot.lo + res.lo, hi: tot.hi + res.hi, has: tot.has || res.has };
-      }
-      // 锚点 = 链首建档日；结算日 = 链上最晚终局窗；观察窗 = 链上最早观察窗截止
+      const raw = members.map((m) => m.chain_plan).find(Boolean) || null;
       const anchor = anchorOf(members[0], series.value);
-      let termT = null, obsDueT = null;
-      for (const m of members) {
-        const tt = toUTC(m.terminal_due_at || m.ferment_due_at);
-        const to = toUTC(m.due_at);
-        if (tt !== null && (termT === null || tt > termT)) termT = tt;
-        if (to !== null && (obsDueT === null || to < obsDueT)) obsDueT = to;
-      }
-      const dueT = termT !== null ? termT : obsDueT;
-      const kind = termT !== null ? 'terminal' : (obsDueT !== null ? 'observation' : '');
-      const lo = tot.has ? tot.lo : null, hi = tot.has ? tot.hi : null;
-      const direction = !tot.has ? 'neutral'
-        : (lo >= 0 && hi > 0 ? 'bullish' : (hi <= 0 && lo < 0 ? 'bearish' : 'neutral'));
-      let mag = null;
-      if (tot.has) {
-        const a0 = Math.abs(lo), b0 = Math.abs(hi);
-        const bandTxt = direction === 'neutral'
-          ? `${lo.toFixed(2)}% ~ ${hi.toFixed(2)}%`
-          : `${Math.min(a0, b0).toFixed(2)}% ~ ${Math.max(a0, b0).toFixed(2)}%`;
-        const move = direction === 'bullish' ? '涨' : direction === 'bearish' ? '跌' : '波动';
-        mag = { move, band: bandTxt, text: `预期${move} ${bandTxt}` };
-      }
+      const lo = raw && raw.lo !== null && raw.lo !== undefined && Number.isFinite(Number(raw.lo)) ? Number(raw.lo) : null;
+      const hi = raw && raw.hi !== null && raw.hi !== undefined && Number.isFinite(Number(raw.hi)) ? Number(raw.hi) : null;
+      const hasMag = lo !== null && hi !== null;
+      const termT = toUTC(raw && raw.term_due_at);
+      const obsDueT = toUTC(raw && raw.obs_due_at);
+      const dueT = toUTC(raw && raw.due_at);
+      const kind = (raw && raw.kind) || (termT !== null ? 'terminal' : (obsDueT !== null ? 'observation' : ''));
+      const direction = (raw && raw.direction) || 'neutral';
+      const mag = (raw && raw.magnitude) || null;
       let loP = null, hiP = null;
-      if (tot.has && anchor && anchor.close !== null) {
+      if (hasMag && anchor && anchor.close !== null) {
         loP = anchor.close * (1 + lo / 100);
         hiP = anchor.close * (1 + hi / 100);
       }
-      let reason = '';
-      if (!tot.has) reason = '链上各条均未给合法幅度区间，链合成目标带缺席（不补造）';
+      let reason = (raw && raw.reason) || '';
+      if (!hasMag) { if (!reason) reason = '链上各条均未给合法幅度区间，链合成目标带缺席（不补造）'; }
       else if (!anchor || anchor.close === null) reason = '无锚点收盘点位，无法换算目标点位';
       else if (!kind) reason = '无结算窗日期';
       else if (kind === 'observation') reason = '链上条目均无终局结算窗，带只延伸到最晚观察窗截止';
       const remainingDays = dueT !== null ? Math.max(0, Math.ceil((dueT - todayT.value) / DAY)) : null;
-      // 合成看法：链上最新一条非空 combined_view（后写的覆盖前写的）
-      let combinedView = '';
-      for (let i = members.length - 1; i >= 0; i--) {
-        const cv = ((members[i].chain || {}).combined_view || '').trim();
-        if (cv) { combinedView = cv; break; }
+      const superseded = new Set((raw && raw.superseded) || []);
+      const rootIds = new Set((raw && raw.root_ids) || []);
+      const rawNodes = (raw && raw.node_info) || {};
+      const nodeInfo = new Map();
+      for (const m of members) {
+        const ni = rawNodes[m.id] || null;
+        const rel = relationOf(members, m);
+        nodeInfo.set(m.id, {
+          rel: ni ? ni.rel : rel.rel,
+          reason: ni ? (ni.reason || '') : (rel.reason || ''),
+          root: ni ? !!ni.root : rootIds.has(m.id),
+          overridden: ni ? !!ni.overridden : superseded.has(m.id),
+          deprecated: ni ? !!ni.deprecated : false,
+          hasRange: ni ? !!ni.has_range : !!rangeOf(m),
+          range: ni && Array.isArray(ni.range) ? ni.range : rangeOf(m),
+        });
       }
-      // 链标题：成员 topic 去重串起来（如「OpenAI / 美国」）
+      // 最新有效成员（未被覆盖，取链上时间最晚）：链模式仓位定标用，不随聚焦旧条漂移
+      const active = members.filter((m) => !superseded.has(m.id));
+      const validMember = active.length ? active[active.length - 1] : members[members.length - 1];
+      const combinedView = (raw && raw.combined_view) || '';
+      const combinedSource = (raw && raw.combined_view_source) || null;
+      // 链标题：后端给定优先，缺失时成员 topic 去重兜底
       const topics = [];
       for (const m of members) {
         const t = (m.topic || '').trim();
         if (t && !topics.includes(t)) topics.push(t);
       }
-      const title = topics.length ? topics.join(' / ') : eventName(members[members.length - 1]);
-      const nodeInfo = new Map();
-      const relCount = { override: 0, reinforce: 0, weaken: 0, independent: 0 };
-      for (const m of members) {
-        const rel = relationOf(grp, m);
-        const isRoot = rootIds.has(m.id);
-        nodeInfo.set(m.id, {
-          rel: rel.rel, reason: rel.reason || '', root: isRoot,
-          overridden: superseded.has(m.id), hasRange: !!ownHas.get(m.id), range: rangeOf(m),
-        });
-        if (!isRoot && relCount[rel.rel] !== undefined) relCount[rel.rel]++;
-      }
-      const counted = members.filter((m) => !superseded.has(m.id) && ownHas.get(m.id));
-      const overriddenCount = members.filter((m) => superseded.has(m.id)).length;
-      const ruleParts = [];
-      if (relCount.override) ruleParts.push(`覆盖 ×${relCount.override}（以新代旧，被覆盖项不计入）`);
-      if (relCount.reinforce) ruleParts.push(`增强 ×${relCount.reinforce}（幅度区间相加）`);
-      if (relCount.weaken) ruleParts.push(`削弱 ×${relCount.weaken}（前项减半后相加）`);
-      if (relCount.independent) ruleParts.push(`独立 ×${relCount.independent}（幅度区间相加）`);
-      const ruleText = `按事件链关系合成：${ruleParts.length ? ruleParts.join('，') : '同链并列'}；计入 ${counted.length} 条${overriddenCount ? `，已被覆盖 ${overriddenCount} 条` : ''}，结算日取链上最晚终局（${dueT !== null ? fromUTC(dueT) : '—'}）`;
+      const title = (raw && raw.title) || topics.join(' / ') || eventName(members[members.length - 1]);
+      const ruleText = (raw && raw.rule_text) || '';
       return {
-        anchor, termT, obsDueT, dueT, kind, lo, hi, direction, mag, loP, hiP, reason,
-        remainingDays, combinedView, title, ruleText, members, nodeInfo, rootIds, superseded,
-        target: { mag, lo, hi, dueT, kind, reason, loP, hiP },
+        anchor, termT, obsDueT, dueT, kind, lo: hasMag ? lo : null, hi: hasMag ? hi : null,
+        direction, mag, loP, hiP, reason, remainingDays,
+        validMember, combinedView, combinedSource, title, ruleText, members, nodeInfo, rootIds, superseded,
+        target: { mag, lo: hasMag ? lo : null, hi: hasMag ? hi : null, dueT, kind, reason, loP, hiP },
       };
     });
 
@@ -565,7 +518,7 @@ export const GraphPanel = {
       const plan = chainPlan.value;
       const curId = entry.value ? entry.value.id : '';
       return grp.members.map((m) => {
-        const rel = relationOf(grp, m);
+        const rel = relationOf(grp.members, m);
         const isCur = m.id === curId;
         const ni = plan ? plan.nodeInfo.get(m.id) : null;
         const rg = rangeOf(m);
@@ -637,7 +590,7 @@ export const GraphPanel = {
         for (const m of plan.members) {
           const ni = plan.nodeInfo.get(m.id);
           const rg = ni ? ni.range : rangeOf(m);
-          const rel = relationOf(grp, m);
+          const rel = relationOf(grp.members, m);
           const isCur = m.id === e.id;
           const relName = ni && ni.root ? '起链（链上最早一条）' : `${RELATION[ni.rel] || ni.rel || '独立'}前情`;
           push({ id: `mem-${m.id}`, kind: 'chain', t: toUTC(m.created_at),
@@ -1856,10 +1809,10 @@ export const GraphPanel = {
                 <td>
                   <div class="gp-cmp-topic">
                     <i :style="{ background: r.color }"></i>
-                    <div><b :title="eventName(r.e)">{{ eventName(r.e) }}</b><small>{{ (r.e.created_at || '').slice(0, 10) }} · {{ regionOf(r.e) }} · {{ r.e.materiality && r.e.materiality.event_label ? r.e.materiality.event_label : '—' }}</small></div>
+                    <div><b :title="r.name">{{ r.name }}</b><small v-if="r.isChain">{{ r.a && r.a.date ? r.a.date : (r.e.created_at || '').slice(0, 10) }} 锚点（链首） · 共 {{ r.chainSize }} 条</small><small v-else>{{ (r.e.created_at || '').slice(0, 10) }} · {{ regionOf(r.e) }} · {{ r.e.materiality && r.e.materiality.event_label ? r.e.materiality.event_label : '—' }}</small></div>
                   </div>
                 </td>
-                <td><span class="gp-vbadge" :class="verdictTone(r.e.verdict)">{{ VERDICT[r.e.verdict] || '—' }}</span><small class="gp-cmp-cal">{{ r.e.caliber === 'terminal' ? '终局' : '旧短期' }}</small></td>
+                <td><span class="gp-vbadge" :class="verdictTone(r.dir)">{{ VERDICT[r.dir] || '—' }}</span><small class="gp-cmp-cal">{{ r.isChain ? '链合成' : (r.e.caliber === 'terminal' ? '终局' : '旧短期') }}</small></td>
                 <td>{{ r.a && r.a.close !== null ? price(r.a.close) : '—' }}<small v-if="r.a"> · {{ r.a.date }}</small></td>
                 <td>{{ r.tg && r.tg.mag ? r.tg.mag.text : '未给幅度' }}</td>
                 <td class="gp-cmp-band" :style="{ color: r.color }">{{ r.hasBand ? price(r.tg.loP) + ' ~ ' + price(r.tg.hiP) : '—' }}</td>
@@ -1894,7 +1847,7 @@ export const GraphPanel = {
             <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
             <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 链起点</b></div>
             <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.targetLabel }}</span><b :class="trade.buySide ? 'gp-down' : 'gp-up'">{{ price(trade.targetP) }}</b></div>
-            <div class="gp-kv" v-if="trade && view.trades"><span>建议仓位</span><b>{{ trade.posPct }}% · {{ trade.posTier }}（按聚焦条目）</b></div>
+            <div class="gp-kv" v-if="trade && view.trades"><span>建议仓位</span><b>{{ trade.posPct }}% · {{ trade.posTier }}（按链上最新有效条目）</b></div>
             <div class="gp-kv"><span>最晚结算</span><b>{{ target && target.dueT !== null ? fromUTC(target.dueT) : '—' }}</b></div>
             <div class="gp-kv"><span>剩余</span><b>{{ chainPlan.remainingDays !== null ? chainPlan.remainingDays + ' 天' : '—' }}</b></div>
             <div class="gp-kv"><span>合成规则</span><b class="gp-dim">{{ chainPlan.ruleText }}</b></div>
