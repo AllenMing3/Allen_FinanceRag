@@ -167,7 +167,9 @@ def auto_adjudicate_verdicts() -> Dict[str, Any]:
     只读本地每日 feed / mock，不触网。
     """
     today = date.today().strftime("%Y-%m-%d")
-    due_entries = [e for e in ledger.list_entries("due", 0) if not e.get("review")]
+    # v3：黑天鹅与熔断作废条目不自动补行情/自动裁断（list_entries 已附派生标记）
+    due_entries = [e for e in ledger.list_entries("due", 0)
+                   if not e.get("review") and not e.get("is_black_swan") and not e.get("circuit_breaker")]
     refreshed, failed = 0, []
     for e in due_entries:
         phase = "fermentation" if e.get("caliber") == ledger.CALIBER_TERMINAL else "reaction"

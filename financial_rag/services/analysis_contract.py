@@ -441,6 +441,27 @@ def _check_trend_view(data: dict, warns: list) -> None:
                           "basis": str(tv.get("basis") or "")[:200]}
 
 
+def _check_black_swan(data: dict, warns: list) -> None:
+    """校验黑天鹅判定（2026-12 v3，additive 可选字段，全软错不重试）。
+
+    black_swan 须为 {is_black_swan: bool, reason: str} 或 null；非法 → 警告+置 null。
+    is_black_swan=false 一律归一为 null（未触发）；只有 true 才落标记（仅全球性/全行业
+    系统性冲击，prompt 约束，这里只做结构归一）。
+    """
+    bs = data.get("black_swan")
+    if bs is None:
+        return
+    if not isinstance(bs, dict) or not isinstance(bs.get("is_black_swan"), bool):
+        warns.append("black_swan 非法（须为 {is_black_swan: bool, reason: str} 或 null），已置 null")
+        data["black_swan"] = None
+        return
+    if not bs["is_black_swan"]:
+        data["black_swan"] = None
+        return
+    data["black_swan"] = {"is_black_swan": True,
+                          "reason": str(bs.get("reason") or "")[:200]}
+
+
 def _check_verdict_grade(data: dict, warns: list, kind: str = "news",
                          source_text: str = "") -> None:
     """校验 verdict_grade 强度分层（additive 可选字段，全软错不重试）。
@@ -593,6 +614,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
         _normalize_verification(data, source_text, warns)
         _normalize_fermentation(data, warns)
         _normalize_chain_relation(data, warns)
+        _check_black_swan(data, warns)
         _normalize_next_node(data, warns, source_text)
         _check_star50_impact(data, warns)
         _check_probabilities(data, warns)

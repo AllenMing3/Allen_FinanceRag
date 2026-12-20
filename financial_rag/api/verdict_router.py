@@ -12,9 +12,11 @@ Endpoints:
 - DELETE /api/verdicts/{id}/chain         人工解除事件链
 - POST /api/verdicts/{id}/deprecate       废弃研判卡片（不计入统计/不注入分析，可恢复）
 - DELETE /api/verdicts/{id}/deprecate     恢复被废弃的研判
+- POST /api/verdicts/{id}/black-swan      人工标记黑天鹅（本身不进统计，并触发熔断保护）
+- DELETE /api/verdicts/{id}/black-swan    取消黑天鹅标记
 
 写端点经注册工具委托（与 /api/chat/followup 同 precedent）；
-台账读取、改窗口与废弃/恢复是纯持久化，直调 service；自动补行情直调 verdict_tools（不进 LLM 工具注册）。
+台账读取、改窗口、废弃/恢复与黑天鹅标记是纯持久化，直调 service；自动补行情直调 verdict_tools（不进 LLM 工具注册）。
 """
 import asyncio
 import logging
@@ -24,6 +26,7 @@ from fastapi import APIRouter, HTTPException
 from financial_rag.api.app_state import _state, _ensure_init
 from financial_rag.api.models import (
     VerdictReviewRequest, VerdictWindowRequest, VerdictChainLinkRequest, VerdictDeprecateRequest,
+    VerdictBlackSwanRequest,
 )
 from financial_rag.services import verdict as ledger
 from financial_rag.tools.analysis import verdict_tools
@@ -194,4 +197,32 @@ async def api_restore_verdict(verdict_id: str):
     if not entry:
         raise HTTPException(404, f"研判记录不存在: {verdict_id}")
     logger.info(f"[API] DELETE /verdicts/{verdict_id}/deprecate → 恢复")
+    return {"verdict_id": verdict_id, "entry": entry}
+
+
+# ===================== 黑天鹅标记（熔断保护） =====================
+
+
+@router.post("/api/verdicts/{verdict_id}/black-swan")
+async def api_mark_black_swan(verdict_id: str, req: VerdictBlackSwanRequest):
+    """人工标记黑天鹅：全球性/全行业系统性冲击。
+
+    黑天鹅本身不开启链、不进任何统计；并触发熔断保护：黑天鹅时在途重叠的预测
+    与熔断期内（直到下一条高影响事件重启）新建的条目标熔断作废，不进统计/裁断。
+    纯台账持久化直调 service，可 DELETE 取消。
+    """
+    entry = await asyncio.to_thread(ledger.mark_black_swan, verdict_id, req.reason)
+    if not entry:
+        raise HTTPException(404, f"研判记录不存在: {verdict_id}")
+    logger.info(f"[API] /verdicts/{verdict_id}/black-swan {req.reason!r}")
+    return {"verdict_id": verdict_id, "entry": entry}
+
+
+@router.delete("/api/verdicts/{verdict_id}/black-swan")
+async def api_unmark_black_swan(verdict_id: str):
+    """取消黑天鹅标记：摘掉 black_swan 字段，熔断派生随之解除。"""
+    entry = await asyncio.to_thread(ledger.unmark_black_swan, verdict_id)
+    if not entry:
+        raise HTTPException(404, f"研判记录不存在: {verdict_id}")
+    logger.info(f"[API] DELETE /verdicts/{verdict_id}/black-swan → 取消黑天鹅")
     return {"verdict_id": verdict_id, "entry": entry}

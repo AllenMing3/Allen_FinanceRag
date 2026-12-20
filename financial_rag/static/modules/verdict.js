@@ -4,14 +4,14 @@
 //
 // 布局：「现在该做什么」行动条 → 裁决工作台（一次一条）→ 筛选 → 列表。
 // 列表卡片默认只显一行摘要（方向/标题/幅度/状态/到期 + 主行动），点开看编号分段手风琴（默认只开①结论）；
-// 统计与预测质量对账收进折叠区；事件链渲染成带关系标签的时间轴，不是两张卡粘一起；
-// 链接成组的事件即事件集：行情证据合并成组顶一张共用表，卡片内不再各显各的。
+// 统计与预测质量对账收进折叠区；事件关系（前情/后续/综合看法）仅作文字说明，不参与预测带计算；
+// v3 单事件链模型：每条研判是独立影响段（各自成带，不跨事件合成分组）；高影响（重大）事件为链起点；
+// 黑天鹅（LLM 判 + 人工可标 🌊）不开启链、不进统计，并触发熔断保护（在途重叠/保护期内新建条目熔断作废）。
 // 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）；
 // 🗑 废弃写入台账 deprecated 标记（保留原记录，不计入任何统计、不自动裁断、不注入分析，「已废弃」里可恢复）。
 import { api, apiGet, apiDelete } from './api.js';
 import { store, toast, openChat } from './store.js';
 import { star50Magnitude } from './render.js';
-import { chainComponents, relationOf } from './chain.js';
 
 const { ref, reactive, computed, watch, onActivated, nextTick } = Vue;
 
@@ -54,6 +54,7 @@ export const VerdictPanel = {
     const fetching = reactive({});
     const manualOpen = reactive({});   // 机器预裁断确认前的「改判」展开态（默认折叠 5 按钮）
     const discardForm = reactive({});   // 卡片废弃原因输入（id → reason；undefined=未展开）
+    const swanForm = reactive({});   // 黑天鹅标记依据输入（id → reason；undefined=未展开）
     const linkForm = reactive({});   // 手动关联前情表单（机器漏连时人补上）
 
     // ── 单条隐藏：卡片头部 ✕ 关掉这条，按条目 id 记住偏好（localStorage），列表上方可一键恢复 ──
@@ -66,9 +67,13 @@ export const VerdictPanel = {
     } catch { /* 存储不可用或内容被污染：按未隐藏处理 */ }
     const persistHidden = () => { try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(hiddenIds.value)); } catch { /* ignore */ } };
     const isHidden = (id) => hiddenIds.value.includes(id);
+    // v3：黑天鹅 / 熔断作废条目（不计统计）只在「全部」里可见，不进待裁决/窗口内/已裁决筛选
+    const isGuarded = (e) => !!(e && (e.is_black_swan || e.circuit_breaker));
     // 「全部」只展示有效研判（已废弃收进「已废弃」筛选，避免旧调试卡片干扰）；已废弃筛选只显废弃条目
     const visibleEntries = computed(() => entries.value.filter(e => !isHidden(e.id)
-      && (status.value === 'deprecated' ? e.status === 'deprecated' : e.status !== 'deprecated')));
+      && (status.value === 'deprecated'
+        ? e.status === 'deprecated'
+        : e.status !== 'deprecated' && (status.value === 'all' || !isGuarded(e)))));
     const hiddenCount = computed(() => entries.value.filter(e => isHidden(e.id)).length);
     function hideCard(id) {
       if (!isHidden(id)) { hiddenIds.value = [...hiddenIds.value, id]; persistHidden(); }
@@ -100,6 +105,27 @@ export const VerdictPanel = {
         const d = await apiDelete(`/api/verdicts/${id}/deprecate`);
         if (d && d.detail) throw new Error(d.detail);
         toast('已恢复这条研判：重新进入统计与裁断流程', 'success');
+      });
+    }
+
+    // ── 黑天鹅（v3）：全球性/全行业系统性冲击 → 不开启链、不进统计，触发熔断保护 ──
+    // 黑天鹅时在途重叠的预测与保护期内新建条目一律标「熔断作废」，直到下一条高影响事件重新开始
+    function openBlackSwan(id) { swanForm[id] = ''; }
+    function cancelBlackSwan(id) { delete swanForm[id]; }
+    function confirmBlackSwan(id) {
+      const reason = (swanForm[id] || '').trim();
+      return run(id, async () => {
+        const d = await api(`/api/verdicts/${id}/black-swan`, { reason });
+        if (d && d.detail) throw new Error(d.detail);
+        delete swanForm[id];
+        toast('已标记黑天鹅：不开启链、不进统计，并触发熔断保护（在途重叠与保护期内新建条目标熔断作废，直到下一条高影响事件）', 'success');
+      });
+    }
+    function unmarkBlackSwan(id) {
+      return run(id, async () => {
+        const d = await apiDelete(`/api/verdicts/${id}/black-swan`);
+        if (d && d.detail) throw new Error(d.detail);
+        toast('已取消黑天鹅标记：熔断保护随之解除，相关条目恢复参与统计', 'success');
       });
     }
 
@@ -194,48 +220,14 @@ export const VerdictPanel = {
       else { toast('关联条目不在当前筛选列表，切到「全部」可见', 'info'); }
     }
 
-    // ── 链组视图：共享 chain.js 连通分量成组，组内按时间升序 → 一条故事线时间轴 ──
-    const groups = computed(() => {
-      return chainComponents(visibleEntries.value)
-        .map((list) => {
-          const sorted = [...list].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')
-            || String(a.id).localeCompare(String(b.id)));
-          // 链级合成结论来自后端（唯一口径）：同组每条附同一份 chain_plan；单条为空
-          const plan = sorted.map(e => e.chain_plan).find(Boolean) || null;
-          const combined = plan ? (plan.combined_view || '') : '';
-          const combinedSource = plan ? (plan.combined_view_source || null) : null;
-          const g = {
-            key: sorted[0].id, list: sorted, multi: sorted.length > 1, plan, combined, combinedSource,
-            dueCount: sorted.filter(e => e.status === 'due' && !e.review).length,
-          };
-          // 时间轴节点：每条自带「接前情的关系」标签，渲染成一条故事线而不是两张卡粘一起
-          g.nodes = sorted.map((e, i) => ({ ...e, edge: i > 0 ? edgeInfo(g, e) : null }));
-          return g;
-        })
-        // 有待裁决的链优先浮顶，其余按最新一条时间倒序
-        .sort((a, b) => ((b.dueCount > 0) - (a.dueCount > 0))
-          || (b.list[b.list.length - 1].created_at || '').localeCompare(a.list[a.list.length - 1].created_at || ''));
-    });
-
-    // 时间轴连接段：本条对前情的关系（增强/削弱/覆盖/独立）+ 一句理由；
-    // 若前情不是时间轴上的上一条（分支链），诚实标出它接的是哪一天，不假装线性。
+    // ── 列表排序（v3）：每条研判独立展示，不再按事件链成组；待裁决浮顶，其余按创建时间倒序 ──
+    const orderedEntries = computed(() => [...visibleEntries.value].sort((a, b) => {
+      const ad = (a.status === 'due' && !a.review && !isGuarded(a)) ? 1 : 0;
+      const bd = (b.status === 'due' && !b.review && !isGuarded(b)) ? 1 : 0;
+      if (bd !== ad) return bd - ad;
+      return (b.created_at || '').localeCompare(a.created_at || '') || String(b.id).localeCompare(String(a.id));
+    }));
     const day = (s) => (s || '').slice(0, 10);
-    // 事件链组头的主题串：OpenAI / DeepSeek / 美国 …… 一眼知道这条链讲的是谁
-    const groupTopics = (g) => [...new Set(g.list.map((e) => (e.topic || '').trim()).filter(Boolean))].slice(0, 4).join(' / ');
-    const edgeInfo = (g, e) => {
-      const r = relationOf(g.list, e);
-      const rel = r.rel, reason = r.reason, relatedId = r.relatedId;
-      const meta = chainMeta(rel);
-      const i = g.list.findIndex(x => x.id === e.id);
-      const prev = i > 0 ? g.list[i - 1] : null;
-      const branch = (relatedId && prev && relatedId !== prev.id)
-        ? ((g.list.find(x => x.id === relatedId) || {}).created_at) : null;
-      return {
-        rel, label: meta[0], color: meta[1], reason,
-        tag: rel === 'independent' ? '相关但独立' : meta[0] + '前情',
-        branch: branch ? day(branch) : '',
-      };
-    };
 
     // ── 串链引导：≥2 条且存在未串链条目时，顶部用大白话告诉用户怎么把同一件事的新闻串起来 ──
     // 「已串链」双向算：被别人当前情引用的那条也算在链上，不能拿它去催用户再串一次
@@ -267,8 +259,12 @@ export const VerdictPanel = {
       // 摘要首句已含实体关键词就不重复前缀（如「OpenAI增长停滞」），否则「实体 · 摘要首句」
       return head.toLowerCase().includes(topic.toLowerCase()) ? head : `${topic} · ${head}`;
     };
+    const circuitByLabel = (e) => {
+      const s = entries.value.find((x) => x.id === (e && e.circuit_breaker_by));
+      return s ? `${day(s.created_at)} ${eventName(s)}` : ((e && e.circuit_breaker_by) || '');
+    };
 
-    // ── 手动关联/解除事件链 ──
+    // ── 手动关联/解除事件链（v3：关系仅作文字说明，不合并预测带）──
     const entryLabel = (e) => `${day(e.created_at)} ${eventName(e)}`;
     const entryLabelById = (id) => { const e = entries.value.find(x => x.id === id); return e ? entryLabel(e) : id; };
     const linkCandidates = (id) => visibleEntries.value.filter((x) => x.id !== id);
@@ -307,7 +303,7 @@ export const VerdictPanel = {
         if (focusId.value !== id) return;
         const done = entries.value.find(x => x.id === id);
         if (!done || !done.review) return;
-        const next = visibleEntries.value.find(e => !e.review && e.status !== 'deprecated' && e.id !== id);
+        const next = visibleEntries.value.find(e => !e.review && e.status !== 'deprecated' && !isGuarded(e) && e.id !== id);
         if (next) focusOn(next.id);
         else { focusId.value = null; toast('当前列表已全部裁决完成', 'success'); }
       });
@@ -353,7 +349,7 @@ export const VerdictPanel = {
     const machineOf = (e) => (e && e.machine_review) || null;
     const machineVerdictOf = (e) => (machineOf(e) || {}).verdict || null;
     const machineShort = (e) => {
-      if (!e || e.review || e.status === 'deprecated') return null;
+      if (!e || e.review || e.status === 'deprecated' || isGuarded(e)) return null;
       const v = machineVerdictOf(e);
       return v ? { text: `🤖 机器裁断：${reviewMeta(v)[0]}`, color: reviewMeta(v)[1] } : null;
     };
@@ -434,26 +430,19 @@ export const VerdictPanel = {
 
     // ── 列表瘦身：卡片默认只显一行摘要，点开才看详情 ──
     const cardOpen = reactive({});
-    const groupOpen = reactive({});
     const statsOpen = ref(false);
     // 展开体编号分段手风琴：默认只开①当时怎么判，技术明细/改窗口按需展开（信息减负）
     const secOpen = reactive({});
     const toggleSec = (id, sec) => { const k = id + ':' + sec; secOpen[k] = !secOpen[k]; };
     const secIsOpen = (id, sec) => sec === 'verdict' ? secOpen[id + ':' + sec] !== false : !!secOpen[id + ':' + sec];
     const toggleCard = (id) => { cardOpen[id] = !cardOpen[id]; };
-    const toggleGroup = (key) => { groupOpen[key] = groupOpen[key] === false; };
-    const groupAllOpen = (g) => g.list.every(e => cardOpen[e.id]);
-    function toggleGroupCards(g) {
-      const v = !groupAllOpen(g);
-      g.list.forEach(e => { cardOpen[e.id] = v; });
-    }
     function expandAll(v) { visibleEntries.value.forEach(e => { cardOpen[e.id] = v; }); }
 
     // ── 裁决工作台：一次一条，当时判断 vs 客观证据 vs 裁决按钮同屏 ──
     const focusId = ref(null);
     const focusEntry = computed(() => visibleEntries.value.find(e => e.id === focusId.value) || null);
     const focusIdx = computed(() => visibleEntries.value.findIndex(e => e.id === focusId.value));
-    const todoCount = computed(() => visibleEntries.value.filter(e => e.status === 'due' && !e.review).length);
+    const todoCount = computed(() => visibleEntries.value.filter(e => e.status === 'due' && !e.review && !isGuarded(e)).length);
     const reviewedCount = computed(() => (summary.value.correct || 0) + (summary.value.wrong || 0)
       + (summary.value.inconclusive || 0) + (summary.value.unfermented || 0) + (summary.value.superseded || 0));
     // 终局口径条目的终局窗就是裁决窗（已计入待裁决），这里只统计旧口径的独立发酵窗
@@ -475,7 +464,8 @@ export const VerdictPanel = {
       });
     }
     function startReview() {
-      const t = visibleEntries.value.find(e => e.status === 'due' && !e.review) || visibleEntries.value.find(e => !e.review && e.status !== 'deprecated');
+      const t = visibleEntries.value.find(e => e.status === 'due' && !e.review && !isGuarded(e))
+        || visibleEntries.value.find(e => !e.review && e.status !== 'deprecated' && !isGuarded(e));
       if (!t) { toast('当前列表没有待裁决的研判', 'info'); return; }
       focusOn(t.id);
     }
@@ -485,7 +475,8 @@ export const VerdictPanel = {
     }
     function closeFocus() { focusId.value = null; }
     const filterCount = (s) => {
-      if (s === 'all') return summary.value.total || 0;
+      // v3：「全部」= 计入统计的有效条目 + 黑天鹅 + 熔断作废（后两者在「全部」可见但不计统计）
+      if (s === 'all') return (summary.value.total || 0) + (summary.value.black_swan || 0) + (summary.value.circuit_breaker || 0);
       if (s === 'due') return summary.value.due || 0;
       if (s === 'pending') return summary.value.pending || 0;
       if (s === 'deprecated') return summary.value.deprecated || 0;
@@ -516,17 +507,6 @@ export const VerdictPanel = {
       return e.fermentation ? (term ? [fer, obs] : [obs, fer]) : [obs];
     };
 
-    // ── 事件集共用表：链接成组的事件共用一张行情对账表，每事件×每窗口一行 ──
-    // span = 该事件占几行（首行带 rowspan 合并事件列，名字只出现一次，不用每个窗口重复一遍）
-    const setRows = (g) => {
-      const out = [];
-      for (const e of g.list) {
-        const blocks = evidenceBlocks(e);
-        blocks.forEach((b, i) => out.push({ e, b, span: i === 0 ? blocks.length : 0 }));
-      }
-      return out;
-    };
-
     // ── 一行摘要助手：收起时只留「方向 / 标题 / 幅度 / 到期 / 状态 / 主行动」──
     const oneLine = (t, n = 44) => {
       if (!t) return '';
@@ -554,7 +534,7 @@ export const VerdictPanel = {
     // 主行动：未裁决 → 一律进工作台裁决（到期且有机器预裁断时一键确认/改判）；已裁决/已废弃 → 展开详情
     const cardAct = (e) => {
       if (cardOpen[e.id]) return { label: '▾ 收起', kind: 'ghost' };
-      if (e.status === 'deprecated') return { label: '▸ 详情', kind: 'ghost' };
+      if (e.status === 'deprecated' || isGuarded(e)) return { label: '▸ 详情', kind: 'ghost' };
       if (!e.review) {
         return (e.status === 'due' && machineVerdictOf(e))
           ? { label: '🤖 确认裁断', kind: 'primary' }
@@ -569,21 +549,21 @@ export const VerdictPanel = {
     }
 
     return {
-      status, entries, groups, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm, manualOpen, discardForm,
+      status, entries, orderedEntries, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm, manualOpen, discardForm, swanForm,
       load, refreshAll, filter, fetchPriceRef, review, confirmMachine, saveWindow, reviewMeta, chainMeta, jumpTo,
       openDeprecate, confirmDeprecate, cancelDeprecate, restoreDeprecated,
+      openBlackSwan, cancelBlackSwan, confirmBlackSwan, unmarkBlackSwan, isGuarded, circuitByLabel,
       machineOf, machineVerdictOf, machineShort, machineReadyCount,
       isTerminal, mainPhase, adjRef, adjDue, adjCriteria, evidenceBlocks,
-      entryLabel, entryLabelById, linkCandidates, openLink, submitLink, unlink, eventName, newsHead, groupTopics,
+      entryLabel, entryLabelById, linkCandidates, openLink, submitLink, unlink, eventName, newsHead,
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint, linkedIds,
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
       MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange,
       regionRows, regionLabel, regimeRows, regimeLabel, TREND_VIEW_LABELS,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
-      cardOpen, groupOpen, statsOpen, toggleCard, toggleGroup, day, edgeInfo, filterCount, refState, setRows,
-      secOpen, toggleSec, secIsOpen,
-      groupAllOpen, toggleGroupCards, expandAll,
+      cardOpen, statsOpen, toggleCard, day, filterCount, refState,
+      secOpen, toggleSec, secIsOpen, expandAll,
       oneLine, magShort, dueText, fermentText, priceShort, cardAct, runCardAct,
       focusId, focusEntry, focusIdx, todoCount, consoleSub, reviewBtnLabel, fermentDueCount,
       focusOn, startReview, stepFocus, closeFocus,
@@ -607,19 +587,21 @@ export const VerdictPanel = {
         <div class="vd-console-sub">{{ consoleSub }}</div>
       </div>
       <div class="vd-console-act">
-        <button class="btn btn-primary vd-console-go" :disabled="!visibleEntries.some(e => !e.review && e.status !== 'deprecated')" @click="startReview">{{ reviewBtnLabel }}</button>
+        <button class="btn btn-primary vd-console-go" :disabled="!visibleEntries.some(e => !e.review && e.status !== 'deprecated' && !isGuarded(e))" @click="startReview">{{ reviewBtnLabel }}</button>
         <button class="vd-mini-btn" :class="{ active: statsOpen }" @click="statsOpen = !statsOpen">📐 统计与质量对账</button>
       </div>
     </div>
 
-    <div v-if="showChainHint" class="vd-chain-hint">💡 还有 <b>{{ unlinkedCount }}</b> 条未关联前情：同一件事的进展，在较新那条卡片上点「🔗 关联前情」。</div>
+    <div v-if="showChainHint" class="vd-chain-hint">💡 还有 <b>{{ unlinkedCount }}</b> 条未关联前情：同一件事的进展，在较新那条卡片上点「🔗 关联前情」（关系仅作文字说明，不合并预测带）。</div>
 
     <!-- 裁决工作台：一次一条，当时判断 / 客观证据 / 裁决按钮同屏，判完自动跳下一条 -->
     <div v-if="focusEntry" id="vd-focus" class="vd-focus">
       <div class="vd-focus-head">
         <span class="vd-focus-title">⚖️ 裁决工作台</span>
         <span class="vd-focus-progress">{{ focusIdx + 1 }} / {{ visibleEntries.length }}</span>
-        <span class="vd-status" :class="'vd-status-' + focusEntry.status">{{ STATUS_MAP[focusEntry.status] || focusEntry.status }}</span>
+        <span v-if="focusEntry.is_black_swan" class="vd-v3-badge vd-v3-swan">🌊 黑天鹅</span>
+        <span v-else-if="focusEntry.circuit_breaker" class="vd-v3-badge vd-v3-circuit">⛔ 熔断作废</span>
+        <span v-else class="vd-status" :class="'vd-status-' + focusEntry.status">{{ STATUS_MAP[focusEntry.status] || focusEntry.status }}</span>
         <span class="vd-focus-spacer"></span>
         <button class="vd-mini-btn" @click="cardOpen[focusEntry.id] = true; jumpTo(focusEntry.id)">详情与改窗口</button>
         <button class="vd-mini-btn" :disabled="focusIdx <= 0" @click="stepFocus(-1)">← 上一条</button>
@@ -657,9 +639,9 @@ export const VerdictPanel = {
               🔗 后续 <span class="vd-chain-tag" :style="{ color: chainMeta(l.relation)[1], borderColor: chainMeta(l.relation)[1] }">{{ chainMeta(l.relation)[0] }}</span>
               <button class="vd-link" @click="jumpTo(l.id)">{{ entryLabelById(l.id) }}</button>
             </template>
-            <div v-if="focusEntry.chain && focusEntry.chain.combined_view" class="vd-focus-combined">🧩 合成看法：{{ focusEntry.chain.combined_view }}</div>
+            <div v-if="focusEntry.chain && focusEntry.chain.combined_view" class="vd-focus-combined">🧩 综合看法：{{ focusEntry.chain.combined_view }}</div>
           </div>
-          <div v-else-if="linkedIds.has(focusEntry.id)" class="vd-focus-linked">🔗 已在事件链上：前情那条把它记为后续事件</div>
+          <div v-else-if="linkedIds.has(focusEntry.id)" class="vd-focus-linked">🔗 其他研判在「前情」中引用了这条（关系仅作说明）</div>
           <div v-if="!focusEntry.chain && !linkedIds.has(focusEntry.id)" class="vd-focus-link">
             <div v-if="linkForm[focusEntry.id]" class="vd-chain-manual vd-link-inline" @click.stop>
               <select class="input vd-link-target" v-model="linkForm[focusEntry.id].target">
@@ -676,7 +658,7 @@ export const VerdictPanel = {
               <button class="btn btn-secondary btn-xs" :disabled="busy[focusEntry.id]" @click="submitLink(focusEntry.id)">确认关联</button>
               <button class="vd-toggle" @click="delete linkForm[focusEntry.id]">取消</button>
             </div>
-            <button v-else class="vd-chain-cta" title="两条新闻讲同一件事的进展？串成故事线，成组查看" @click="openLink(focusEntry.id)">🔗 关联前情<span class="vd-chain-cta-sub">这条是某条旧研判的后续？</span></button>
+            <button v-else class="vd-chain-cta" title="这条是某条旧研判的后续？关联前情作文字说明（不合并预测带）" @click="openLink(focusEntry.id)">🔗 关联前情<span class="vd-chain-cta-sub">这条是某条旧研判的后续？</span></button>
           </div>
         </div>
 
@@ -710,6 +692,11 @@ export const VerdictPanel = {
 
       <div class="vd-focus-decide">
         <div class="vd-focus-sec">③ 你的裁决 <span class="vd-chip-sub">「无法判定/未发酵/被覆盖」不计入命中率</span></div>
+        <div v-if="isGuarded(focusEntry)" class="vd-focus-pending">
+          <template v-if="focusEntry.is_black_swan">🌊 黑天鹅事件：不开启链、不进统计，并已触发熔断保护——黑天鹅时在途重叠的预测与保护期内新建的条目一律标「熔断作废」，直到下一条高影响事件（重大）重新开始。可在下方列表卡片里取消标记。</template>
+          <template v-else>⛔ 熔断作废（黑天鹅{{ circuitByLabel(focusEntry) ? '「' + circuitByLabel(focusEntry) + '」' : '' }}后的在途重叠/保护期新建）：不进统计、不自动裁断，无需也不可裁决。</template>
+        </div>
+        <template v-else>
         <div v-if="!focusEntry.review && focusEntry.status === 'pending'" class="vd-focus-pending">⏳ {{ isTerminal(focusEntry) ? '终局结算窗' : '窗口' }}还没走完：现在裁决算「提前判」，也会计入命中率。不确定的话先拉行情看走势，或等到期再判。</div>
         <div v-if="focusEntry.review && !reReview[focusEntry.id]" class="vd-focus-done">
           已裁决：<strong :style="{ color: reviewMeta(focusEntry.review.human_verdict)[1] }">{{ reviewMeta(focusEntry.review.human_verdict)[0] }}</strong>
@@ -750,6 +737,7 @@ export const VerdictPanel = {
             </div>
           </template>
         </template>
+        </template>
       </div>
     </div>
 
@@ -765,6 +753,8 @@ export const VerdictPanel = {
         <div class="vd-chip">未发酵<strong>{{ summary.unfermented || 0 }}</strong></div>
         <div class="vd-chip">被覆盖<strong>{{ summary.superseded || 0 }}</strong></div>
         <div v-if="summary.deprecated" class="vd-chip">已废弃（不计统计）<strong>{{ summary.deprecated }}</strong></div>
+        <div v-if="summary.black_swan" class="vd-chip">黑天鹅（不计统计）<strong>{{ summary.black_swan }}</strong></div>
+        <div v-if="summary.circuit_breaker" class="vd-chip">熔断作废（不计统计）<strong>{{ summary.circuit_breaker }}</strong></div>
         <div v-for="g in statGroups" :key="'hr-' + g.key" class="vd-chip vd-chip-rate">{{ g.label }}命中率<strong>{{ hitRateOf(g.stat) }}</strong><span class="vd-chip-sub">{{ rateSubOf(g.stat) }}</span></div>
       </div>
 
@@ -861,77 +851,18 @@ export const VerdictPanel = {
       <button class="vd-mini-btn" @click="restoreAll">↺ 恢复全部隐藏</button>
     </div>
 
-    <div v-for="g in groups" :key="g.key" class="vd-group" :class="{ 'vd-story': g.multi }">
-      <div v-if="g.multi" class="vd-story-head" @click="toggleGroup(g.key)">
-        <span class="vd-caret" :class="{ 'vd-caret-open': groupOpen[g.key] !== false }">▸</span>
-        <span class="vd-story-title">🔗 事件链 · {{ g.list.length }} 条讲同一件事</span>
-        <span v-if="groupTopics(g)" class="vd-story-topics">{{ groupTopics(g) }}</span>
-        <span class="vd-story-range">{{ day(g.list[0].created_at) }} → {{ day(g.list[g.list.length - 1].created_at) }}</span>
-        <span v-if="g.dueCount" class="vd-story-due">{{ g.dueCount }} 条待裁决</span>
-        <span class="vd-story-spacer"></span>
-        <button class="vd-mini-btn" @click.stop="toggleGroupCards(g)">{{ groupAllOpen(g) ? '收起全部' : '展开全部' }}</button>
-      </div>
-      <div v-if="g.multi && g.plan" class="vd-story-plan">
-        <span class="vd-story-plan-item"><i>链级方向</i><verdict-badge :value="g.plan.direction"></verdict-badge></span>
-        <span class="vd-story-plan-item"><i>合成幅度</i><b>{{ (g.plan.magnitude && g.plan.magnitude.text) || g.plan.reason || '未给合法幅度区间' }}</b></span>
-        <span class="vd-story-plan-item"><i>最晚结算</i><b>{{ g.plan.due_at ? day(g.plan.due_at) : '—' }}</b></span>
-        <span class="vd-story-plan-item"><i>合成规则</i><b class="vd-story-plan-rule">{{ g.plan.rule_text || '—' }}</b></span>
-      </div>
-      <div v-if="g.multi" class="vd-story-combined" :class="{ 'vd-story-combined-empty': !g.combined }">🧩 合成看法：<template v-if="g.combined">{{ g.combined }}<span v-if="g.combinedSource" class="vd-story-combined-src">（来源 {{ g.combinedSource.date }} 条目）</span></template><template v-else>未生成</template></div>
-
-      <div v-show="!g.multi || groupOpen[g.key] !== false" class="vd-story-body">
-      <!-- 事件集共用表：链接了就是一个事件集，行情证据不再每卡各显各的，统一在这张表拉取/对照 -->
-      <details v-if="g.multi" class="vd-set vd-set-details">
-        <summary class="vd-set-head">📈 事件集行情对账表 · {{ g.list.length }} 条事件 × 窗口 <span class="vd-chip-sub">点开拉取 / 对照</span></summary>
-        <div class="vd-set-scroll">
-        <table class="vd-set-table">
-          <thead><tr><th>事件</th><th>窗口</th><th>当时预期</th><th>实际怎么走</th><th>区间对照</th><th>操作</th></tr></thead>
-          <tbody>
-            <tr v-for="r in setRows(g)" :key="r.e.id + '-' + r.b.key" :class="{ 'vd-set-row-ferment': r.b.key === 'fermentation' }">
-              <td v-if="r.span" class="vd-set-event" :rowspan="r.span">
-                <div class="vd-set-event-head">
-                  <span class="vd-set-day">{{ day(r.e.created_at) }}</span>
-                  <verdict-badge :value="r.e.verdict"></verdict-badge>
-                  <b class="vd-set-event-topic">{{ r.e.topic || '新闻研判' }}</b>
-                </div>
-                <div v-if="newsHead(r.e, 46)" class="vd-set-event-sub">{{ newsHead(r.e, 46) }}</div>
-              </td>
-              <td>{{ r.b.title }}<span v-if="r.b.sub" class="vd-chip-sub"> · {{ r.b.sub }}</span></td>
-              <td class="vd-set-mag">{{ fmtRange((r.e.star50_impact || {}).magnitude_pct) }}</td>
-              <td>
-                <template v-if="refState(r.b.ref) === 'ok'">
-                  <span class="vd-price-num" :class="(r.b.ref.change_pct || 0) > 0 ? 'vd-price-up' : 'vd-price-down'">{{ fmtPct(r.b.ref.change_pct) }}%</span>
-                  <span v-if="r.b.ref.data_source === 'mock'" class="vd-src vd-src-mock">模拟</span>
-                  <span v-else-if="r.b.ref.data_source === 'user_feed'" class="vd-src vd-src-feed">每日数据</span>
-                  <div class="vd-chip-sub">{{ day(r.b.ref.base_date) }} → {{ day(r.b.ref.last_date) }} · 覆盖 {{ r.b.ref.trading_days_covered }}/{{ r.b.ref.horizon_days }} {{ r.b.unit }}<span v-if="!winComplete(r.b.ref)" class="vd-evi-warn"> · 窗口未走完</span></div>
-                </template>
-                <span v-else class="vd-price-na">{{ r.b.ref ? (r.b.ref.reason || '不可用') : '尚未拉取' }}</span>
-              </td>
-              <td>
-                <span v-if="(r.b.ref || {}).magnitude_check" :style="{ color: r.b.ref.magnitude_check.in_range ? 'var(--ok)' : 'var(--warn)' }">{{ r.b.ref.magnitude_check.in_range ? '✅ 落在区间' : '⚠️ 偏差 ' + r.b.ref.magnitude_check.deviation_pp + 'pp' }}</span>
-                <span v-else class="vd-chip-sub">—</span>
-              </td>
-              <td><button class="vd-mini-btn" :class="{ 'vd-mini-primary': !((r.b.ref || {}).available) }" :disabled="busy[r.e.id]" @click="fetchPriceRef(r.e.id, r.b.phase)">{{ fetching[r.b.busyKey] ? '⏳ 拉取中...' : ((r.b.ref || {}).available ? '刷新行情' : r.b.btn) }}</button></td>
-            </tr>
-          </tbody>
-        </table>
-        </div>
-      </details>
-      <template v-for="e in g.nodes" :key="e.id">
-      <div v-if="e.edge" class="vd-edge" :style="{ '--vd-edge-color': e.edge.color }">
-        <span class="vd-edge-rail"></span>
-        <span class="vd-edge-tag">{{ e.edge.tag }}</span>
-        <span class="vd-edge-reason">{{ e.edge.reason || '未给关系说明' }}</span>
-        <span v-if="e.edge.branch" class="vd-edge-branch">↳ 接 {{ e.edge.branch }} 那条（分支，不是上一条）</span>
-      </div>
-      <div :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due' && !e.review, 'vd-card-reviewed': !!e.review, 'vd-card-deprecated': e.status === 'deprecated', 'vd-card-open': cardOpen[e.id], 'vd-card-focus': focusId === e.id }">
+    <div v-for="e in orderedEntries" :key="e.id" :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due' && !e.review && !isGuarded(e), 'vd-card-reviewed': !!e.review, 'vd-card-deprecated': e.status === 'deprecated', 'vd-card-open': cardOpen[e.id], 'vd-card-focus': focusId === e.id, 'vd-card-guarded': isGuarded(e) }">
       <div class="vd-card-head" @click="toggleCard(e.id)">
         <span class="vd-caret" :class="{ 'vd-caret-open': cardOpen[e.id] }">▸</span>
         <verdict-badge :value="e.verdict"></verdict-badge>
         <span class="vd-card-title" :title="eventName(e)">{{ eventName(e) }}</span>
+        <span v-if="e.is_black_swan" class="vd-v3-badge vd-v3-swan" title="黑天鹅：全球性/全行业系统性冲击，不开启链、不进统计，并触发熔断保护">🌊 黑天鹅</span>
+        <span v-else-if="e.circuit_breaker" class="vd-v3-badge vd-v3-circuit" title="熔断作废：黑天鹅时在途重叠或保护期内新建，不进统计、不自动裁断">⛔ 熔断作废</span>
+        <span v-else-if="e.chain_start" class="vd-v3-badge vd-v3-start" title="链起点：高影响（重大）事件开启一条独立预测链">⛓ 链起点</span>
         <span v-if="e.status === 'deprecated'" class="vd-status vd-status-deprecated" title="已废弃：保留原始记录，不计入任何统计、不自动裁断、不注入分析">🗑 已废弃</span>
         <template v-else>
           <span v-if="e.review" class="vd-card-result" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
+          <span v-else-if="isGuarded(e)" class="vd-v3-guard-tag">{{ e.is_black_swan ? '不计统计' : '不计统计 · 已作废' }}</span>
           <span v-else class="vd-status" :class="'vd-status-' + e.status">{{ STATUS_MAP[e.status] || e.status }}</span>
           <span v-if="e.review && e.review.machine_confirmed" class="vd-machine-tag" title="人工一键确认了机器预裁决建议">🤖 机器预裁已确认</span>
         </template>
@@ -940,6 +871,8 @@ export const VerdictPanel = {
           <button class="vd-mini-btn vd-card-restore" title="恢复这条研判：摘掉废弃标记，重新进入统计与裁断流程" :disabled="busy[e.id]" @click.stop="restoreDeprecated(e.id)">↺ 恢复</button>
         </template>
         <template v-else>
+          <button v-if="e.is_black_swan" class="vd-mini-btn vd-card-swan-off" title="取消黑天鹅标记：熔断保护随之解除，相关条目恢复参与统计" :disabled="busy[e.id]" @click.stop="unmarkBlackSwan(e.id)">🌊 取消黑天鹅</button>
+          <button v-else class="vd-mini-btn vd-icon-btn vd-card-swan" title="标记黑天鹅（全球性/全行业系统性冲击）：不开启链、不进统计，并对在途重叠与保护期内条目触发熔断作废" @click.stop="openBlackSwan(e.id)">🌊</button>
           <button class="vd-mini-btn vd-icon-btn vd-card-deprecate" title="废弃这条卡片：前期调试试错样本不再计入统计，保留原记录可恢复" @click.stop="openDeprecate(e.id)">🗑</button>
           <button class="vd-mini-btn vd-icon-btn vd-card-hide" title="隐藏这条卡片：不再出现在列表与裁决流，列表上方可一键恢复；不影响台账与命中率" @click.stop="hideCard(e.id)">✕</button>
         </template>
@@ -964,16 +897,21 @@ export const VerdictPanel = {
         <button class="btn btn-secondary btn-xs" :disabled="busy[e.id]" @click.stop="confirmDeprecate(e.id)">确认废弃</button>
         <button class="vd-mini-btn" @click.stop="cancelDeprecate(e.id)">取消</button>
       </div>
+      <div v-if="swanForm[e.id] !== undefined" class="vd-discard-row vd-swan-row" @click.stop>
+        <input class="input" v-model="swanForm[e.id]" placeholder="黑天鹅依据（可选）：为何是全球性/全行业系统性冲击" @keyup.enter="confirmBlackSwan(e.id)" />
+        <button class="btn btn-secondary btn-xs" :disabled="busy[e.id]" @click.stop="confirmBlackSwan(e.id)">确认标记黑天鹅</button>
+        <button class="vd-mini-btn" @click.stop="cancelBlackSwan(e.id)">取消</button>
+      </div>
       <div v-if="!cardOpen[e.id]" class="vd-card-sub">
         <span v-if="magShort(e)" class="vd-card-mag" :style="{ color: magShort(e).color }" :title="magShort(e).title">{{ magShort(e).text }}</span>
         <span>🗓 {{ day(e.created_at) }} 研判 → {{ day(adjDue(e)) }} {{ isTerminal(e) ? '终局到期' : '到期' }}</span>
-        <span v-if="!e.review && e.status !== 'deprecated'" class="vd-due-left">{{ dueText(e) }}</span>
+        <span v-if="!e.review && e.status !== 'deprecated' && !isGuarded(e)" class="vd-due-left">{{ dueText(e) }}</span>
         <span v-if="machineShort(e)" class="vd-card-machine" :style="{ color: machineShort(e).color }" :title="(machineOf(e) || {}).reason">{{ machineShort(e).text }}</span>
         <span v-if="priceShort(e)" class="vd-card-price" :class="priceShort(e).up ? 'vd-price-up' : 'vd-price-down'">{{ priceShort(e).text }}<template v-if="priceShort(e).mock"> · 模拟</template></span>
-        <span v-if="!isTerminal(e) && e.fermentation && !e.review && e.ferment_days_left != null" class="vd-card-ferment">🌱 发酵窗{{ fermentText(e) }}</span>
+        <span v-if="!isTerminal(e) && e.fermentation && !e.review && !isGuarded(e) && e.ferment_days_left != null" class="vd-card-ferment">🌱 发酵窗{{ fermentText(e) }}</span>
         <span v-if="e.chain" class="vd-card-chain">🔗 {{ chainMeta(e.chain.relation)[0] }}前情 <button class="vd-link" @click.stop="jumpTo(e.chain.related_verdict_id)">{{ entryLabelById(e.chain.related_verdict_id) }}</button></span>
-        <span v-else-if="linkedIds.has(e.id)" class="vd-card-chain vd-card-chain-muted" title="前情那条把它记为后续事件；展开卡片或事件链组头可看关系">🔗 已在事件链</span>
-        <button v-else-if="e.status !== 'deprecated' && !linkForm[e.id]" class="vd-chain-cta vd-card-link-cta" title="两条新闻讲同一件事的进展？关联成一条故事线" @click.stop="openLink(e.id)">🔗 关联前情</button>
+        <span v-else-if="linkedIds.has(e.id)" class="vd-card-chain vd-card-chain-muted" title="其他研判在「前情」中引用了这条（关系仅作说明，不合并预测带）">🔗 已关联其他研判</span>
+        <button v-else-if="e.status !== 'deprecated' && !linkForm[e.id]" class="vd-chain-cta vd-card-link-cta" title="这条是某条旧研判的后续？关联前情作文字说明（不合并预测带）" @click.stop="openLink(e.id)">🔗 关联前情</button>
         <span class="vd-card-crit">{{ isTerminal(e) ? '🏁' : '🎯' }} {{ oneLine(adjCriteria(e)) || '口径未给，详情里可补' }}</span>
       </div>
 
@@ -982,6 +920,8 @@ export const VerdictPanel = {
         <span>🗑 已废弃（{{ (e.deprecated || {}).deprecated_at || '' }}）{{ (e.deprecated || {}).reason ? '：' + e.deprecated.reason : '（未填原因）' }} · 保留原始记录，不计入任何统计、不自动补行情/机器裁断、不注入分析</span>
         <button class="vd-mini-btn" :disabled="busy[e.id]" @click.stop="restoreDeprecated(e.id)">↺ 恢复</button>
       </div>
+      <div v-if="e.is_black_swan" class="vd-guard-note vd-swan-note">🌊 黑天鹅（{{ (e.black_swan || {}).source === 'human' ? '人工标记' : 'LLM 判定' }} · {{ (e.black_swan || {}).marked_at || '' }}）{{ (e.black_swan || {}).reason ? '：' + e.black_swan.reason : '（未填依据）' }} · 不开启链、不进统计；已触发熔断保护（在途重叠与保护期内新条目作废，直到下一条高影响事件）</div>
+      <div v-if="e.circuit_breaker" class="vd-guard-note vd-circuit-note">⛔ 熔断作废：受黑天鹅「{{ circuitByLabel(e) || '—' }}」熔断保护（在途重叠或保护期内新建），不进统计、不自动裁断、不注入分析</div>
       <!-- 编号分段手风琴：①当时怎么判默认展开，②行情证据/③技术明细/④裁决与改窗口按需展开（信息减负，数据都在） -->
       <div class="vd-sec">
         <div class="vd-sec-head" @click="toggleSec(e.id, 'verdict')">
@@ -996,7 +936,7 @@ export const VerdictPanel = {
       <div class="vd-meta">
         研判于 {{ day(e.created_at) }} · 标的 {{ e.target_name || '无明确标的' }}<template v-if="e.ts_code"> <code>{{ e.ts_code }}</code></template>
         · <template v-if="isTerminal(e)">终局窗 {{ (e.fermentation || {}).horizon_days || 90 }} 自然日 · 到期 <code>{{ adjDue(e) || '' }}</code></template><template v-else>窗口 {{ (e.verification || {}).horizon_days || 5 }} {{ (e.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 <code>{{ e.due_at || '' }}</code></template>
-        <template v-if="!e.review"> · <span class="vd-due-left">{{ dueText(e) }}</span></template>
+        <template v-if="!e.review && !isGuarded(e)"> · <span class="vd-due-left">{{ dueText(e) }}</span></template>
         <template v-if="e.materiality && e.materiality.score != null"> · 重大性 <strong>{{ e.materiality.score }}/{{ e.materiality.threshold }}</strong></template>
         <template v-if="e.degraded"> · <span style="color:var(--warn)">降级解析</span></template>
         <div class="vd-meta-sub">
@@ -1043,9 +983,6 @@ export const VerdictPanel = {
           <span class="vd-chip-sub">行情只作证据 · 裁决在④段或工作台</span>
         </div>
         <div v-show="secIsOpen(e.id, 'action')" class="vd-sec-body">
-      <!-- 事件集内行情证据已并入组顶共用表，卡片内不重复渲染；单条组保持原样 -->
-      <div v-if="g.multi" class="vd-set-pointer">📈 本条行情证据已并入组顶「事件集共用表」（{{ day(e.created_at) }} 那几行），拉取/刷新直接在表内操作。</div>
-      <template v-else>
       <!-- 行情参考按口径排序：终局条目先看终局窗（主口径，做幅度对照），短期反应窗降为过程观察 -->
       <div v-for="b in evidenceBlocks(e)" :key="b.key" class="vd-price" :class="{ 'vd-price-ferment': b.key === 'fermentation' }">
         <div v-if="fetching[b.busyKey]" class="vd-busy">⏳ 正在拉取{{ b.title }}科创50指数行情...</div>
@@ -1083,14 +1020,13 @@ export const VerdictPanel = {
           <button class="btn btn-secondary btn-xs" style="margin-top:6px" :disabled="busy[e.id]" @click="fetchPriceRef(e.id, b.phase)">{{ b.ref ? '重试拉取' : b.btn }}</button>
         </template>
       </div>
-      </template>
         </div>
       </div>
 
       <div class="vd-sec">
         <div class="vd-sec-head" @click="toggleSec(e.id, 'tech')">
-          <span class="vd-caret" :class="{ 'vd-caret-open': secIsOpen(e.id, 'tech') }">▸</span>③ 技术明细 · 事件链
-          <span class="vd-chip-sub">手段构成 / 幅度流水线 / 关联前情，按需展开</span>
+          <span class="vd-caret" :class="{ 'vd-caret-open': secIsOpen(e.id, 'tech') }">▸</span>③ 技术明细 · 事件关系
+          <span class="vd-chip-sub">手段构成 / 幅度流水线 / 前情后续说明，按需展开</span>
         </div>
         <div v-show="secIsOpen(e.id, 'tech')" class="vd-sec-body">
       <div class="vd-meta">
@@ -1127,15 +1063,15 @@ export const VerdictPanel = {
       </template>
       <div v-else class="vd-chip-sub">建档时未记录手段明细（旧版）——新建档会自动带上权重与各手段得分。</div>
 
-      <div class="vd-body-sec">🔗 事件链 <span class="vd-chip-sub">同一件事的进展串成一条故事线</span></div>
-      <!-- 事件链：前情关联与后续事件（增强/削弱/覆盖/独立）+ 手动关联兜底 -->
+      <div class="vd-body-sec">🔗 事件关系 <span class="vd-chip-sub">前情/后续/综合看法仅作文字说明，不参与预测带计算（v3 不再跨事件合成）</span></div>
+      <!-- 事件关系：前情/后续/综合看法仅作文字说明（v3 每条研判独立成带，不按关系合成）+ 手动关联兜底 -->
       <div v-if="e.chain || (e.chain_links && e.chain_links.length)" class="vd-chain">
         <div v-if="e.chain" class="vd-chain-row">🔗 前情：
           <span class="vd-chain-tag" :style="{ color: chainMeta(e.chain.relation)[1], borderColor: chainMeta(e.chain.relation)[1] }">{{ chainMeta(e.chain.relation)[0] }}</span>
           <button class="vd-link" @click="jumpTo(e.chain.related_verdict_id)">{{ entryLabelById(e.chain.related_verdict_id) }}</button>
           <span v-if="e.chain.reason" class="vd-chip-sub">{{ e.chain.reason }}</span>
           <button class="vd-toggle" title="解除本条与前情的关联（不影响裁决与命中率）" :disabled="busy[e.id]" @click="unlink(e.id)">解除关联</button>
-          <div v-if="e.chain.combined_view" class="vd-chain-combined">合成看法：{{ e.chain.combined_view }}</div>
+          <div v-if="e.chain.combined_view" class="vd-chain-combined">综合看法：{{ e.chain.combined_view }}</div>
         </div>
         <div v-for="l in (e.chain_links || [])" :key="l.id" class="vd-chain-row">后续事件：
           <span class="vd-chain-tag" :style="{ color: chainMeta(l.relation)[1], borderColor: chainMeta(l.relation)[1] }">{{ chainMeta(l.relation)[0] }}</span>
@@ -1144,8 +1080,8 @@ export const VerdictPanel = {
           <span v-if="l.relation === 'override'" class="vd-chip-sub" style="color:var(--warn)">前事件影响可能被取代，可裁决「被覆盖」</span>
         </div>
       </div>
-      <div v-if="!e.chain && !(e.chain_links || []).length && linkedIds.has(e.id)" class="vd-chain-reverse">🔗 这条已在事件链上：前情那条把它记为后续事件，关系与理由见上方故事线连接段。</div>
-      <button v-if="!e.chain && !linkedIds.has(e.id) && e.status !== 'deprecated' && !linkForm[e.id]" class="vd-chain-cta" title="两条新闻讲同一件事的进展？串成一条故事线，成组查看" @click="openLink(e.id)">🔗 关联前情<span class="vd-chain-cta-sub">这条是某条旧研判的后续？</span></button>
+      <div v-if="!e.chain && !(e.chain_links || []).length && linkedIds.has(e.id)" class="vd-chain-reverse">🔗 其他研判在「前情」中引用了这条（关系仅作文字说明，不参与预测带计算），说明见对方卡片。</div>
+      <button v-if="!e.chain && !linkedIds.has(e.id) && e.status !== 'deprecated' && !linkForm[e.id]" class="vd-chain-cta" title="这条是某条旧研判的后续？关联前情作文字说明（不合并预测带）" @click="openLink(e.id)">🔗 关联前情<span class="vd-chain-cta-sub">这条是某条旧研判的后续？</span></button>
       <div v-else-if="linkForm[e.id]" class="vd-chip-sub">⬆ 关联表单已在本条卡片顶部打开</div>
         </div>
       </div>
@@ -1157,7 +1093,7 @@ export const VerdictPanel = {
         </div>
         <div v-show="secIsOpen(e.id, 'misc')" class="vd-sec-body">
       <!-- 改窗口：终局条目终局结算窗固定 30 自然日，旧条目改短期反应窗（1-60） -->
-      <div v-if="e.status !== 'deprecated'" class="vd-review">
+      <div v-if="e.status !== 'deprecated' && !isGuarded(e)" class="vd-review">
         <template v-if="e.review && !reReview[e.id]">
           <div class="vd-review-done">人工裁决：<span class="vd-review-verdict" :style="{ color: reviewMeta(e.review.human_verdict)[1] }">{{ reviewMeta(e.review.human_verdict)[0] }}</span>
             <span v-if="e.review.machine_confirmed" class="vd-machine-tag">🤖 机器预裁已确认</span>
@@ -1191,7 +1127,8 @@ export const VerdictPanel = {
 
       <!-- 改窗口：终局条目终局结算窗固定 30 自然日，旧条目改短期反应窗（1-60） -->
       <div v-if="e.status === 'deprecated'" class="vd-chip-sub vd-deprecated-hint">🗑 已废弃：不参与裁决与统计，需要时点卡片右上「↺ 恢复」。</div>
-      <template v-if="!e.review && e.status !== 'deprecated'">
+      <div v-if="e.status !== 'deprecated' && isGuarded(e)" class="vd-guard-note">{{ e.is_black_swan ? '🌊 黑天鹅 / 熔断作废条目不参与裁决与统计。' : '⛔ 熔断作废条目不参与裁决与统计。' }}</div>
+      <template v-if="!e.review && e.status !== 'deprecated' && !isGuarded(e)">
         <div class="vd-form">
           <span class="vd-form-label">{{ isTerminal(e) ? '改终局窗' : '改窗口' }}</span>
           <input class="input vd-days" type="number" :min="isTerminal(e) ? 30 : 1" :max="isTerminal(e) ? 30 : 60" v-model="forms[e.id].days" />
@@ -1223,9 +1160,6 @@ export const VerdictPanel = {
       </div>
       </div>
       </div>
-    </div>
-    </template>
-    </div>
     </div>
   </div>`,
 };

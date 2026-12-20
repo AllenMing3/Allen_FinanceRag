@@ -959,6 +959,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 8. 概率诚实：p_hit/p_big_move 与证据强度、幅度区间自洽，没有为了好看写高，也没有用 0.5 敷衍
 9. 利空不降档：利空/负面新闻的 verdict_grade 与幅度区间与同等硬度的利好用同一标尺，没有因措辞保守或方向偏空而自动降档、缩区间或贴 0
 10. 重大性自主判断：materiality_view 不依赖规则分（is_material + 诚实的 confidence + 具体事实 basis），并用 key_terms/key_numbers 标出从原文挑出的关键实体与关键数字及分量理由（逐字来自原文，不要硬凑）；判重大且写 high 时必须给出可复核的事实依据，没有就不要写 high
+11. 黑天鹅诚实：只有全球性/全行业系统性冲击（全球金融危机/全面贸易战/全球疫情/系统性流动性或监管冲击）才把 black_swan.is_black_swan 标 true；普通行业/公司/单一地区政策事件一律 false（或 null）——误标会触发熔断保护、作废在途预测，代价高，宁可不标
 </self_check>
 
 <output_schema>
@@ -1032,7 +1033,11 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   "trend_view": {
     "stance": "pullback 或 reversal 或 uncertain",
     "basis": "1句判别依据：只用系统已提供的数据（两市成交额放缩量/自身量能/近20日涨幅/外盘方向）与新闻本身，禁止编造下跌家数/个股关键位等未提供数据"
-  } 或 null（仅行情分档=单边上涨且本条为利空/回调信号时填；up 市利好/中性及其他行情一律 null）
+  } 或 null（仅行情分档=单边上涨且本条为利空/回调信号时填；up 市利好/中性及其他行情一律 null）,
+  "black_swan": {
+    "is_black_swan": true 或 false,
+    "reason": "1句判定依据：为何是全球性/全行业系统性冲击；不是黑天鹅时填空字符串"
+  }
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
 - materiality_view.key_terms 与 key_numbers 各 0-4 条：由你语义判断哪些词/数字真正决定本条的重大性（不套固定词表或数字阈值），term/value 必须原文逐字出现（程序逐字核验，编造或改写的会丢弃），挑不出来就空数组
@@ -1047,7 +1052,10 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   up 市利好/中性及其他行情（常规/单边下跌/数据不足）一律 null（利好条填了会污染回调判别胜率统计）
 - chain_relation 回答本事件与在途重大事件的关系：reinforce(增强前事件影响)/weaken(削弱)/override(覆盖，前事件影响被本事件取代)/independent(虽相关但影响独立)；
   注入列表是观察期内全部在途事件（未经规则预筛，可能与本事件无关）：只在确有增强/削弱/覆盖关系时关联，无关的判 independent 或不输出；
-  在途列表为空时输出 null；combined_view 给串联后的合成看法，不要求精确数字，禁止编造前事件不存在的信息
+  在途列表为空时输出 null；combined_view 给综合看法（纯文字说明，不参与预测带计算），不要求精确数字，禁止编造前事件不存在的信息
+- black_swan 答「本条是否全球性/全行业系统性冲击」：只有全球金融危机/全面贸易战或制裁/全球性疫情/系统性流动性或监管冲击才标 is_black_swan=true；
+  普通行业级/公司级/单一地区政策事件一律 false（或 null），不确定就不标；
+  黑天鹅本身不开启新预测链、不参与战绩统计，且会触发熔断保护（在途与熔断期内预测作废不计命中率），误标代价高
 - criteria 必须具体可核对（如"看Q3财报营收是否兑现30%增长""看5个交易日内股价是否上行"），禁止写"观察市场反应""持续关注"这类空话
 - target 必须是新闻原文中出现的公司名；行业/政策类无明确标的时填空字符串
 - next_node 是本次判断完成后「下一个重要节点」，只给一个：选最近且最能改变本次判断的那个

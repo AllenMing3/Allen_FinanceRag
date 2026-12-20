@@ -35,6 +35,11 @@ class VerdictDeprecateRequest(BaseModel):
     reason: str = ""
 
 
+class VerdictBlackSwanRequest(BaseModel):
+    """人工标记黑天鹅（全球性/全行业系统性冲击）：本身不进统计，并触发熔断保护。"""
+    reason: str = ""
+
+
 class VerdictChainLinkRequest(BaseModel):
     """人工关联事件链：本条 → 前情条目（机器漏连时人补上）。"""
     related_verdict_id: str

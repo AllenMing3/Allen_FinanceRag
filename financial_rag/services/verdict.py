@@ -12,6 +12,11 @@ state 层"可删"会丢证据。单文件 JSON dict + RLock + 原子写，与 kb
 status 不落盘，读取时派生（reviewed / due / pending / deprecated），避免状态漂移。
 废弃（deprecated）是人工数据治理标记：保留原记录与证据，但不进任何统计、
 不自动补行情/机器裁断、不注入分析与同资料去重；可恢复。
+v3 单事件链模型（2026-12）：每条研判是独立事件影响段，不再跨事件合成链级目标带；
+高影响事件（verdict_grade=major）为链起点 chain_start，下一个高影响事件开启下一条链；
+黑天鹅（全球性/全行业系统性冲击，LLM 判定或人工标记）本身不开启链、不进统计，
+并触发熔断保护（黑天鹅时在途重叠 + 熔断期内新建条目标 circuit_breaker 熔断作废），
+熔断作废条目不进统计/不自动裁断/不注入分析，直到下一条高影响事件重启。
 """
 import os
 import json
@@ -237,6 +242,89 @@ def _win_complete(ref: dict) -> bool:
     return (ref.get("trading_days_covered") or 0) >= (ref.get("horizon_days") or 0)
 
 
+# ---------------------------------------------------------------------------
+# v3 单事件链模型 + 黑天鹅熔断保护（2026-12，取代 v2 多事件链合成）
+# ---------------------------------------------------------------------------
+# 1) 每条研判是独立事件影响段：只按自身窗口/锚点/幅度画自己的预测带，不跨事件求和、
+#    不重定锚、不乘关系权重；chain_relation（接前情/原因/combined_view）仅保留为文字说明；
+# 2) 链起点 chain_start：verdict_grade == "major" 且未被排除；下一个高影响事件开启下一条链，
+#    窗口有时间交集即两条链并行，无交集则前一条到期正常结束；中低影响各自成带不标记；
+# 3) 黑天鹅（全球性/全行业系统性冲击，LLM 判定或人工标记）：本身不开启链、不参与统计；
+# 4) 熔断保护（派生，不落盘）：黑天鹅时刻 D 起熔断，直到下一条高影响事件（major 且非废弃/
+#    非黑天鹅、建于 D 之后）重新开启；黑天鹅时在途（未裁决且自身裁决窗到期日 >= D）与熔断
+#    期内新建的条目标 circuit_breaker（熔断作废，circuit_breaker_by 记黑天鹅 id），不进任何
+#    统计/裁断/注入；多黑天鹅取并集。
+
+def _is_black_swan(entry: dict) -> bool:
+    """黑天鹅标记判定：black_swan 为对象且 is_black_swan 为真。"""
+    bs = entry.get("black_swan")
+    return bool(isinstance(bs, dict) and bs.get("is_black_swan"))
+
+
+def _compute_guards(entries: list) -> None:
+    """给条目原地写入 v3 派生标记：is_black_swan / circuit_breaker / circuit_breaker_by / chain_start。
+
+    纯派生不落盘；只增不减（已标 True 的熔断作废对子集重算保持粘性），可重复调用。
+    """
+    swans = sorted(
+        [e for e in entries if _is_black_swan(e) and not e.get("deprecated")],
+        key=lambda e: (str(e.get("created_at") or ""), str(e.get("id") or "")),
+    )
+    for e in entries:
+        e["is_black_swan"] = _is_black_swan(e)
+        e["circuit_breaker"] = bool(e.get("circuit_breaker")) and not e["is_black_swan"]
+        e["circuit_breaker_by"] = e.get("circuit_breaker_by") or ""
+    for s in swans:
+        d_ts = str(s.get("created_at") or "")
+        d_day = d_ts[:10]
+        # 重启点：最早一条建于黑天鹅之后的 non-deprecated/non-black-swan 高影响事件
+        restart_ts = None
+        for e in entries:
+            if e is s or e.get("deprecated") or _is_black_swan(e):
+                continue
+            if e.get("verdict_grade") != "major":
+                continue
+            ts = str(e.get("created_at") or "")
+            if ts > d_ts and (restart_ts is None or ts < restart_ts):
+                restart_ts = ts
+        for e in entries:
+            if e is s or e.get("deprecated") or _is_black_swan(e):
+                continue
+            ts = str(e.get("created_at") or "")
+            due = (_adjudicate_due(e) or "")[:10]
+            # (a) 黑天鹅时在途：建于 D 之前、未裁决、自身裁决窗到期日 >= D（窗与 D 重叠）
+            in_flight = bool(due) and ts < d_ts and not e.get("review") and due >= d_day
+            # (b) 建于熔断期内：D < created_at < 重启点（无重启则 D 之后全部）
+            in_window = ts > d_ts and (restart_ts is None or ts < restart_ts)
+            if in_flight or in_window:
+                if not e.get("circuit_breaker"):
+                    e["circuit_breaker_by"] = s.get("id") or ""
+                e["circuit_breaker"] = True
+    for e in entries:
+        e["chain_start"] = bool(e.get("verdict_grade") == "major"
+                                and not e.get("deprecated") and not e["is_black_swan"]
+                                and not e.get("circuit_breaker"))
+
+
+def _guarded_view(entries: list) -> list:
+    """浅拷贝 + v3 派生标记（统计/判定用，不污染落盘数据）。"""
+    out = [dict(e) for e in entries]
+    _compute_guards(out)
+    return out
+
+
+def _active_entries(entries: list) -> list:
+    """统计/裁断/注入的有效条目：先补全派生标记，再排除已废弃、黑天鹅、熔断作废。"""
+    if not entries:
+        return []
+    if any("circuit_breaker" not in e for e in entries):
+        entries = _guarded_view(entries)
+    else:
+        _compute_guards(entries)
+    return [e for e in entries
+            if not e.get("deprecated") and not _is_black_swan(e) and not e.get("circuit_breaker")]
+
+
 def machine_suggest(entry: dict) -> dict:
     """机器预裁决建议（纯派生，不落盘）：按已有行情证据 + 预测方向/幅度 + 事件链裁断一次。
 
@@ -247,6 +335,10 @@ def machine_suggest(entry: dict) -> dict:
     """
     if entry.get("deprecated"):
         return {"verdict": None, "reason": "已废弃（不参与统计与机器裁断）", "basis": {}}
+    if _is_black_swan(entry):
+        return {"verdict": None, "reason": "黑天鹅事件（不参与统计与机器裁断）", "basis": {}}
+    if entry.get("circuit_breaker"):
+        return {"verdict": None, "reason": "熔断作废（黑天鹅后保护期内，不参与统计与机器裁断）", "basis": {}}
     if entry.get("review"):
         return {"verdict": None, "reason": "已有人工裁决，不再机器裁断", "basis": {}}
     status = entry.get("status") or derive_status(entry)
@@ -343,7 +435,12 @@ def machine_suggest(entry: dict) -> dict:
 def _decorate(entry: dict, today: str = None) -> dict:
     """给条目附派生字段（不落盘）。"""
     out = dict(entry)
-    out["chain_plan"] = None   # 链级合成结果由 list_entries 全量成组后统一附加
+    out["chain_plan"] = None   # v3：不再跨事件合成链级目标带（关系仅保留文字说明）
+    out["is_black_swan"] = _is_black_swan(entry)
+    out["circuit_breaker"] = False        # 熔断作废由 _compute_guards 全量派生后覆盖
+    out["circuit_breaker_by"] = ""
+    out["chain_start"] = bool(entry.get("verdict_grade") == "major"
+                              and not entry.get("deprecated") and not out["is_black_swan"])
     out["caliber"] = _caliber(entry)
     out["status"] = derive_status(entry, today)
     out["days_left"] = days_left(entry, today)
@@ -358,8 +455,28 @@ def _decorate(entry: dict, today: str = None) -> dict:
     out["terminal_due_at"] = ferment_due if is_terminal else ""
     out["terminal_days_left"] = out["ferment_days_left"] if is_terminal else None
     # 机器预裁决建议（纯派生，不落盘）：到期条目自动裁断一次，人只需确认或改判
-    out["machine_review"] = None if (entry.get("review") or entry.get("deprecated")) else machine_suggest(out)
+    out["machine_review"] = None if (entry.get("review") or entry.get("deprecated")
+                                     or out["is_black_swan"]) else machine_suggest(out)
     return out
+
+
+def _decorate_all(entries: list, today: str = None) -> list:
+    """装饰全量条目并附 v3 派生标记（熔断作废/黑天鹅不保留机器预裁建议）。"""
+    today = today or date.today().strftime("%Y-%m-%d")
+    decorated = [_decorate(e, today) for e in entries]
+    _compute_guards(decorated)
+    for e in decorated:
+        if (e.get("circuit_breaker") or e.get("is_black_swan")) and e.get("machine_review"):
+            e["machine_review"] = None
+    return decorated
+
+
+def _decorate_with_ledger(entry: dict, data: dict, today: str = None) -> dict:
+    """单条装饰 + v3 派生标记：基于全量台账副本派生（熔断/链起点口径与列表一致）。"""
+    for e in _decorate_all(list(data["entries"].values()), today):
+        if e.get("id") == entry.get("id"):
+            return e
+    return _decorate(entry, today)
 
 
 # ---------------------------------------------------------------------------
@@ -384,24 +501,27 @@ def _save_ledger(data: dict, path: str):
 
 
 def get_entry(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
-    """取单条（附派生字段）；不存在返回 {}。"""
+    """取单条（附派生字段与 v3 熔断/链起点标记）；不存在返回 {}。"""
     with _lock:
-        entry = load_ledger(path)["entries"].get(verdict_id)
-    return _decorate(entry) if entry else {}
+        entries = list(load_ledger(path)["entries"].values())
+    today = date.today().strftime("%Y-%m-%d")
+    for e in _decorate_all(entries, today):
+        if e.get("id") == verdict_id:
+            return e
+    return {}
 
 
 def list_entries(status: str = "all", limit: int = 50,
                  path: str = VERDICT_LEDGER_PATH) -> list:
     """按创建时间倒序列出，可按派生状态筛选。
 
-    链级合成结果 chain_plan 由全量台账成组计算后再筛/截断：前端筛选单条时仍能看到
-    完整链的合成结论（口径唯一，前端不再各算一遍）。
+    v3 派生标记（黑天鹅 / 熔断作废 / 链起点）由全量台账统一计算后再筛/截断：
+    熔断期判定依赖全量黑天鹅与重启高影响事件，筛选单条时口径仍一致。
     """
     with _lock:
         entries = list(load_ledger(path)["entries"].values())
     today = date.today().strftime("%Y-%m-%d")
-    decorated = [_decorate(e, today) for e in entries]
-    _attach_chain_plans(decorated)
+    decorated = _decorate_all(entries, today)
     if status in STATUS_ENUM:
         decorated = [e for e in decorated if e["status"] == status]
     decorated.sort(key=lambda e: e.get("created_at", ""), reverse=True)
@@ -456,10 +576,14 @@ def summarize(entries: list) -> dict:
     命中率 = correct/(correct+wrong)，inconclusive/unfermented/superseded 不进分母。
     终局口径（terminal）与旧短期口径（reaction_v1）窗口长度与幅度量级都不同，
     混算命中率、Brier 与幅度中位会失真 → 顶层只给计数，统计一律读 by_caliber。
-    已废弃（deprecated）条目不进任何统计，仅在 deprecated 字段给出条数。
+    已废弃（deprecated）/黑天鹅/熔断作废（circuit_breaker）条目不进任何统计，
+    各自只在计数里单列（deprecated / black_swan / circuit_breaker）。
     """
-    active = [e for e in entries if not e.get("deprecated")]
-    n_deprecated = len(entries) - len(active)
+    active = _active_entries(entries)
+    n_deprecated = sum(1 for e in entries if e.get("deprecated"))
+    n_black_swan = sum(1 for e in entries if not e.get("deprecated") and _is_black_swan(e))
+    n_circuit = sum(1 for e in entries
+                    if not e.get("deprecated") and not _is_black_swan(e) and e.get("circuit_breaker"))
     by_caliber = {cal: _summarize_group([e for e in active if _caliber(e) == cal], cal)
                   for cal in _CALIBERS}
     counts = {"pending": 0, "due": 0, "reviewed": 0}
@@ -476,6 +600,8 @@ def summarize(entries: list) -> dict:
     return {
         "total": len(active),
         "deprecated": n_deprecated,
+        "black_swan": n_black_swan,
+        "circuit_breaker": n_circuit,
         **counts,
         **reviews,
         "review_sources": sources,
@@ -484,7 +610,7 @@ def summarize(entries: list) -> dict:
         "calibration": None,
         "magnitude": None,
         "by_caliber": by_caliber,
-        "note": "命中率/Brier/幅度对账按口径分列（by_caliber.terminal / by_caliber.reaction_v1），不跨口径混算；已废弃条目不进任何统计",
+        "note": "命中率/Brier/幅度对账按口径分列（by_caliber.terminal / by_caliber.reaction_v1），不跨口径混算；已废弃/黑天鹅/熔断作废条目不进任何统计",
     }
 
 
@@ -501,7 +627,7 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
     if entries is None:
         with _lock:
             entries = list(load_ledger(path)["entries"].values())
-    entries = [e for e in entries if not e.get("deprecated")]
+    entries = _active_entries(entries)
 
     devs, biases, widths, actuals = [], [], [], []
     n = n_in = n_mock = n_bias = 0
@@ -579,7 +705,7 @@ def trade_stats(entries: list) -> dict:
     胜率 = hit/(hit+miss)，pending 不进分母；无样本全 None，零编造。
     推荐可能错——落盘就是为了统计胜率，不是投资建议。
     """
-    entries = [e for e in entries if not e.get("deprecated")]
+    entries = _active_entries(entries)
     n_hit = n_miss = n_pending = 0
     for e in entries:
         tc = _price_ref(e).get("trade_check")
@@ -611,7 +737,7 @@ def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
     n 只统计窗口走完且有 magnitude_check 的样本；无样本全 None，零编造。
     人工裁决只锚定终局口径，过程窗没有独立裁决 → 这里只给数据化区间命中率。
     """
-    entries = [e for e in entries if not e.get("deprecated")]
+    entries = _active_entries(entries)
     today = today or date.today().strftime("%Y-%m-%d")
     due_key = "ferment_due_at" if phase == "terminal" else "due_at"
     ref_key = "ferment_price_ref" if phase == "terminal" else "price_ref"
@@ -715,7 +841,7 @@ def means_stats(entries: list) -> dict:
     窗口走完且有 magnitude_check 的样本（快照按口径取，与 magnitude_stats 一致）。
     无样本的比率一律 None，前端灰显「样本不足」，零编造。
     """
-    entries = [e for e in entries if not e.get("deprecated")]
+    entries = _active_entries(entries)
     dims = {d: {} for d in _MEANS_DIMS}
     for e in entries:
         buckets = _means_buckets(e)
@@ -759,7 +885,7 @@ def region_stats(entries: list) -> dict:
     固定行序 domestic→international→unlabeled 便于对比；旧条目无 source_region
     归 unlabeled 单列，不回填国内；无样本比率全 None，零编造。
     """
-    entries = [e for e in entries if not e.get("deprecated")]
+    entries = _active_entries(entries)
     order = ("domestic", "international", "unlabeled")
     buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
                    "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0} for k in order}
@@ -813,7 +939,7 @@ def regime_stats(entries: list) -> dict:
     固定行序 up→range→down→unknown；旧条目无 market_regime 归 unknown 单列不回填；
     无样本比率全 None，零编造。
     """
-    entries = [e for e in entries if not e.get("deprecated")]
+    entries = _active_entries(entries)
     order = ("up", "range", "down", "unknown")
     buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
                    "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0,
@@ -910,7 +1036,7 @@ def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
     if entries is None:
         with _lock:
             entries = list(load_ledger(path)["entries"].values())
-    entries = [e for e in entries if not e.get("deprecated")]
+    entries = _active_entries(entries)
 
     hit_pairs, move_pairs = [], []
     for e in entries:
@@ -1039,9 +1165,7 @@ def find_similar_verdicts(event_type: str, target_name: str = "", news_text: str
         entries = list(load_ledger(path)["entries"].values())
 
     scored = []
-    for e in entries:
-        if e.get("deprecated"):
-            continue
+    for e in _active_entries(entries):
         mat = e.get("materiality") or {}
         if (mat.get("event_type") or "") != et:
             continue
@@ -1087,9 +1211,7 @@ def _base_rate_stats(entries: list, et: str, fingerprint: str, shingles: list,
     """单一口径的同类基率统计（内部用；行情快照按口径取）。"""
     n_total = n_resolved = n_correct = n_actual = n_actual_mock = 0
     pred_abs, act_abs = [], []
-    for e in entries:
-        if e.get("deprecated"):
-            continue
+    for e in _active_entries(entries):
         if ((e.get("materiality") or {}).get("event_type") or "") != et:
             continue
         if _same_material(e, fingerprint, shingles, excerpt):
@@ -1193,8 +1315,8 @@ def find_active_related(news_text: str = "",
 
     today = date.today().strftime("%Y-%m-%d")
     matched = []
-    for e in entries:
-        if e.get("review") or e.get("deprecated"):
+    for e in _active_entries(entries):
+        if e.get("review"):
             continue
         created = (e.get("created_at") or "")[:10]
         if not created or created < cutoff:
@@ -1224,287 +1346,14 @@ def find_active_related(news_text: str = "",
 
 
 # ---------------------------------------------------------------------------
-# 事件链合成（唯一口径：服务端计算，graph.js / verdict.js 只展示）
+# v3 单事件链模型（2026-12）：不再跨事件合成链级目标带
 # ---------------------------------------------------------------------------
-
-# 关系语义（子条目相对前情）：override=以新代旧，前项累计区间作废不计入；
-# reinforce/independent=区间相加；weaken=前项累计区间 × _CHAIN_WEAKEN_DECAY 后相加；
-# 多根（链首/断链根）各自求值后相加。各条幅度是「相对各自建档日锚点」的百分比，
-# 跨期相加为非复利近似（启发式估算），rule_text 如实标注。
-_CHAIN_WEAKEN_DECAY = 0.5
-_CHAIN_PLAN_VERSION = 1
+# 每条研判是独立事件影响段，只按自身窗口/锚点/幅度画自己的预测带（展示层按单条口径
+# anchorOf/targetOf 计算，不再有服务端链级 chain_plan）；chain_relation（接前情/原因/
+# combined_view）仅保留为纯文字说明，不参与计算/分组；黑天鹅/熔断/链起点派生见
+# _compute_guards，人工黑天鹅标记见 mark_black_swan。
 
 
-def _chain_range(entry: dict):
-    """条目自身有符号预期幅度区间 [lo, hi]：bearish 正数取负；缺失/非法/已废弃 → None。"""
-    if entry.get("deprecated"):
-        return None
-    imp = entry.get("star50_impact") or {}
-    raw = imp.get("magnitude_pct")
-    if not isinstance(raw, (list, tuple)) or len(raw) < 2:
-        return None
-    try:
-        lo, hi = float(raw[0]), float(raw[1])
-    except (TypeError, ValueError):
-        return None
-    if not (math.isfinite(lo) and math.isfinite(hi)):
-        return None
-    if imp.get("direction") == "bearish" and lo > 0 and hi > 0:
-        lo, hi = -lo, -hi
-    if lo > hi:
-        lo, hi = hi, lo
-    return [lo, hi]
-
-
-def _chain_relation_of(member_id: str, members: list) -> tuple:
-    """成员相对前情的关系：(relation, reason)。先读自身 chain，反向从组内 chain_links 兜底。"""
-    for m in members:
-        if m.get("id") != member_id:
-            continue
-        c = m.get("chain") or {}
-        rel = c.get("relation") or ""
-        if rel:
-            return rel, c.get("reason") or ""
-        break
-    for p in members:
-        for l in (p.get("chain_links") or []):
-            if isinstance(l, dict) and l.get("id") == member_id:
-                return (l.get("relation") or "independent"), (l.get("reason") or "")
-    return "independent", ""
-
-
-def synthesize_chain(members: list):
-    """把一条事件链合成为一个研判单元（纯函数，不落盘）；成员不足 2 条返回 None。
-
-    所有成员（含 deprecated）参与成组与树结构，但 deprecated 条目贡献按 0 计、
-    不进 counted——已废弃试错样本不影响链结论，同时不因前端过滤而截断链结构。
-    锚点收盘点位 / 目标点位带由前端按链首有效成员换算（点位数不在服务端口径内）。
-    """
-    ms = sorted([m for m in (members or []) if isinstance(m, dict) and m.get("id")],
-                key=lambda m: ((m.get("created_at") or ""), str(m.get("id"))))
-    if len(ms) < 2:
-        return None
-    by_id = {m["id"]: m for m in ms}
-    id_set = set(by_id)
-    parent_of = {}
-    for m in ms:
-        mid = m["id"]
-        rid = ((m.get("chain") or {}).get("related_verdict_id"))
-        if rid and rid != mid and rid in id_set:
-            parent_of[mid] = rid
-            continue
-        for p in ms:
-            if p["id"] != mid and any(isinstance(l, dict) and l.get("id") == mid
-                                      for l in (p.get("chain_links") or [])):
-                parent_of[mid] = p["id"]
-                break
-    children: dict = {}
-    roots = []
-    for m in ms:
-        pid = parent_of.get(m["id"])
-        if pid:
-            children.setdefault(pid, []).append(m)
-        else:
-            roots.append(m)
-    cycle = False
-    if not roots:
-        cycle = True
-        children = {}
-        roots = list(ms)
-    root_ids = {m["id"] for m in roots}
-    superseded = set()
-    own_has: dict = {}
-
-    def visit(m, stack):
-        mid = m["id"]
-        rg = _chain_range(m)
-        own_has[mid] = rg is not None
-        cur = {"lo": rg[0] if rg else 0.0, "hi": rg[1] if rg else 0.0,
-               "ids": [mid] if rg else [], "has": rg is not None}
-        if mid in stack:
-            return cur
-        stack.add(mid)
-        for c in children.get(mid, []):
-            cr = visit(c, stack)
-            rel = _chain_relation_of(c["id"], ms)[0]
-            if rel == "override":
-                for i in cur["ids"]:
-                    superseded.add(i)
-                cur = cr
-            elif rel == "weaken":
-                cur = {"lo": cur["lo"] * _CHAIN_WEAKEN_DECAY + cr["lo"],
-                       "hi": cur["hi"] * _CHAIN_WEAKEN_DECAY + cr["hi"],
-                       "ids": cur["ids"] + cr["ids"], "has": cur["has"] or cr["has"]}
-            else:
-                cur = {"lo": cur["lo"] + cr["lo"], "hi": cur["hi"] + cr["hi"],
-                       "ids": cur["ids"] + cr["ids"], "has": cur["has"] or cr["has"]}
-        stack.discard(mid)
-        return cur
-
-    tot = {"lo": 0.0, "hi": 0.0, "has": False}
-    for r in roots:
-        res = visit(r, set())
-        tot["lo"] += res["lo"]
-        tot["hi"] += res["hi"]
-        tot["has"] = tot["has"] or res["has"]
-
-    lo = round(tot["lo"], 4) if tot["has"] else None
-    hi = round(tot["hi"], 4) if tot["has"] else None
-    if not tot["has"]:
-        direction = "neutral"
-    elif lo >= 0 and hi > 0:
-        direction = "bullish"
-    elif hi <= 0 and lo < 0:
-        direction = "bearish"
-    else:
-        direction = "neutral"
-    conflict = bool(tot["has"] and lo < 0 and hi > 0)
-
-    magnitude = None
-    reason = ""
-    if tot["has"]:
-        if direction == "neutral":
-            band = f"{lo:.2f}% ~ {hi:.2f}%"
-        else:
-            a0, b0 = abs(lo), abs(hi)
-            band = f"{min(a0, b0):.2f}% ~ {max(a0, b0):.2f}%"
-        move = "涨" if direction == "bullish" else ("跌" if direction == "bearish" else "波动")
-        magnitude = {"move": move, "band": band, "text": f"预期{move} {band}"}
-    elif superseded:
-        reason = "链上覆盖后的最新条目未给合法幅度区间，链合成目标带缺席（被覆盖项不再计入，不补造）"
-    else:
-        reason = "链上各条均未给合法幅度区间，链合成目标带缺席（不补造）"
-
-    term_dates, obs_dates = [], []
-    for m in ms:
-        if m.get("deprecated"):
-            continue
-        tt = (m.get("terminal_due_at") or m.get("ferment_due_at") or "")[:10]
-        to = (m.get("due_at") or "")[:10]
-        if tt:
-            term_dates.append(tt)
-        if to:
-            obs_dates.append(to)
-    due_at = max(term_dates) if term_dates else (min(obs_dates) if obs_dates else "")
-    kind = "terminal" if term_dates else ("observation" if obs_dates else "")
-
-    # 合成看法：链上最新一条非空 combined_view（不沿用已废弃条目的旧看法）；附来源条目便于前端诚实例注
-    combined_view, combined_source = "", None
-    for m in reversed(ms):
-        if m.get("deprecated"):
-            continue
-        cv = str(((m.get("chain") or {}).get("combined_view")) or "").strip()
-        if cv:
-            combined_view = cv
-            combined_source = {"id": m["id"], "date": (m.get("created_at") or "")[:10]}
-            break
-
-    topics = []
-    active_ms = [m for m in ms if not m.get("deprecated")]
-    for m in active_ms:
-        t = (m.get("topic") or "").strip()
-        if t and t not in topics:
-            topics.append(t)
-    if not topics:
-        topics = [((active_ms or ms)[-1].get("topic") or "事件链").strip()]
-    title = " / ".join(topics[:4])
-
-    node_info = {}
-    rel_count = {"override": 0, "reinforce": 0, "weaken": 0, "independent": 0}
-    for m in ms:
-        mid = m["id"]
-        rel, rel_reason = _chain_relation_of(mid, ms)
-        is_root = mid in root_ids
-        if not is_root and rel in rel_count:
-            rel_count[rel] += 1
-        node_info[mid] = {
-            "rel": rel, "reason": rel_reason, "root": is_root,
-            "overridden": mid in superseded, "deprecated": bool(m.get("deprecated")),
-            "has_range": bool(own_has.get(mid)), "range": _chain_range(m),
-        }
-    counted = [m["id"] for m in active_ms
-               if m["id"] not in superseded and own_has.get(m["id"])]
-    overridden_count = sum(1 for m in ms if m["id"] in superseded)
-    deprecated_count = len(ms) - len(active_ms)
-
-    rule_parts = []
-    if rel_count["override"]:
-        rule_parts.append(f"覆盖 ×{rel_count['override']}（以新代旧，被覆盖项不计入）")
-    if rel_count["reinforce"]:
-        rule_parts.append(f"增强 ×{rel_count['reinforce']}（幅度区间相加）")
-    if rel_count["weaken"]:
-        rule_parts.append(f"削弱 ×{rel_count['weaken']}（前项累计 ×{_CHAIN_WEAKEN_DECAY} 后相加）")
-    if rel_count["independent"]:
-        rule_parts.append(f"独立 ×{rel_count['independent']}（幅度区间相加）")
-    warn = []
-    if conflict:
-        warn.append("多空方向冲突已相互抵消，合成区间跨零")
-    if cycle:
-        warn.append("链关系存在循环引用，已按并列处理")
-    if deprecated_count:
-        warn.append(f"已废弃 {deprecated_count} 条不计入")
-    rule_text = (f"按事件链关系合成（估算）：{('，'.join(rule_parts) if rule_parts else '同链并列')}；"
-                 f"计入 {len(counted)} 条{('，已被覆盖 ' + str(overridden_count) + ' 条') if overridden_count else ''}，"
-                 f"结算日取链上最晚终局（{due_at or '—'}）；各事件百分比相对各自建档日锚点，"
-                 f"跨期相加为非复利近似" + ("；" + "；".join(warn) if warn else ""))
-    return {
-        "version": _CHAIN_PLAN_VERSION,
-        "member_ids": [m["id"] for m in ms],
-        "root_ids": sorted(root_ids),
-        "superseded": sorted(superseded),
-        "node_info": node_info,
-        "lo": lo, "hi": hi, "direction": direction, "magnitude": magnitude,
-        "conflict": conflict, "cycle": cycle, "reason": reason,
-        "term_due_at": max(term_dates) if term_dates else "",
-        "obs_due_at": min(obs_dates) if obs_dates else "",
-        "due_at": due_at, "kind": kind,
-        "combined_view": combined_view, "combined_view_source": combined_source,
-        "title": title, "rule_text": rule_text,
-        "counted_ids": counted,
-    }
-
-
-def _attach_chain_plans(entries: list) -> None:
-    """给列表中的条目附链级合成结果 chain_plan（全量台账成组，不受 status 筛选/limit 影响）。
-
-    单条（不在多成员链上）保持 None；多成员链同一份 plan 附给组内每条（含 deprecated）。
-    """
-    if not entries:
-        return
-    idx = {}
-    for i, e in enumerate(entries):
-        if e.get("id"):
-            idx[e["id"]] = i
-    parent = list(range(len(entries)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for i, e in enumerate(entries):
-        rid = ((e.get("chain") or {}).get("related_verdict_id"))
-        if rid and rid in idx:
-            union(i, idx[rid])
-        for l in (e.get("chain_links") or []):
-            if isinstance(l, dict) and l.get("id") in idx:
-                union(i, idx[l["id"]])
-    groups: dict = {}
-    for i, e in enumerate(entries):
-        groups.setdefault(find(i), []).append(e)
-    for grp in groups.values():
-        if len(grp) < 2:
-            continue
-        plan = synthesize_chain(grp)
-        if plan:
-            for m in grp:
-                m["chain_plan"] = plan
 
 
 # ---------------------------------------------------------------------------
@@ -1589,7 +1438,7 @@ def link_chain(verdict_id: str, related_verdict_id: str, relation: str,
                      datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         _save_ledger(data, path)
     logger.info(f"[Verdict] 人工链关联: {verdict_id} → {related_verdict_id} ({relation})")
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)
 
 
 def unlink_chain(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
@@ -1608,7 +1457,7 @@ def unlink_chain(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
         entry["chain"] = None
         _save_ledger(data, path)
     logger.info(f"[Verdict] 人工解除链关联: {verdict_id}")
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)
 
 
 def deprecate(verdict_id: str, reason: str = "",
@@ -1630,7 +1479,7 @@ def deprecate(verdict_id: str, reason: str = "",
         }
         _save_ledger(data, path)
     logger.info(f"[Verdict] 废弃研判: {verdict_id} {reason!r}")
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)
 
 
 def restore(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
@@ -1643,7 +1492,45 @@ def restore(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
         if entry.pop("deprecated", None) is not None:
             _save_ledger(data, path)
     logger.info(f"[Verdict] 恢复废弃研判: {verdict_id}")
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)
+
+
+def mark_black_swan(verdict_id: str, reason: str = "",
+                    path: str = VERDICT_LEDGER_PATH) -> dict:
+    """人工标记黑天鹅（全球性/全行业系统性冲击，人工兜底 LLM 漏判）。
+
+    写 entry["black_swan"]（source="human"）；熔断保护范围（在途重叠 + 熔断期内条目
+    标 circuit_breaker）不落盘，由读取时 _compute_guards 按全量台账实时派生。
+    黑天鹅本身不开启链、不进任何统计、不自动裁断/注入分析；可 unmark_black_swan 恢复。
+    记录不存在返回 {}。
+    """
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        entry["black_swan"] = {
+            "is_black_swan": True,
+            "reason": (reason or "").strip()[:200],
+            "source": "human",
+            "marked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _save_ledger(data, path)
+    logger.info(f"[Verdict] 人工标记黑天鹅: {verdict_id} {reason!r}")
+    return _decorate_with_ledger(entry, data)
+
+
+def unmark_black_swan(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
+    """取消黑天鹅标记（人工误标恢复）：摘掉 black_swan，熔断派生下次读取重算。"""
+    with _lock:
+        data = load_ledger(path)
+        entry = data["entries"].get(verdict_id)
+        if not entry:
+            return {}
+        if entry.pop("black_swan", None) is not None:
+            _save_ledger(data, path)
+    logger.info(f"[Verdict] 取消黑天鹅标记: {verdict_id}")
+    return _decorate_with_ledger(entry, data)
 
 
 def record(session_id: str, topic: str, news_text: str, structured: dict,
@@ -1658,6 +1545,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     终局口径（2026-12）：新条目一律 caliber=terminal——预测与裁决锚定终局结算窗
     （fermentation，固定 30 自然日，缺失补默认）；verification 降为过程观察窗。
     事件链：chain_relation 指向在途前情，非法关联丢弃不阻断建档。
+    黑天鹅（v3）：structured.black_swan.is_black_swan 为真时落 black_swan 标记（source=llm）。
     """
     from financial_rag.services.analysis_contract import _default_verification, _default_fermentation
 
@@ -1695,6 +1583,17 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     fingerprint = _news_fingerprint(news_text)
     shingles = _news_shingles(news_text)
     excerpt = (news_text or "")[:300]
+    # 黑天鹅（v3）：LLM 判定全球性/全行业系统性冲击 → 落 black_swan 标记；
+    # 熔断保护与统计排除均由读取时派生（不落盘派生字段）
+    _bsw = structured.get("black_swan")
+    black_swan = None
+    if isinstance(_bsw, dict) and _bsw.get("is_black_swan"):
+        black_swan = {
+            "is_black_swan": True,
+            "reason": str(_bsw.get("reason") or "").strip()[:200],
+            "source": "llm",
+            "marked_at": created_at,
+        }
 
     entry = {
         "id": verdict_id,
@@ -1740,6 +1639,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "trend_view": (structured.get("trend_view")
                        if regime == "up" and (structured.get("verdict") or assessment or "") == "bearish"
                        else None),
+        # 黑天鹅（v3）：全球性/全行业系统性冲击标记（LLM 判定或人工标记，未触发为 None）
+        "black_swan": black_swan,
         # 图谱页签用的结构化底料（additive）：原文信号 + 四维影响。
         # 缺失/降级时落空容器，前端据此诚实降级为「事件 → 指数」两层，不补造节点。
         "key_signals": structured.get("key_signals") or [],
@@ -1782,6 +1683,11 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "source_region": entry["source_region"],
                 "market_regime": entry["market_regime"],
                 "trend_view": entry["trend_view"],
+                # 黑天鹅：人工标记优先保留，否则跟随新结论刷新
+                "black_swan": (dup.get("black_swan")
+                               if isinstance(dup.get("black_swan"), dict)
+                               and dup["black_swan"].get("source") == "human"
+                               else entry["black_swan"]),
                 "key_signals": entry["key_signals"],
                 "impact": entry["impact"],
                 "next_node": entry["next_node"],
@@ -1803,7 +1709,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
             _save_ledger(data, path)
             logger.info(f"[Verdict] 同一资料复用建档: {dup['id']} "
                         f"(重析 {dup['reanalyze_count']} 次) → {dup['verdict']}")
-            out = _decorate(dup)
+            out = _decorate_with_ledger(dup, data)
             out["deduplicated"] = True
             return out
         data["entries"][verdict_id] = entry
@@ -1811,7 +1717,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         _save_ledger(data, path)
     logger.info(f"[Verdict] 建档: {verdict_id} {topic!r} → {entry['verdict']} "
                 f"(到期 {due_at}, 标的 {target_name or '无'}/{market})")
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)
 
 
 def save_review(verdict_id: str, human_verdict: str, note: str = "",
@@ -1832,6 +1738,12 @@ def save_review(verdict_id: str, human_verdict: str, note: str = "",
             return {}
         if entry.get("deprecated"):
             raise ValueError("已废弃的研判不可裁决，请先恢复")
+        _g = next((x for x in _guarded_view(list(data["entries"].values()))
+                   if x.get("id") == verdict_id), {})
+        if _g.get("is_black_swan"):
+            raise ValueError("黑天鹅事件不参与统计与裁决")
+        if _g.get("circuit_breaker"):
+            raise ValueError("熔断作废条目不参与统计与裁决")
         review = {
             "human_verdict": human_verdict,
             "note": (note or "")[:500],
@@ -1845,7 +1757,7 @@ def save_review(verdict_id: str, human_verdict: str, note: str = "",
         entry["review"] = review
         _save_ledger(data, path)
     logger.info(f"[Verdict] 裁决: {verdict_id} → {human_verdict}")
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)
 
 
 def collect_machine_reviews(path: str = VERDICT_LEDGER_PATH) -> dict:
@@ -1856,14 +1768,17 @@ def collect_machine_reviews(path: str = VERDICT_LEDGER_PATH) -> dict:
     （save_review → source="human"，overrode_machine 留痕）。
     只收「已到期未裁决」且机器能给出明确结论的条目：行情不可用 / mock /
     窗口未走完 / 证据不足 → 诚实跳过并在 skipped 给原因，不硬判。
+    已废弃/黑天鹅/熔断作废条目直接跳过（不进统计与裁断）。
     返回 {"due", "collected", "by_verdict", "items", "skipped"}。
     """
     collected, skipped, by_verdict = [], [], {}
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _lock:
         data = load_ledger(path)
+        excluded = {e.get("id") for e in _guarded_view(list(data["entries"].values()))
+                    if e.get("deprecated") or e.get("is_black_swan") or e.get("circuit_breaker")}
         for e in data["entries"].values():
-            if e.get("deprecated") or e.get("review"):
+            if e.get("id") in excluded or e.get("review"):
                 continue
             if derive_status(e) != "due":
                 continue
@@ -1909,6 +1824,10 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
             return {}
         if entry.get("deprecated"):
             raise ValueError("已废弃的研判不可修改验证窗口，请先恢复")
+        _g = next((x for x in _guarded_view(list(data["entries"].values()))
+                   if x.get("id") == verdict_id), {})
+        if _g.get("is_black_swan") or _g.get("circuit_breaker"):
+            raise ValueError("黑天鹅/熔断作废条目不参与预测统计，不可修改验证窗口")
         if entry.get("review") and _review_source(entry) != "machine":
             raise ValueError("已裁决的研判不可修改验证窗口")
 
@@ -1959,7 +1878,7 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
             entry["review"] = None
         _save_ledger(data, path)
     logger.info(f"[Verdict] 改窗口({tgt}): {verdict_id} → {due_log}")
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)
 
 
 def save_price_ref(verdict_id: str, ref: dict, phase: str = "reaction",
@@ -1976,4 +1895,4 @@ def save_price_ref(verdict_id: str, ref: dict, phase: str = "reaction",
             return {}
         entry[field] = ref
         _save_ledger(data, path)
-    return _decorate(entry)
+    return _decorate_with_ledger(entry, data)

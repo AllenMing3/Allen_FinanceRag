@@ -279,21 +279,18 @@ graph TD
 - `collect_machine_reviews()`（挂 `auto-adjudicate`，前端打开台账静默触发）：到期 + 窗口走完 + 真实行情 → 用 `machine_suggest` 落盘 `review`（`source="machine"`，`note`=裁断理由，`machine_basis`=证据快照）；mock / 窗口未走完 / 证据不足诚实跳过，不硬判。
 - 人工裁决 `save_review`（`POST /api/verdicts/{id}/review`）：`correct` / `wrong` / `inconclusive` / `unfermented` / `superseded`；落 `source="human"`（优先级最高，可覆盖机器裁决并留 `overrode_machine`）；`confirm_machine` 留痕机器预裁确认。
 
-### 4.4 事件链与链级合成
+### 4.4 事件链与黑天鹅熔断（v3 单事件链模型）
 
 - 分析时 `find_active_related` 全量注入在途前情（不预筛，相关性由 LLM 判）→ `chain_relation`（reinforce / weaken / override / independent）→ 建档落 `chain` + 被关联条目 `chain_links` 反向链接；override 不自动关闭旧条目（机器仅给 superseded 建议，人确认）。
-- 人工 link / unlink（`POST|DELETE /api/verdicts/{id}/chain`）兜底，已裁决条目也可关联（不影响命中率）。
-- **链级合成 `synthesize_chain`（唯一口径在服务端）**：`list_entries` 全量成组后给组内每条附 `chain_plan`（不落盘）：
-  - override = 以新代旧（被覆盖项不计入；覆盖后新条无幅度则合成带缺席）；
-  - reinforce / independent = 区间相加；weaken = 前项累计 ×0.5 后相加；多根各自求值后相加；
-  - deprecated 条目贡献按 0 计（不截断链结构、不进 counted）；
-  - 结算日取链上最晚终局；各事件百分比相对各自建档日锚点，跨期相加为非复利近似（`rule_text` 如实标注）；
-  - 方向冲突 / 循环引用 / 废弃条数写入 `rule_text`；合成看法取链上最新非空 `combined_view` 并附来源条目 `combined_view_source`。
-- 前端共享模块 `static/modules/chain.js` 只负责并查集成组与关系读取；`graph.js` / `verdict.js` 只展示不重算（锚点收盘 → 目标点位带仍按行情序列换算）。
+- 人工 link / unlink（`POST|DELETE /api/verdicts/{id}/chain`）兜底，已裁决条目也可关联（不影响命中率）。**事件关系（前情 / 后续 / `combined_view` 综合看法）仅作文字说明，不参与预测带计算**；`_decorate` 的 `chain_plan` 恒为 `None`，`graph.js` / `verdict.js` 每条研判按自身锚点 / 窗口独立画带，不再跨事件合成。
+- **单事件链（读取时派生不落盘，`_compute_guards`）**：每条研判是一个独立影响段；`verdict_grade=="major"` 且非废弃 / 非黑天鹅 / 非熔断作废 → `chain_start=True`（高影响事件开启一条新链：下一条高影响事件开启下一条链，窗口有交集即两条链并行，无交集即前一条到期正常结束）；moderate / minor 与旧条目 `chain_start=False`，各自独立成带。
+- **黑天鹅（LLM 判 + 人工可标 🌊）**：分析输出 `black_swan: {is_black_swan, reason}`（`_check_black_swan` 软校验，false 归一 `None`）→ `record()` 落 `entry["black_swan"]={is_black_swan, reason, source:"llm", marked_at}`；人工 `POST|DELETE /api/verdicts/{id}/black-swan`（`mark_black_swan` / `unmark_black_swan`，`source:"human"`，重析刷新时人工标记优先保留）。黑天鹅本身不开启链、不进任何统计、不自动裁断 / 注入分析。
+- **熔断保护（`_compute_guards` 派生，只增不减粘性）**：对每个非废弃黑天鹅 S（建档时刻 D=S.created_at）——(a) 黑天鹅时在途：建于 D 之前、未裁决、自身裁决窗到期日 ≥ D；(b) 熔断期内新建：D < 建档 < 重启点（重启点 = 最早一条建于 D 之后、非废弃 / 非黑天鹅的 major 条目，无则 D 之后全部）→ 标 `circuit_breaker=True`（`circuit_breaker_by` 记首个命中的黑天鹅 id，多黑天鹅取并集），不进统计 / 裁断，直到下一条高影响事件重新开始。
+- **排除与写保护**：`_active_entries` 排除 deprecated / 黑天鹅 / 熔断作废 → 接入 `summarize` 全部统计与同类基率、`find_similar_verdicts`、`find_active_related`；`summarize` 单列 `deprecated` / `black_swan` / `circuit_breaker` 计数；`save_review` / `update_window` 对黑天鹅与熔断作废抛 `ValueError`；`collect_machine_reviews` 跳过；`machine_suggest` 早退 `verdict=None`；`auto_adjudicate_verdicts` 的到期清单同样跳过。
 
 ### 4.5 口径分列统计（`summarize`）
 
-顶层 `hit_rate` / `calibration` / `magnitude` 一律为 `None`；统计读 `by_caliber.terminal` 与 `by_caliber.reaction_v1`（废弃条目不进任何统计）：
+顶层 `hit_rate` / `calibration` / `magnitude` 一律为 `None`；统计读 `by_caliber.terminal` 与 `by_caliber.reaction_v1`（废弃 / 黑天鹅 / 熔断作废条目不进任何统计，只在 `summary.deprecated` / `summary.black_swan` / `summary.circuit_breaker` 单列计数）：
 
 - **命中率** = `correct / (correct + wrong)`；`inconclusive` / `unfermented` / `superseded` 单列不进分母，无裁决时为 `null`。
 - **裁决来源分列**（`review_sources`）：`human`（含存量无 source）/ `machine`（自动收集），两者均计入命中率；前端显式标注「人工 X · 机器收集 Y」，机器收集裁决标注「可改判」。
@@ -306,8 +303,8 @@ graph TD
 
 ### 4.6 前端展示约束
 
-- 时间线（`graph.js`）：点位序列取自 `GET /api/market/index`（feed → mock 兜底，显式标 source）；无锚点不画目标带；建档后无行情画「行情待登记」区，绝不补造点位；不画当日涨跌幅；里程碑旗标带同口径历史区间命中率（仅有样本时显示）；可导出 / 复制当前状态 SVG；已废弃研判不画入时间线。
-- 复盘（verdict.js）：卡片展示四维影响 / 关键信号（旧条目缺字段只展示已落盘内容，不补造）、手段构成、事件链供链（直接渲染 `chain_plan`）。
+- 时间线（`graph.js`）：点位序列取自 `GET /api/market/index`（feed → mock 兜底，显式标 source）；无锚点不画目标带；建档后无行情画「行情待登记」区，绝不补造点位；不画当日涨跌幅；里程碑旗标带同口径历史区间命中率（仅有样本时显示）；可导出 / 复制当前状态 SVG；已废弃研判不画入时间线；v3 每条研判按自身锚点与窗口独立画带（不跨事件合成、不求和）；建档日旗标区分链起点 / 黑天鹅 / 熔断作废；事件关系（前情 / 后续 / 综合看法）仅作文字说明。
+- 复盘（verdict.js）：卡片展示四维影响 / 关键信号（旧条目缺字段只展示已落盘内容，不补造）、手段构成、事件关系（仅文字说明）；v3 平铺单条列表不按链分组，链起点 / 黑天鹅 / 熔断作废徽标，卡片可人工标记 / 取消黑天鹅 🌊；黑天鹅与熔断作废条目不进待裁决计数与自动裁断、仅在「全部」筛选可见（不计统计）。
 - 深度分析（`analyze.js` + `az_trend.js`）：结论卡 → 看板（走势主图 + 图注 + 事件次序 / 持仓位置推荐 / 同类事件胜率三卡）→ 吸顶阅读条 → 四段手风琴（「怎么做 · 跟踪细节」只留依据与口径）。走势主图取 `GET /api/market/index?days=140`（近 120 交易日 + 未来窗，叠加预判区间带 / 目标位 / 需观察节点 / 过程观察窗 / 闭环节点旗标，同日节点去重，图注显式标 mock）；持仓位置推荐前端镜像 `verdict_tools._trade_check/_position_pct` 同规则（锚点取最新收盘，中性 / 无幅度 / 无行情只给原因不给数字）；同类事件胜率读 `base_rate`（样本不足标 warn，幅度中位只在当前口径里读）。
 
 ### 4.7 重大性拦截观察簿（`services/intercept.py`）
@@ -322,7 +319,7 @@ graph TD
 
 ---
 
-## 5. API 一览（25 个端点）
+## 5. API 一览（27 个端点）
 
 | 模块 | 方法 路径 | 用途 |
 |------|-----------|------|
@@ -332,7 +329,7 @@ graph TD
 | | `POST /api/analyze/news` | 新闻研判主入口（text / query / source_region） |
 | `chat_router` | `GET` `POST /api/chat/sessions`；`GET` `DELETE /api/chat/sessions/{id}` | 追问会话管理 |
 | | `POST /api/chat/followup` | 追问（委托 `answer_followup` 工具） |
-| `verdict_router` | `GET /api/verdicts?status=&limit=` | 台账列表 + 统计（每条附 `chain_plan`，全量口径不受筛选影响） |
+| `verdict_router` | `GET /api/verdicts?status=&limit=` | 台账列表 + 统计（每条附 v3 派生标记 is_black_swan / circuit_breaker / chain_start；chain_plan 恒为 None；全量口径不受筛选影响） |
 | | `GET /api/verdicts/{id}` | 条目详情（status / days_left / terminal_* 读取时派生） |
 | | `POST /api/verdicts/auto-adjudicate` | 到期自动补行情 + 自动收集机器裁决 |
 | | `POST /api/verdicts/{id}/price-ref` | 补到期行情快照（phase=reaction\|fermentation） |
@@ -340,6 +337,7 @@ graph TD
 | | `POST /api/verdicts/{id}/window` | 改观察窗 / 终局窗 |
 | | `POST` `DELETE /api/verdicts/{id}/chain` | 人工关联 / 解除前情 |
 | | `POST` `DELETE /api/verdicts/{id}/deprecate` | 废弃 / 恢复条目 |
+| | `POST` `DELETE /api/verdicts/{id}/black-swan` | 人工标记 / 取消黑天鹅（触发熔断保护派生） |
 | `data_router` | `GET /api/data-layer` | 数据层全景（存储归属 / 数据流 / 一致性体检，严格只读） |
 | | `GET /api/market/index` | 指数点位序列 + 交易日历（只读，供时间线） |
 | | `POST /api/market-feed` | 行情每日登记（指数 OHLCV + 两市成交额，按日期 upsert） |
@@ -347,7 +345,7 @@ graph TD
 | `kb_router` | `GET /api/kb/status` | 知识库状态（顶栏 / 概览） |
 | | `GET /api/kb/history` | 历史存量学习记录（前端已不消费，保留兼容） |
 
-端点计数：analysis 4 · chat 5 · verdict 10 · data 4 · kb 2 = 25。
+端点计数：analysis 4 · chat 5 · verdict 12 · data 4 · kb 2 = 27。
 
 ---
 

@@ -25,6 +25,21 @@
 .vd-deprecated-note { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; background: var(--surface2); border: 1px dashed var(--border-hover); border-radius: var(--radius-sm); padding: 6px 12px; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vd-deprecated-hint { margin-bottom: 8px; }
 
+/* v3 单事件链：链起点 / 黑天鹅 / 熔断作废（不开启链、不进统计；黑天鹅触发熔断保护） */
+.vd-v3-badge { flex: none; font-size: 10px; line-height: 1.6; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); font-weight: 700; white-space: nowrap; }
+.vd-v3-swan { color: var(--danger); background: rgba(239,106,117,.12); border-color: rgba(239,106,117,.38); }
+.vd-v3-circuit { color: var(--warn); background: rgba(227,179,65,.12); border-color: rgba(227,179,65,.38); }
+.vd-v3-start { color: var(--accent); background: rgba(108,140,255,.12); border-color: rgba(108,140,255,.38); }
+.vd-v3-guard-tag { flex: none; font-size: var(--fs-1); color: var(--text3); border: 1px dashed var(--border-hover); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.vd-guard-note { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; background: var(--surface2); border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--radius-sm); padding: 6px 12px; margin-bottom: 8px; }
+.vd-swan-note { border-left-color: var(--danger); }
+.vd-circuit-note { border-left-color: var(--warn); }
+.vd-card-swan { flex: none; opacity: .85; }
+.vd-card-swan:hover:not(:disabled) { color: var(--danger); border-color: rgba(239,106,117,.5); background: rgba(239,106,117,.08); opacity: 1; }
+.vd-card-swan-off { flex: none; color: var(--danger); border-color: rgba(239,106,117,.45); }
+.vd-swan-row .input { border-color: rgba(239,106,117,.45); }
+.vd-card-guarded { opacity: .9; border-left: 2px dashed rgba(239,106,117,.45); }
+
 .vd-note { font-size: var(--fs-1); color: var(--text2); line-height: 1.7; background: var(--surface2); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); padding: 8px 12px; margin-bottom: 12px; }
 .vd-note-chain { border-left-color: var(--accent2); }
 .vd-note-chain b { color: var(--text); }
@@ -154,6 +169,13 @@
 .vd-edge-tag { font-size: var(--fs-1); font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--vd-edge-color, var(--accent)); color: var(--vd-edge-color, var(--accent)); background: var(--surface); white-space: nowrap; }
 .vd-edge-reason { flex: 1; min-width: 120px; color: var(--text2); line-height: 1.6; }
 .vd-edge-branch { color: var(--warn); }
+/* 链级节点活跃残值状态（服务端 v2 chain_plan.node_info 展示） */
+.vd-edge-state { font-size: var(--fs-1); padding: 1px 7px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--border); color: var(--text2); white-space: nowrap; }
+.vd-edge-state-dominant { color: var(--accent); border-color: var(--accent); }
+.vd-edge-state-expired, .vd-edge-state-overridden, .vd-edge-state-settled, .vd-edge-state-deprecated, .vd-edge-state-no_range { color: var(--text3); border-style: dashed; }
+.vd-chain-state { width: 100%; font-size: var(--fs-1); color: var(--text2); margin-top: 4px; }
+.vd-chain-state-dominant { color: var(--accent); }
+.vd-chain-state-overridden, .vd-chain-state-expired, .vd-chain-state-settled, .vd-chain-state-deprecated, .vd-chain-state-no_range { color: var(--text3); }
 /* 手动关联前情（机器漏连时人补上） */
 .vd-chain-manual { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -2px 0 8px; font-size: var(--fs-1); }
 .vd-chain-manual .vd-link-target { flex: 1 1 220px; min-width: 180px; font-size: var(--fs-1); padding: 3px 8px; }
