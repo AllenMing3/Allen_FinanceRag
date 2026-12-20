@@ -319,6 +319,60 @@
 .vd-icon-btn:hover:not(:disabled) { opacity: 1; }
 .vd-card-chain { font-size: var(--fs-1); color: var(--text2); overflow-wrap: anywhere; }
 .vd-card-chain-muted { color: var(--text3); }
+
+/* ── 自动成链视觉结构：链组头带 + 链头主卡 + 带竖轨缩进的链成员卡（头在带下，成员挂在头下形成树状） ── */
+.vd-root { --vd-chain-pink: #f472b6; }
+.vd-chain-band {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 14px 0 0; padding: 7px 14px;
+  font-size: var(--fs-1); color: var(--text2);
+  background: linear-gradient(90deg, rgba(244,114,182,.16), rgba(244,114,182,.04) 70%, transparent);
+  border: 1px solid rgba(244,114,182,.38); border-bottom: none;
+  border-left: 3px solid var(--vd-chain-pink);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.vd-chain-band-due { border-color: rgba(227,179,65,.5); border-left-color: var(--warn); }
+.vd-chain-band-k { flex: none; font-weight: 700; color: var(--vd-chain-pink); }
+.vd-chain-band-due .vd-chain-band-k { color: var(--warn); }
+.vd-chain-band-head { flex: 1 1 220px; min-width: 0; color: var(--text1); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vd-chain-band-end { flex: none; font-size: 12px; color: var(--text2); border: 1px solid rgba(244,114,182,.35); background: rgba(244,114,182,.08); border-radius: 999px; padding: 1px 9px; white-space: nowrap; }
+.vd-chain-band-n { flex: none; font-size: 12px; color: var(--text3); white-space: nowrap; }
+.vd-card-chain-head {
+  border-top-color: rgba(244,114,182,.45);
+  border-right-color: rgba(244,114,182,.45);
+  border-bottom-color: rgba(244,114,182,.45);
+  border-top-left-radius: 0; border-top-right-radius: 0;
+  margin-bottom: 6px;
+}
+/* 尺寸层级：链头卡保持完整；链成员卡降一档（更矮、字小一号、紧凑内边距） */
+.vd-card-chain-member {
+  position: relative;
+  margin-left: 34px;
+  border-top-color: rgba(244,114,182,.26);
+  border-right-color: rgba(244,114,182,.26);
+  border-bottom-color: rgba(244,114,182,.26);
+  border-radius: var(--radius-sm);
+}
+.vd-card-chain-member .vd-card-head { padding: 6px 12px; gap: 6px; }
+.vd-card-chain-member .vd-card-title { font-size: var(--fs-2); font-weight: 500; }
+.vd-card-chain-member .vd-card-head .vd-mini-btn { padding: 2px 6px; font-size: 12px; }
+.vd-card-chain-member .vd-card-head .vd-card-act { padding: 2px 10px; font-size: 12px; }
+.vd-card-chain-member .vd-status,
+.vd-card-chain-member .vd-card-result,
+.vd-card-chain-member .vd-machine-tag { font-size: 12px; }
+.vd-card-chain-member .vd-card-sub { padding: 0 12px 8px 26px; font-size: 12px; gap: 8px; }
+.vd-card-chain-member .vd-card-body { padding: 10px 12px 12px; }
+.vd-card-chain-member .vd-sec-head { padding: 7px 10px; }
+.vd-card-chain-member::before {
+  content: ''; position: absolute; left: -19px; top: -6px; bottom: -16px;
+  width: 2px; background: rgba(244,114,182,.38); pointer-events: none;
+}
+.vd-card-chain-member::after {
+  content: ''; position: absolute; left: -19px; top: 18px; width: 17px; height: 2px;
+  background: rgba(244,114,182,.45); pointer-events: none;
+}
+.vd-card-chain-member.vd-card-chain-last::before { bottom: auto; height: 24px; }
+.vd-card-chain-member.vd-card-chain-last { margin-bottom: 12px; }
 .vd-card-link-cta { padding: 2px 9px; }
 .vd-card-link-cta:hover { background: rgba(108,140,255,.14); }
 .vd-link-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 14px 10px 32px; margin: 0; border-top: 1px dashed var(--border); background: var(--surface2); }
@@ -343,6 +397,9 @@
   .vd-card-title { white-space: normal; }
   .vd-card-sub { padding-left: 14px; }
   .vd-link-inline { padding-left: 14px; }
+  .vd-card-chain-member { margin-left: 18px; }
+  .vd-card-chain-member::before, .vd-card-chain-member::after { left: -12px; }
+  .vd-card-chain-member::after { width: 10px; }
   .vd-focus-btns { grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); }
   .vd-story-body { padding: 0 8px; }
   .vd-edge { margin-left: 8px; }

@@ -13,7 +13,9 @@ status 不落盘，读取时派生（reviewed / due / pending / deprecated），
 废弃（deprecated）是人工数据治理标记：保留原记录与证据，但不进任何统计、
 不自动补行情/机器裁断、不注入分析与同资料去重；可恢复。
 v3 单事件链模型（2026-12）：每条研判是独立事件影响段，不再跨事件合成链级目标带；
-高影响事件（verdict_grade=major）为链起点 chain_start，下一个高影响事件开启下一条链；
+高影响事件（verdict_grade=major）为链头 chain_start，开启一条自动成链——一般/低影响事件
+若建档时刻落在该链头的闭环周期（链头建档 → 链头终局到期日）内，自动并入该链成为链成员
+（派生 chain_id / chain_role / chain_end）；下一个高影响事件另起新链；
 黑天鹅（全球性/全行业系统性冲击，LLM 判定或人工标记）本身不开启链、不进统计，
 并触发熔断保护（黑天鹅时在途重叠 + 熔断期内新建条目标 circuit_breaker 熔断作废），
 熔断作废条目不进统计/不自动裁断/不注入分析，直到下一条高影响事件重启。
@@ -247,8 +249,11 @@ def _win_complete(ref: dict) -> bool:
 # ---------------------------------------------------------------------------
 # 1) 每条研判是独立事件影响段：只按自身窗口/锚点/幅度画自己的预测带，不跨事件求和、
 #    不重定锚、不乘关系权重；chain_relation（接前情/原因/combined_view）仅保留为文字说明；
-# 2) 链起点 chain_start：verdict_grade == "major" 且未被排除；下一个高影响事件开启下一条链，
-#    窗口有时间交集即两条链并行，无交集则前一条到期正常结束；中低影响各自成带不标记；
+# 2) 链起点 chain_start：verdict_grade == "major" 且未被排除；下一个高影响事件开启下一条链；
+#    自动成链（派生 chain_id / chain_role / chain_end）：高影响事件 = 链头开启一条链，链尾 = 链头
+#    闭环周期（_adjudicate_due 到期日）；一般/低影响事件若建档时刻落在某链头闭环周期内，自动并入
+#    覆盖它的最近一条链成为链成员（不跨事件求和，目标带仍按链头自身口径）；不在任何链头周期内
+#    的一般/低影响条目为独立条目（chain_id/chain_role/chain_end 为空）；
 # 3) 黑天鹅（全球性/全行业系统性冲击，LLM 判定或人工标记）：本身不开启链、不参与统计；
 # 4) 熔断保护（派生，不落盘）：黑天鹅时刻 D 起熔断，直到下一条高影响事件（major 且非废弃/
 #    非黑天鹅、建于 D 之后）重新开启；黑天鹅时在途（未裁决且自身裁决窗到期日 >= D）与熔断
@@ -262,7 +267,8 @@ def _is_black_swan(entry: dict) -> bool:
 
 
 def _compute_guards(entries: list) -> None:
-    """给条目原地写入 v3 派生标记：is_black_swan / circuit_breaker / circuit_breaker_by / chain_start。
+    """给条目原地写入 v3 派生标记：is_black_swan / circuit_breaker / circuit_breaker_by / chain_start，
+    以及自动成链派生 chain_id / chain_role（head|member|""）/ chain_end（链头闭环周期截止日）。
 
     纯派生不落盘；只增不减（已标 True 的熔断作废对子集重算保持粘性），可重复调用。
     """
@@ -304,6 +310,40 @@ def _compute_guards(entries: list) -> None:
         e["chain_start"] = bool(e.get("verdict_grade") == "major"
                                 and not e.get("deprecated") and not e["is_black_swan"]
                                 and not e.get("circuit_breaker"))
+    # 自动成链（派生，不落盘）：高影响事件（major，有效）= 链头开启一条链，链尾 = 链头闭环周期
+    # （_adjudicate_due 到期日）；一般/低影响条目若建档时刻落在某链头周期内（链头建档 <= 本条建档，
+    # 且本条建档日 <= 链头闭环截止日），自动并入最近一条覆盖它的链成为链成员；下一个高影响事件
+    # 另起新链；废弃 / 黑天鹅 / 熔断作废不入任何链。
+    for e in entries:
+        e["chain_id"] = ""
+        e["chain_role"] = ""
+        e["chain_end"] = ""
+    active = sorted(
+        [e for e in entries
+         if not e.get("deprecated") and not e["is_black_swan"] and not e.get("circuit_breaker")],
+        key=lambda e: (str(e.get("created_at") or ""), str(e.get("id") or "")),
+    )
+    heads = []
+    for e in active:
+        if not e.get("chain_start"):
+            continue
+        end = (_adjudicate_due(e) or "")[:10]
+        e["chain_id"] = e.get("id") or ""
+        e["chain_role"] = "head"
+        e["chain_end"] = end
+        heads.append((str(e.get("created_at") or ""), end, e.get("id") or ""))
+    for e in active:
+        if e.get("chain_start"):
+            continue
+        ts = str(e.get("created_at") or "")
+        day_str = ts[:10]
+        hit = None
+        for h_ts, h_end, h_id in heads:   # heads 按建档升序 → 最后一个命中即最近链头
+            if h_ts and ts >= h_ts and h_end and day_str <= h_end:
+                hit = (h_id, h_end)
+        if hit:
+            e["chain_id"], e["chain_end"] = hit
+            e["chain_role"] = "member"
 
 
 def _guarded_view(entries: list) -> list:
@@ -441,6 +481,9 @@ def _decorate(entry: dict, today: str = None) -> dict:
     out["circuit_breaker_by"] = ""
     out["chain_start"] = bool(entry.get("verdict_grade") == "major"
                               and not entry.get("deprecated") and not out["is_black_swan"])
+    out["chain_id"] = ""    # 自动成链派生字段由 _compute_guards 全量派生后覆盖
+    out["chain_role"] = ""
+    out["chain_end"] = ""
     out["caliber"] = _caliber(entry)
     out["status"] = derive_status(entry, today)
     out["days_left"] = days_left(entry, today)

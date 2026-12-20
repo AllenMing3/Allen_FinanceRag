@@ -434,6 +434,19 @@
 .gp-cal-swan { color: var(--danger); background: rgba(239,106,117,.12); border: 1px solid rgba(239,106,117,.35); }
 .gp-cal-circuit { color: var(--warn); background: rgba(227,179,65,.12); border: 1px solid rgba(227,179,65,.35); }
 .gp-cal-start { color: var(--gp-pink); background: rgba(244,114,182,.12); border: 1px solid rgba(244,114,182,.35); }
+/* 自动成链：链成员列表（链头闭环周期内自动并入的一般影响事件） */
+.gp-clist { display: flex; flex-direction: column; gap: 5px; }
+.gp-citem {
+  display: flex; align-items: baseline; gap: 7px;
+  padding: 5px var(--sp-2);
+  background: var(--surface2); border: 1px solid var(--border); border-left: 2px solid var(--gp-pink);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-1); color: var(--text2);
+}
+.gp-cdate { flex: none; font-size: 10px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.gp-cgrade { flex: none; font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid rgba(244,114,182,.35); color: var(--gp-pink); white-space: nowrap; }
+.gp-cname { flex: 1; min-width: 0; color: var(--text); line-height: 1.5; overflow-wrap: anywhere; }
+.gp-cvd { flex: none; font-size: 10px; color: var(--text2); white-space: nowrap; }
 .gp-rel-note { font-size: 10px; color: var(--text3); margin-bottom: 4px; }
 .gp-rel-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
 .gp-rel-tag { font-size: 10px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text2); white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -5,7 +5,8 @@
 // 布局：「现在该做什么」行动条 → 裁决工作台（一次一条）→ 筛选 → 列表。
 // 列表卡片默认只显一行摘要（方向/标题/幅度/状态/到期 + 主行动），点开看编号分段手风琴（默认只开①结论）；
 // 统计与预测质量对账收进折叠区；事件关系（前情/后续/综合看法）仅作文字说明，不参与预测带计算；
-// v3 单事件链模型：每条研判是独立影响段（各自成带，不跨事件合成分组）；高影响（重大）事件为链起点；
+// v3 单事件链模型（自动成链）：每条研判是独立影响段（不跨事件合成分组）；高影响（重大）事件为链头，
+// 链头闭环周期内的一般/低影响事件自动并入该链（服务端派生 chain_id/chain_role/chain_end），链尾 = 链头闭环周期；
 // 黑天鹅（LLM 判 + 人工可标 🌊）不开启链、不进统计，并触发熔断保护（在途重叠/保护期内新建条目熔断作废）。
 // 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）；
 // 🗑 废弃写入台账 deprecated 标记（保留原记录，不计入任何统计、不自动裁断、不注入分析，「已废弃」里可恢复）。
@@ -220,13 +221,57 @@ export const VerdictPanel = {
       else { toast('关联条目不在当前筛选列表，切到「全部」可见', 'info'); }
     }
 
-    // ── 列表排序（v3）：每条研判独立展示，不再按事件链成组；待裁决浮顶，其余按创建时间倒序 ──
-    const orderedEntries = computed(() => [...visibleEntries.value].sort((a, b) => {
-      const ad = (a.status === 'due' && !a.review && !isGuarded(a)) ? 1 : 0;
-      const bd = (b.status === 'due' && !b.review && !isGuarded(b)) ? 1 : 0;
-      if (bd !== ad) return bd - ad;
-      return (b.created_at || '').localeCompare(a.created_at || '') || String(b.id).localeCompare(String(a.id));
-    }));
+    // ── 列表结构（v3 自动成链）：按链分组排序——同一链的卡片聚在一起，链头在前、成员按建档时间在后；
+    //    待裁决浮顶（链内任一有效条目到期未裁即整组浮顶），其余按链头建档时间倒序 ──
+    const chainLayout = computed(() => {
+      const byKey = new Map();
+      for (const e of visibleEntries.value) {
+        const key = e.chain_id || e.id;
+        let u = byKey.get(key);
+        if (!u) { u = { key, cards: [], order: [], band: null }; byKey.set(key, u); }
+        u.cards.push(e);
+      }
+      for (const u of byKey.values()) {
+        u.cards.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')
+          || String(a.id).localeCompare(String(b.id)));
+        const chain = u.cards.some((x) => x.chain_role === 'head' || x.chain_role === 'member');
+        const headCard = u.cards.find((x) => x.chain_role === 'head') || null;
+        const ref0 = headCard || (u.cards[0].chain_id
+          ? (entries.value.find((x) => x.id === u.cards[0].chain_id) || u.cards[0]) : u.cards[0]);
+        u.chain = chain;
+        u.head = ref0;
+        u.hasDue = u.cards.some((x) => x.status === 'due' && !x.review && !isGuarded(x));
+        u.order = [...u.cards.filter((x) => x.chain_role === 'head'), ...u.cards.filter((x) => x.chain_role !== 'head')];
+        if (chain) {
+          u.band = {
+            head: ref0, headHidden: !headCard,
+            end: ref0.chain_end || '',
+            members: u.cards.filter((x) => x.chain_role === 'member').length,
+            hasDue: u.hasDue,
+          };
+        }
+      }
+      const units = [...byKey.values()].sort((a, b) => {
+        const ad = a.hasDue ? 1 : 0, bd = b.hasDue ? 1 : 0;
+        if (bd !== ad) return bd - ad;
+        return (b.head.created_at || '').localeCompare(a.head.created_at || '')
+          || String(b.head.id).localeCompare(String(a.head.id));
+      });
+      const ordered = [];
+      const bandOf = {};
+      const lastIds = new Set();
+      for (const u of units) {
+        u.order.forEach((e, i) => {
+          ordered.push(e);
+          if (i === 0 && u.band) bandOf[e.id] = u.band;
+          if (u.chain && i === u.order.length - 1) lastIds.add(e.id);
+        });
+      }
+      return { ordered, bandOf, lastIds };
+    });
+    const orderedEntries = computed(() => chainLayout.value.ordered);
+    const chainBandOf = (e) => (e && chainLayout.value.bandOf[e.id]) || null;
+    const isChainBlockEnd = (e) => !!(e && chainLayout.value.lastIds.has(e.id));
     const day = (s) => (s || '').slice(0, 10);
 
     // ── 串链引导：≥2 条且存在未串链条目时，顶部用大白话告诉用户怎么把同一件事的新闻串起来 ──
@@ -263,6 +308,17 @@ export const VerdictPanel = {
       const s = entries.value.find((x) => x.id === (e && e.circuit_breaker_by));
       return s ? `${day(s.created_at)} ${eventName(s)}` : ((e && e.circuit_breaker_by) || '');
     };
+
+    // ── 自动成链（服务端派生 chain_id / chain_role / chain_end）：高影响（重大）= 链头；
+    //    建档落在链头闭环周期内的一般/低影响事件自动并入；链尾 = 链头闭环周期；黑天鹅/熔断作废不入链 ──
+    const chainCount = computed(() => {
+      const m = {};
+      for (const e of entries.value) {
+        if (e.chain_role === 'member' && e.chain_id) m[e.chain_id] = (m[e.chain_id] || 0) + 1;
+      }
+      return m;
+    });
+    const chainHeadOf = (e) => (e && e.chain_id ? (entries.value.find((x) => x.id === e.chain_id) || null) : null);
 
     // ── 手动关联/解除事件链（v3：关系仅作文字说明，不合并预测带）──
     const entryLabel = (e) => `${day(e.created_at)} ${eventName(e)}`;
@@ -549,10 +605,10 @@ export const VerdictPanel = {
     }
 
     return {
-      status, entries, orderedEntries, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm, manualOpen, discardForm, swanForm,
+      status, entries, orderedEntries, chainBandOf, isChainBlockEnd, summary, loading, error, forms, detailOpen, reReview, busy, fetching, linkForm, manualOpen, discardForm, swanForm,
       load, refreshAll, filter, fetchPriceRef, review, confirmMachine, saveWindow, reviewMeta, chainMeta, jumpTo,
       openDeprecate, confirmDeprecate, cancelDeprecate, restoreDeprecated,
-      openBlackSwan, cancelBlackSwan, confirmBlackSwan, unmarkBlackSwan, isGuarded, circuitByLabel,
+      openBlackSwan, cancelBlackSwan, confirmBlackSwan, unmarkBlackSwan, isGuarded, circuitByLabel, chainCount, chainHeadOf,
       machineOf, machineVerdictOf, machineShort, machineReadyCount,
       isTerminal, mainPhase, adjRef, adjDue, adjCriteria, evidenceBlocks,
       entryLabel, entryLabelById, linkCandidates, openLink, submitLink, unlink, eventName, newsHead,
@@ -592,7 +648,7 @@ export const VerdictPanel = {
       </div>
     </div>
 
-    <div v-if="showChainHint" class="vd-chain-hint">💡 还有 <b>{{ unlinkedCount }}</b> 条未关联前情：同一件事的进展，在较新那条卡片上点「🔗 关联前情」（关系仅作文字说明，不合并预测带）。</div>
+    <div v-if="showChainHint" class="vd-chain-hint">💡 自动成链无需手工：高影响事件是链头，链头闭环周期内的一般/低影响事件自动并入。还有 <b>{{ unlinkedCount }}</b> 条未手动标注事件关系：同一件事的进展可在较新那条卡片上点「🔗 关联前情」（关系仅作文字说明，不合并预测带）。</div>
 
     <!-- 裁决工作台：一次一条，当时判断 / 客观证据 / 裁决按钮同屏，判完自动跳下一条 -->
     <div v-if="focusEntry" id="vd-focus" class="vd-focus">
@@ -602,6 +658,8 @@ export const VerdictPanel = {
         <span v-if="focusEntry.is_black_swan" class="vd-v3-badge vd-v3-swan">🌊 黑天鹅</span>
         <span v-else-if="focusEntry.circuit_breaker" class="vd-v3-badge vd-v3-circuit">⛔ 熔断作废</span>
         <span v-else class="vd-status" :class="'vd-status-' + focusEntry.status">{{ STATUS_MAP[focusEntry.status] || focusEntry.status }}</span>
+        <span v-if="focusEntry.chain_role === 'head'" class="vd-v3-badge vd-v3-start" :title="'链头：高影响（重大）事件开启自动成链，链尾 = 链头闭环周期 ' + (focusEntry.chain_end || '—')">⛓ 链头</span>
+        <span v-else-if="focusEntry.chain_role === 'member'" class="vd-v3-badge vd-v3-start" :title="'链成员：建档时刻落在链头闭环周期内，自动并入该链'">⛓ 链成员</span>
         <span class="vd-focus-spacer"></span>
         <button class="vd-mini-btn" @click="cardOpen[focusEntry.id] = true; jumpTo(focusEntry.id)">详情与改窗口</button>
         <button class="vd-mini-btn" :disabled="focusIdx <= 0" @click="stepFocus(-1)">← 上一条</button>
@@ -851,13 +909,23 @@ export const VerdictPanel = {
       <button class="vd-mini-btn" @click="restoreAll">↺ 恢复全部隐藏</button>
     </div>
 
-    <div v-for="e in orderedEntries" :key="e.id" :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due' && !e.review && !isGuarded(e), 'vd-card-reviewed': !!e.review, 'vd-card-deprecated': e.status === 'deprecated', 'vd-card-open': cardOpen[e.id], 'vd-card-focus': focusId === e.id, 'vd-card-guarded': isGuarded(e) }">
+    <template v-for="e in orderedEntries" :key="e.id">
+    <!-- 链组头带：链头 + 链尾（链头闭环周期）+ 成员数；下方依次是链头主卡与带竖轨缩进的成员卡 -->
+    <div v-if="chainBandOf(e)" class="vd-chain-band" :class="{ 'vd-chain-band-due': chainBandOf(e).hasDue }">
+      <span class="vd-chain-band-k">⛓ 自动成链</span>
+      <span class="vd-chain-band-head"><template v-if="!chainBandOf(e).headHidden">链头 {{ day(chainBandOf(e).head.created_at) }} · {{ eventName(chainBandOf(e).head) }}</template><template v-else>链头不在当前筛选列表（切到「全部」查看链头卡）</template></span>
+      <span class="vd-chain-band-end">链尾（链头闭环周期）{{ chainBandOf(e).end || '—' }}</span>
+      <span class="vd-chain-band-n">{{ chainBandOf(e).members ? '链成员 ' + chainBandOf(e).members + ' 条' : '暂无一般影响事件并入' }}</span>
+    </div>
+    <div :id="'vd-' + e.id" class="vd-card" :class="{ 'vd-card-due': e.status === 'due' && !e.review && !isGuarded(e), 'vd-card-reviewed': !!e.review, 'vd-card-deprecated': e.status === 'deprecated', 'vd-card-open': cardOpen[e.id], 'vd-card-focus': focusId === e.id, 'vd-card-guarded': isGuarded(e), 'vd-card-chain-head': e.chain_role === 'head', 'vd-card-chain-member': e.chain_role === 'member', 'vd-card-chain-last': isChainBlockEnd(e) }">
       <div class="vd-card-head" @click="toggleCard(e.id)">
         <span class="vd-caret" :class="{ 'vd-caret-open': cardOpen[e.id] }">▸</span>
         <verdict-badge :value="e.verdict"></verdict-badge>
         <span class="vd-card-title" :title="eventName(e)">{{ eventName(e) }}</span>
         <span v-if="e.is_black_swan" class="vd-v3-badge vd-v3-swan" title="黑天鹅：全球性/全行业系统性冲击，不开启链、不进统计，并触发熔断保护">🌊 黑天鹅</span>
         <span v-else-if="e.circuit_breaker" class="vd-v3-badge vd-v3-circuit" title="熔断作废：黑天鹅时在途重叠或保护期内新建，不进统计、不自动裁断">⛔ 熔断作废</span>
+        <span v-else-if="e.chain_role === 'head'" class="vd-v3-badge vd-v3-start" :title="'链头：高影响（重大）事件开启自动成链，链尾 = 链头闭环周期 ' + (e.chain_end || '—')">⛓ 链头<template v-if="chainCount[e.id]"> · {{ chainCount[e.id] }} 条</template></span>
+        <span v-else-if="e.chain_role === 'member'" class="vd-v3-badge vd-v3-start" :title="'链成员：建档时刻落在链头闭环周期内，自动并入该链（链尾 ' + (e.chain_end || '—') + '）'">⛓ 链成员</span>
         <span v-else-if="e.chain_start" class="vd-v3-badge vd-v3-start" title="链起点：高影响（重大）事件开启一条独立预测链">⛓ 链起点</span>
         <span v-if="e.status === 'deprecated'" class="vd-status vd-status-deprecated" title="已废弃：保留原始记录，不计入任何统计、不自动裁断、不注入分析">🗑 已废弃</span>
         <template v-else>
@@ -909,9 +977,10 @@ export const VerdictPanel = {
         <span v-if="machineShort(e)" class="vd-card-machine" :style="{ color: machineShort(e).color }" :title="(machineOf(e) || {}).reason">{{ machineShort(e).text }}</span>
         <span v-if="priceShort(e)" class="vd-card-price" :class="priceShort(e).up ? 'vd-price-up' : 'vd-price-down'">{{ priceShort(e).text }}<template v-if="priceShort(e).mock"> · 模拟</template></span>
         <span v-if="!isTerminal(e) && e.fermentation && !e.review && !isGuarded(e) && e.ferment_days_left != null" class="vd-card-ferment">🌱 发酵窗{{ fermentText(e) }}</span>
-        <span v-if="e.chain" class="vd-card-chain">🔗 {{ chainMeta(e.chain.relation)[0] }}前情 <button class="vd-link" @click.stop="jumpTo(e.chain.related_verdict_id)">{{ entryLabelById(e.chain.related_verdict_id) }}</button></span>
-        <span v-else-if="linkedIds.has(e.id)" class="vd-card-chain vd-card-chain-muted" title="其他研判在「前情」中引用了这条（关系仅作说明，不合并预测带）">🔗 已关联其他研判</span>
-        <button v-else-if="e.status !== 'deprecated' && !linkForm[e.id]" class="vd-chain-cta vd-card-link-cta" title="这条是某条旧研判的后续？关联前情作文字说明（不合并预测带）" @click.stop="openLink(e.id)">🔗 关联前情</button>
+        <span v-if="e.chain_role !== 'member' && e.chain" class="vd-card-chain">🔗 {{ chainMeta(e.chain.relation)[0] }}前情 <button class="vd-link" @click.stop="jumpTo(e.chain.related_verdict_id)">{{ entryLabelById(e.chain.related_verdict_id) }}</button></span>
+        <span v-else-if="e.chain_role !== 'member' && linkedIds.has(e.id)" class="vd-card-chain vd-card-chain-muted" title="其他研判在「前情」中引用了这条（关系仅作说明，不合并预测带）">🔗 已关联其他研判</span>
+        <button v-else-if="e.chain_role !== 'member' && e.status !== 'deprecated' && !linkForm[e.id]" class="vd-chain-cta vd-card-link-cta" title="这条是某条旧研判的后续？关联前情作文字说明（不合并预测带）" @click.stop="openLink(e.id)">🔗 关联前情</button>
+        <span v-if="e.chain_role === 'head' && e.chain_end" class="vd-card-chain">⛓ 链头 · 自动成链{{ chainCount[e.id] ? ' ' + chainCount[e.id] + ' 条' : '（暂无并入）' }} · 链尾 {{ e.chain_end }}</span>
         <span class="vd-card-crit">{{ isTerminal(e) ? '🏁' : '🎯' }} {{ oneLine(adjCriteria(e)) || '口径未给，详情里可补' }}</span>
       </div>
 
@@ -944,6 +1013,10 @@ export const VerdictPanel = {
           · 🌏 {{ regionLabel(e.source_region) }}
           · 🌡 {{ regimeLabel(e.market_regime) }}
           <template v-if="e.trend_view && e.trend_view.stance"> · {{ TREND_VIEW_LABELS[e.trend_view.stance] || e.trend_view.stance }}</template>
+        </div>
+        <div class="vd-meta-sub" v-if="e.chain_role === 'head' || e.chain_role === 'member'">
+          ⛓ <template v-if="e.chain_role === 'head'">链头（高影响事件）：开启自动成链，链头闭环周期内的一般/低影响事件自动并入；链尾 = 链头闭环周期 <strong>{{ e.chain_end || '—' }}</strong><template v-if="chainCount[e.id]">，当前已并入 {{ chainCount[e.id] }} 条</template></template>
+          <template v-else>链成员：建档时刻落在链头闭环周期内自动并入 · 链头 <button class="vd-link" @click="jumpTo(e.chain_id)">{{ chainHeadOf(e) ? day(chainHeadOf(e).created_at) + ' ' + eventName(chainHeadOf(e)) : e.chain_id }}</button> · 链尾 {{ e.chain_end || '—' }}</template>
         </div>
       </div>
 
@@ -1161,5 +1234,6 @@ export const VerdictPanel = {
       </div>
       </div>
     </div>
+    </template>
   </div>`,
 };

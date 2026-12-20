@@ -283,7 +283,7 @@ graph TD
 
 - 分析时 `find_active_related` 全量注入在途前情（不预筛，相关性由 LLM 判）→ `chain_relation`（reinforce / weaken / override / independent）→ 建档落 `chain` + 被关联条目 `chain_links` 反向链接；override 不自动关闭旧条目（机器仅给 superseded 建议，人确认）。
 - 人工 link / unlink（`POST|DELETE /api/verdicts/{id}/chain`）兜底，已裁决条目也可关联（不影响命中率）。**事件关系（前情 / 后续 / `combined_view` 综合看法）仅作文字说明，不参与预测带计算**；`_decorate` 的 `chain_plan` 恒为 `None`，`graph.js` / `verdict.js` 每条研判按自身锚点 / 窗口独立画带，不再跨事件合成。
-- **单事件链（读取时派生不落盘，`_compute_guards`）**：每条研判是一个独立影响段；`verdict_grade=="major"` 且非废弃 / 非黑天鹅 / 非熔断作废 → `chain_start=True`（高影响事件开启一条新链：下一条高影响事件开启下一条链，窗口有交集即两条链并行，无交集即前一条到期正常结束）；moderate / minor 与旧条目 `chain_start=False`，各自独立成带。
+- **自动成链（读取时派生不落盘，`_compute_guards`）**：高影响事件（`verdict_grade=="major"` 且非废弃 / 非黑天鹅 / 非熔断作废）= 链头（`chain_start=True`），开启一条链；一般 / 低影响条目若建档时刻落在某条链头闭环周期（链头建档 → 链头终局到期日 `_adjudicate_due`）内（链头建档时刻 ≤ 本条建档时刻，且本条建档日 ≤ 链头闭环截止日），自动并入覆盖它的最近一条链成为链成员（派生 `chain_id` 链头 id / `chain_role` `head\|member\|""` / `chain_end` 链尾 = 链头闭环截止日）；链尾即链头闭环周期；下一个高影响事件另起新链；不在任何链头周期内的一般 / 低影响条目与废弃 / 黑天鹅 / 熔断作废条目不进任何链（三字段置空）。
 - **黑天鹅（LLM 判 + 人工可标 🌊）**：分析输出 `black_swan: {is_black_swan, reason}`（`_check_black_swan` 软校验，false 归一 `None`）→ `record()` 落 `entry["black_swan"]={is_black_swan, reason, source:"llm", marked_at}`；人工 `POST|DELETE /api/verdicts/{id}/black-swan`（`mark_black_swan` / `unmark_black_swan`，`source:"human"`，重析刷新时人工标记优先保留）。黑天鹅本身不开启链、不进任何统计、不自动裁断 / 注入分析。
 - **熔断保护（`_compute_guards` 派生，只增不减粘性）**：对每个非废弃黑天鹅 S（建档时刻 D=S.created_at）——(a) 黑天鹅时在途：建于 D 之前、未裁决、自身裁决窗到期日 ≥ D；(b) 熔断期内新建：D < 建档 < 重启点（重启点 = 最早一条建于 D 之后、非废弃 / 非黑天鹅的 major 条目，无则 D 之后全部）→ 标 `circuit_breaker=True`（`circuit_breaker_by` 记首个命中的黑天鹅 id，多黑天鹅取并集），不进统计 / 裁断，直到下一条高影响事件重新开始。
 - **排除与写保护**：`_active_entries` 排除 deprecated / 黑天鹅 / 熔断作废 → 接入 `summarize` 全部统计与同类基率、`find_similar_verdicts`、`find_active_related`；`summarize` 单列 `deprecated` / `black_swan` / `circuit_breaker` 计数；`save_review` / `update_window` 对黑天鹅与熔断作废抛 `ValueError`；`collect_machine_reviews` 跳过；`machine_suggest` 早退 `verdict=None`；`auto_adjudicate_verdicts` 的到期清单同样跳过。
@@ -303,8 +303,8 @@ graph TD
 
 ### 4.6 前端展示约束
 
-- 时间线（`graph.js`）：点位序列取自 `GET /api/market/index`（feed → mock 兜底，显式标 source）；无锚点不画目标带；建档后无行情画「行情待登记」区，绝不补造点位；不画当日涨跌幅；里程碑旗标带同口径历史区间命中率（仅有样本时显示）；可导出 / 复制当前状态 SVG；已废弃研判不画入时间线；v3 每条研判按自身锚点与窗口独立画带（不跨事件合成、不求和）；建档日旗标区分链起点 / 黑天鹅 / 熔断作废；事件关系（前情 / 后续 / 综合看法）仅作文字说明。
-- 复盘（verdict.js）：卡片展示四维影响 / 关键信号（旧条目缺字段只展示已落盘内容，不补造）、手段构成、事件关系（仅文字说明）；v3 平铺单条列表不按链分组，链起点 / 黑天鹅 / 熔断作废徽标，卡片可人工标记 / 取消黑天鹅 🌊；黑天鹅与熔断作废条目不进待裁决计数与自动裁断、仅在「全部」筛选可见（不计统计）。
+- 时间线（`graph.js`）：点位序列取自 `GET /api/market/index`（feed → mock 兜底，显式标 source）；无锚点不画目标带；建档后无行情画「行情待登记」区，绝不补造点位；不画当日涨跌幅；里程碑旗标带同口径历史区间命中率（仅有样本时显示）；可导出 / 复制当前状态 SVG；已废弃研判不画入时间线；v3 自动成链：下拉与图以链为单位（链头代表整条链，成员 id 归一到链头），目标带按链头自身锚点与窗口绘制（不跨事件合成、不求和）；图上画链条区间（链头建档 → 链尾闭环日）+ 链成员建档旗标 + 链条闭环旗标；建档日旗标区分链头 / 黑天鹅 / 熔断作废；事件关系（前情 / 后续 / 综合看法）仅作文字说明。
+- 复盘（verdict.js）：卡片展示四维影响 / 关键信号（旧条目缺字段只展示已落盘内容，不补造）、手段构成、事件关系（仅文字说明）；v3 自动成链按链分组展示：同一链卡片聚在一起，链组头带（链头 / 链尾闭环日 / 成员数）→ 链头主卡 → 带竖轨缩进的链成员卡（成员按建档时间升序，链组任一有效条目到期未裁则整组浮顶，其余按链头建档时间倒序）；徽标标链头 / 链成员（成员标所属链头链接与链尾闭环日），黑天鹅 / 熔断作废徽标，卡片可人工标记 / 取消黑天鹅 🌊；黑天鹅与熔断作废条目不进待裁决计数与自动裁断、仅在「全部」筛选可见（不计统计）。
 - 深度分析（`analyze.js` + `az_trend.js`）：结论卡 → 看板（走势主图 + 图注 + 事件次序 / 持仓位置推荐 / 同类事件胜率三卡）→ 吸顶阅读条 → 四段手风琴（「怎么做 · 跟踪细节」只留依据与口径）。走势主图取 `GET /api/market/index?days=140`（近 120 交易日 + 未来窗，叠加预判区间带 / 目标位 / 需观察节点 / 过程观察窗 / 闭环节点旗标，同日节点去重，图注显式标 mock）；持仓位置推荐前端镜像 `verdict_tools._trade_check/_position_pct` 同规则（锚点取最新收盘，中性 / 无幅度 / 无行情只给原因不给数字）；同类事件胜率读 `base_rate`（样本不足标 warn，幅度中位只在当前口径里读）。
 
 ### 4.7 重大性拦截观察簿（`services/intercept.py`）
@@ -329,7 +329,7 @@ graph TD
 | | `POST /api/analyze/news` | 新闻研判主入口（text / query / source_region） |
 | `chat_router` | `GET` `POST /api/chat/sessions`；`GET` `DELETE /api/chat/sessions/{id}` | 追问会话管理 |
 | | `POST /api/chat/followup` | 追问（委托 `answer_followup` 工具） |
-| `verdict_router` | `GET /api/verdicts?status=&limit=` | 台账列表 + 统计（每条附 v3 派生标记 is_black_swan / circuit_breaker / chain_start；chain_plan 恒为 None；全量口径不受筛选影响） |
+| `verdict_router` | `GET /api/verdicts?status=&limit=` | 台账列表 + 统计（每条附 v3 派生标记 is_black_swan / circuit_breaker / chain_start 与自动成链 chain_id / chain_role / chain_end；chain_plan 恒为 None；全量口径不受筛选影响） |
 | | `GET /api/verdicts/{id}` | 条目详情（status / days_left / terminal_* 读取时派生） |
 | | `POST /api/verdicts/auto-adjudicate` | 到期自动补行情 + 自动收集机器裁决 |
 | | `POST /api/verdicts/{id}/price-ref` | 补到期行情快照（phase=reaction\|fermentation） |

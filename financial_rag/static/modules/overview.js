@@ -114,7 +114,7 @@ export const OverviewPanel = {
         <div class="pv-arrow">→</div>
         <div class="pv-step"><div class="pv-icon">🎯</div><div class="pv-name">统计</div><div class="pv-desc">命中率 = correct / (correct + wrong)<br>新旧口径分列 · 人工/机器来源分列 · 手段 breakdown · 地域对比</div></div>
         <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🔗</div><div class="pv-name">事件关系</div><div class="pv-desc">新事件增强/削弱/覆盖前情（机器连 + 人工补链）<br>v3 单事件链：每条研判独立成带；前情/后续/综合看法仅作文字说明；高影响（重大）事件开启新链，黑天鹅触发熔断保护</div></div>
+        <div class="pv-step"><div class="pv-icon">🔗</div><div class="pv-name">事件关系</div><div class="pv-desc">新事件增强/削弱/覆盖前情（机器连 + 人工补链）<br>v3 自动成链：高影响（重大）事件为链头，链头闭环周期内的一般/低影响事件自动并入，链尾 = 链头闭环周期；黑天鹅触发熔断保护</div></div>
       </div>
       <div class="loop-back">↺ 历史同类研判（当时预测 vs 指数实际走势 + 裁决）回流进新新闻的「判断增强」环节——样本越积越准，零编造，空样本诚实标「暂无」。v3 每条研判按自身锚点与窗口独立画带，不跨事件合成；事件关系（前情/后续/综合看法）仅作文字说明。</div>
       <div class="pipe-caption">行情口径：用户每日 feed 优先 → mock 兜底，全程显式标注数据来源；feed 由腾讯公开日线自动同步（服务启动 + 交易日 15:05 后，只写已收盘交易日），数据层可手填兜底或修正；拿不到行情只给原因不填 0。<strong>幅度区间与裁决锚定终局结算窗；短期反应窗仅作过程观察</strong>——旧台账条目保留原短期窗口径，新旧分列统计、不迁移不改写。</div>

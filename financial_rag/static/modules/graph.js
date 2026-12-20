@@ -3,9 +3,11 @@
 // 回答的是「这条研判之后指数实际走到哪、目标在哪、路上有哪些节点」：
 //   真实走向 = 用户每日 feed 的指数收盘点位（mock 兜底时显式标注，不冒充真实）
 //   最后目标 = 建档锚点收盘 × 预期幅度区间 → 目标点位带，延伸到结算日
-//   里程碑   = 建档 / 链起点·黑天鹅·熔断 / 下一节点 / 人工裁决 / 终局结算
-// v3 单事件链模型：每条研判是独立影响段，只按自身窗口/锚点/幅度画自己的预测带，不跨事件求和；
-// 高影响事件（重大）为链起点，黑天鹅触发熔断保护，事件关系仅作文字说明。
+//   里程碑   = 链头 / 链成员 / 链条闭环 / 黑天鹅·熔断 / 下一节点 / 人工裁决 / 终局结算
+// v3 单事件链模型（自动成链）：高影响事件（重大）为链头开启一条链；一般/低影响事件若建档时刻落在
+// 链头闭环周期内自动并入该链（服务端派生 chain_id/chain_role/chain_end）；链尾 = 链头闭环周期，
+// 下一个高影响事件另起新链，黑天鹅触发熔断保护。目标带按链头自身锚点/窗口/幅度绘制，不跨事件求和；
+// 事件关系（前情/后续/综合看法）仅作文字说明。
 // 不画当日涨跌幅（对研判无意义），只给点位与相对锚点的累计变化。
 // 缺数据一律诚实缺席：无锚点不画带、建档后无行情画「待登记」区，绝不补造点位。
 import { apiGet } from './api.js';
@@ -23,7 +25,7 @@ const DAY = 86400000;
 const NS = 'http://www.w3.org/2000/svg';
 const FONT = "'Segoe UI','PingFang SC','Microsoft YaHei',system-ui,sans-serif";
 
-// 图专用色板：青蓝=实际走势，琥珀=目标，紫=锚点，品红=链起点，玫红=黑天鹅，橙=熔断，酸绿=下一节点
+// 图专用色板：青蓝=实际走势，琥珀=目标，紫=锚点，品红=链头/链，玫红=黑天鹅，橙=熔断，酸绿=下一节点
 const C = {
   bg: '#0a0d13', plot: '#0d1119', grid: 'rgba(148,163,184,.10)', gridStrong: 'rgba(148,163,184,.20)',
   axis: '#5b6678', text: '#e8ebf2', text2: '#98a2b6', text3: '#6a7488',
@@ -229,7 +231,49 @@ export const GraphPanel = {
     const showImpact = ref(false);     // 下方「影响与依据」卡片展开
     const showChain = ref(false);      // 下方「事件关系」卡片展开
 
-    const entry = computed(() => entries.value.find((e) => e.id === selectedId.value) || null);
+    // ── 自动成链（服务端派生 chain_id / chain_role / chain_end，读取时算）──
+    // 高影响（major）条目 = 链头，开启一条链；建档时刻落在链头闭环周期内的一般/低影响条目自动并入
+    // 成为链成员；下一个高影响事件另起新链；废弃 / 黑天鹅 / 熔断作废不入任何链（各自独立可选）。
+    const chainGroups = computed(() => {
+      const map = new Map();
+      for (const e of (entries.value || [])) {
+        const key = e.chain_id || e.id;
+        let g = map.get(key);
+        if (!g) { g = { key, head: null, members: [], isChain: false, end: '' }; map.set(key, g); }
+        g.members.push(e);
+      }
+      for (const g of map.values()) {
+        g.members.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')
+          || String(a.id).localeCompare(String(b.id)));
+        g.head = g.members.find((m) => m.chain_role === 'head') || g.members[0];
+        g.isChain = g.members.some((m) => m.chain_role === 'head');
+        g.end = g.head.chain_end || '';
+      }
+      return [...map.values()].sort((a, b) => (b.head.created_at || '').localeCompare(a.head.created_at || '')
+        || String(b.head.id).localeCompare(String(a.head.id)));
+    });
+    const chainGroup = computed(() => {
+      const sel = entries.value.find((e) => e.id === selectedId.value);
+      if (!sel) return null;
+      return chainGroups.value.find((g) => g.members.some((m) => m.id === sel.id)) || null;
+    });
+    // 选中的是链成员时，图按链头（高影响事件）绘制目标带，成员只作链内节点
+    const entry = computed(() => {
+      const g = chainGroup.value;
+      if (!g) return null;
+      return g.isChain ? g.head : (entries.value.find((e) => e.id === selectedId.value) || null);
+    });
+    const chainMembers = computed(() => {
+      const g = chainGroup.value;
+      if (!g || !g.isChain) return [];
+      return g.members.filter((m) => m.id !== g.head.id).map((m) => ({
+        id: m.id, date: (m.created_at || '').slice(0, 10),
+        grade: GRADE[m.verdict_grade] || m.verdict_grade || '',
+        verdict: VERDICT[m.verdict] || '—',
+        name: eventName(m),
+        due: (m.terminal_due_at || m.ferment_due_at || m.due_at || '').slice(0, 10),
+      }));
+    });
     const cal = computed(() => (market.value && market.value.calendar) || null);
     const todayT = computed(() => toUTC((market.value && market.value.today) || fromUTC(Date.now())) || Date.now());
     const source = computed(() => (market.value && market.value.source) || '');
@@ -247,7 +291,7 @@ export const GraphPanel = {
 
     const lastSeries = computed(() => (series.value.length ? series.value[series.value.length - 1] : null));
 
-    // v3 单事件链模型：每条研判是独立事件影响段，锚点/目标带只按自身窗口与幅度计算
+    // v3 单事件链模型：成链时按链头（高影响事件）自身的窗口/锚点/幅度绘制目标带，不跨事件求和
     const anchor = computed(() => anchorOf(entry.value, series.value));
     const target = computed(() => targetOf(entry.value, anchor.value));
 
@@ -324,7 +368,7 @@ export const GraphPanel = {
       return { prev, next, combined: (prev && prev.combined) || '' };
     });
 
-    // ── 里程碑（v3）：只来自本条台账真实字段；每条研判独立成带、各自画自己的节点 ──
+    // ── 里程碑（v3）：只来自台账真实字段；成链时按链头成带，同时画链成员建档与链条闭环节点 ──
     // 里程碑历史胜率：读后端已聚合的里程碑对账（同口径，仅有样本时显示，零编造）
     const phaseHit = (phase, e0) => {
       const e = e0 || entry.value;
@@ -341,7 +385,7 @@ export const GraphPanel = {
       const push = (o) => { if (o.t !== null && o.t !== undefined) raw.push(o); };
       const mtag = (m) => clip(eventName(m), 22);
       const created = toUTC(e.created_at);
-      // v3 事件旗标（建档日）：链起点 / 黑天鹅 / 熔断作废
+      // v3 事件旗标（建档日）：链头 / 黑天鹅 / 熔断作废
       if (e.is_black_swan) {
         const bs = e.black_swan || {};
         push({ id: `swan-${e.id}`, kind: 'swan', t: created, label: '黑天鹅 · 熔断起点', sub: '不开启链 · 不进统计', color: C.swan,
@@ -358,12 +402,41 @@ export const GraphPanel = {
             说明: '黑天鹅时在途重叠或保护期内新建：预测作废，不进统计 / 不自动裁断 / 不注入分析',
             重启条件: '下一条高影响事件（重大）开始新链' } });
       } else if (e.chain_start) {
-        push({ id: `start-${e.id}`, kind: 'start', t: created, label: '链起点', sub: GRADE[e.verdict_grade] || '', color: C.chain,
-          memberId: e.id, memberTitle: mtag(e), baseLabel: '链起点',
+        const cg0 = chainGroup.value;
+        const cnt = cg0 && cg0.isChain ? cg0.members.length : 1;
+        push({ id: `start-${e.id}`, kind: 'start', t: created, label: '链头', sub: GRADE[e.verdict_grade] || '', color: C.chain,
+          memberId: e.id, memberTitle: mtag(e), baseLabel: '链头',
           detail: { 归属: mtag(e),
             判定: `${VERDICT[e.verdict] || e.verdict || '—'}${e.verdict_grade ? ' · ' + (GRADE[e.verdict_grade] || e.verdict_grade) : ''}`,
-            链模型: '高影响事件 = 一条独立预测链的起点；下一条高影响事件开启下一条链，窗口有交集即两条链并行，无交集即到期正常结束',
-            带口径: '按本条自身锚点/窗口/幅度画带，不与其他事件求和' } });
+            成链规则: '高影响事件（重大）= 链头，开启一条链；一般/低影响事件落在链头闭环周期内自动成链',
+            闭环周期: `链尾 = 链头闭环周期（${e.chain_end || '—'}）`,
+            本条数: `${cnt} 条（链头 1 + 自动成链 ${cnt - 1}）`,
+            带口径: '目标带按链头自身锚点/窗口/幅度绘制，不与其他事件求和；低影响事件只作链内节点' } });
+      }
+      // 自动成链：链成员建档旗标（一般/低影响事件落在链头闭环周期内 → 自动并入本链）+ 链条闭环终点
+      const cg = chainGroup.value;
+      if (cg && cg.isChain) {
+        const h = cg.head;
+        for (const m of cg.members) {
+          if (m.id === h.id) continue;
+          push({ id: `member-${m.id}`, kind: 'member', t: toUTC(m.created_at), label: '链成员',
+            sub: `${GRADE[m.verdict_grade] || '一般'} · ${mtag(m)}`, color: C.chain,
+            memberId: m.id, memberTitle: mtag(m), baseLabel: '链成员',
+            detail: { 归属: mtag(m),
+              分级: `${GRADE[m.verdict_grade] || m.verdict_grade || '—'}${m.verdict ? ' · ' + (VERDICT[m.verdict] || m.verdict) : ''}`,
+              归属链: `链头 ${(h.created_at || '').slice(0, 10)} ${clip(eventName(h), 22)}`,
+              成链规则: '一般/低影响事件建档时刻落在链头闭环周期内，自动并入该链（无需人工关联）',
+              链头闭环: cg.end || '—',
+              本条到期: (m.terminal_due_at || m.ferment_due_at || m.due_at || '').slice(0, 10) || '—' } });
+        }
+        push({ id: `chainend-${h.id}`, kind: 'chainend', t: toUTC(cg.end), label: '链条闭环',
+          sub: `链头闭环周期 · 共 ${cg.members.length} 条`, color: C.chain,
+          memberId: h.id, memberTitle: mtag(h), baseLabel: '链条闭环',
+          detail: { 链头: mtag(h),
+            链条终点: cg.end || '—',
+            成链范围: `${(h.created_at || '').slice(0, 10)} → ${cg.end || '—'}（链头闭环周期）`,
+            含事件: `${cg.members.length} 条（链头 1 + 自动成链 ${cg.members.length - 1}）`,
+            规则: '链的结尾是链头的闭环周期；下一个高影响事件另起新链，黑天鹅触发熔断' } });
       }
       // 本条自身决定性节点：下一节点 / 人工裁决 / 终局结算
       const nn = e.next_node;
@@ -600,7 +673,7 @@ export const GraphPanel = {
     // 观察窗 / 待登记区 / 今日线
     const regions = computed(() => {
       const e = entry.value, a = anchor.value;
-      const out = { obs: null, pending: null, todayX: null, termX: null, future: null };
+      const out = { obs: null, pending: null, todayX: null, termX: null, future: null, chainSpan: null };
       if (!e || !a) return out;
       const clampX = (t) => Math.max(P.x0, Math.min(P.x1, X(t)));
       const obs = toUTC(e.due_at);
@@ -619,6 +692,15 @@ export const GraphPanel = {
       if (todayT.value < domain.value.t1) {
         const x1 = clampX(todayT.value);
         if (P.x1 - x1 > 2) out.future = { x: x1, w: P.x1 - x1 };
+      }
+      // 自动成链区间：链头建档 → 链头闭环周期终点（链尾）
+      const cg = chainGroup.value;
+      if (cg && cg.isChain) {
+        const c0 = toUTC(cg.head.created_at), c1 = toUTC(cg.end);
+        if (c0 !== null && c1 !== null && c1 > c0) {
+          const x1 = clampX(c0), x2 = clampX(c1);
+          if (x2 - x1 > 2) out.chainSpan = { x: x1, w: x2 - x1, label: `⛓ 链条 · 链头闭环周期至 ${cg.end}（共 ${cg.members.length} 条）` };
+        }
       }
       return out;
     });
@@ -684,7 +766,12 @@ export const GraphPanel = {
         const swan = entries.value.find((x) => x.id === e.circuit_breaker_by);
         out.push({ tone: 'warn', text: `当前条目为熔断作废（黑天鹅${swan ? '「' + eventName(swan) + '」' : ''}后的保护期/在途重叠）：不进统计、不自动裁断、不注入分析；图上目标带仅作对照。` });
       } else if (e && e.chain_start) {
-        out.push({ tone: 'info', text: '当前条目为链起点（高影响事件）：每条研判按自身锚点/窗口/幅度画自己的预测带；下一条高影响事件开启下一条链，窗口有交集即两条链并行，无交集即到期正常结束。事件关系（前情/后续/综合看法）仅作文字说明，不参与计算。' });
+        const cg0 = chainGroup.value;
+        const mList = cg0 && cg0.isChain ? cg0.members.filter((m) => m.id !== e.id) : [];
+        const mTxt = mList.length
+          ? `链头闭环周期内已有 ${mList.length} 条一般/低影响事件自动并入（${mList.map((m) => (m.created_at || '').slice(5, 10)).join('、')}），只作本图链内节点、不另画带。`
+          : '链头闭环周期内还没有一般/低影响事件并入。';
+        out.push({ tone: 'info', text: `当前条目为链头（高影响事件）：开启一条自动成链，链尾 = 链头闭环周期（${e.chain_end || '—'}）。${mTxt}下一个高影响事件另起新链，黑天鹅触发熔断；目标带按链头自身锚点/窗口/幅度绘制，不跨事件求和。` });
       }
       if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），走势与目标带对照仅供界面验证，不可当实证。到「数据层 · 行情每日登记」补真实收盘。' });
       if (tg && tg.reason) out.push({ tone: 'warn', text: tg.reason });
@@ -724,6 +811,11 @@ export const GraphPanel = {
       return { kind: '交易日', title: p.date, date: p.date, color: p.t >= (a ? a.t : 0) ? C.post : C.axis, sub: '指数收盘点位', rows };
     });
 
+    // 成员 id → 所属链头 id（成链时下拉与图统一以链头为代表）
+    function headIdOf(id) {
+      const g = chainGroups.value.find((x) => x.members.some((m) => m.id === id));
+      return (g && g.isChain) ? g.head.id : id;
+    }
     // ── 数据加载 ──
     // 默认选「建档后行情覆盖最多」的一条：进来就能看到真实走向，而不是一张空图
     function pickDefault() {
@@ -750,9 +842,8 @@ export const GraphPanel = {
         entries.value = (v.entries || []).filter((e) => e.status !== 'deprecated');
         summary.value = v.summary || null;
         market.value = m;
-        if (!entries.value.some((e) => e.id === selectedId.value)) {
-          selectedId.value = pickDefault();
-        }
+        const keep = entries.value.some((e) => e.id === selectedId.value);
+        selectedId.value = headIdOf(keep ? selectedId.value : pickDefault());
         resetView();
       } catch (e) {
         error.value = e.message;
@@ -760,7 +851,7 @@ export const GraphPanel = {
       }
       loading.value = false;
     }
-    function select(id) { selectedId.value = id; pinned.value = null; hover.value = null; resetView(); }
+    function select(id) { selectedId.value = headIdOf(id); pinned.value = null; hover.value = null; resetView(); }
     function resetView() {
       const a = autoDomain.value;
       // 全量跨度超上限时不能沿用全量中心：一年行情 + 240 天上限会把锚点/目标带甩出视野。
@@ -948,10 +1039,16 @@ export const GraphPanel = {
     onMounted(() => { if (!entries.value.length) loadAll(); });
     onBeforeUnmount(() => { drag = null; });
 
-    // 下拉按单条研判展示（v3 不再按事件链成组）：前缀标出 链起点 / 黑天鹅 / 熔断作废
+    // 下拉按链分组展示（自动成链）：链头代表整条链（标注链尾闭环日），独立条目单独一项
     const optionLabel = (e) => {
-      const tag = e.is_black_swan ? '黑天鹅' : e.circuit_breaker ? '熔断作废' : e.chain_start ? '链起点' : '';
+      const tag = e.is_black_swan ? '黑天鹅' : e.circuit_breaker ? '熔断作废' : e.chain_role === 'head' ? '链头' : '';
       return [(e.created_at || '').slice(0, 10), tag, clip(eventName(e), 30), VERDICT[e.verdict] || '—'].filter(Boolean).join(' · ');
+    };
+    const groupLabel = (g) => {
+      if (!g.isChain) return optionLabel(g.head);
+      const n = g.members.length - 1;
+      return `⛓ ${(g.head.created_at || '').slice(5, 10)} ${clip(eventName(g.head), 26)}`
+        + `（链头${n ? ` · 含 ${n} 条自动成链` : ''} · 闭环至 ${g.end || '—'}）`;
     };
     const verdictTone = (v) => (v === 'bullish' ? 'up' : v === 'bearish' ? 'down' : 'flat');
 
@@ -991,6 +1088,7 @@ export const GraphPanel = {
 
     return {
       VBW, VBH, P, C, entries, selectedId, loading, error, market, marketError, view, entry,
+      chainGroups, chainGroup, chainMembers,
       series, anchor, target, milestones, relations, flags, pts, pathPre, pathPost, pathArea, band, regions,
       volInfo, volumeBars, fmtVol,
       lastSeries,
@@ -1000,7 +1098,7 @@ export const GraphPanel = {
       crossX, crossY, source, isMock, todayT, lastPost,
       showGuide, moreOpen, showImpact, showChain,
       loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
-      pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, verdictTone, meansChips,
+      pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, groupLabel, verdictTone, meansChips,
       fromUTC, md, price, signed, clip, eventName, newsHead, VERDICT, GRADE, RELATION, REVIEW, DIMS,
       bandOn: computed(() => view.band), milesOn: computed(() => view.miles),
     };
@@ -1010,7 +1108,7 @@ export const GraphPanel = {
     <div class="panel-header gp-head">
       <div class="gp-head-txt">
         <h2>研判时间线 <span class="gp-kicker">科创50 真实走势 · 目标点位带 · 里程碑</span></h2>
-        <p>每条研判之后，指数实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。只画台账与行情里真实存在的数据，缺数据就留空不补造。</p>
+        <p>每条研判（或自动成链的整条链）之后，指数实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。高影响事件（重大）为链头，链头闭环周期内的一般/低影响事件自动并入同一条链、链尾即链头闭环周期；下一个高影响事件另起新链，黑天鹅触发熔断。只画台账与行情里真实存在的数据，缺数据就留空不补造。</p>
       </div>
       <div class="gp-head-act">
         <span class="gp-src" :class="isMock ? 'mock' : (source === 'user_feed' ? 'real' : 'none')">
@@ -1029,9 +1127,9 @@ export const GraphPanel = {
       <div class="gp-controls">
         <div class="gp-ctl-row gp-ctl-pick">
           <label class="gp-ctl gp-ctl-entry">
-            <span class="gp-ctl-k">研判条目</span>
+            <span class="gp-ctl-k">研判 / 链</span>
             <select class="input" :value="selectedId" @change="select($event.target.value)">
-              <option v-for="e in entries" :key="e.id" :value="e.id">{{ optionLabel(e) }}</option>
+              <option v-for="g in chainGroups" :key="g.key" :value="g.head.id">{{ groupLabel(g) }}</option>
             </select>
           </label>
         </div>
@@ -1090,7 +1188,7 @@ export const GraphPanel = {
             <div class="gp-rule"><i class="gp-rule-sw band"></i>
               <div><b>目标点位带（琥珀带）</b><p>锚点 × (1 + 预期幅度区间)，从建档日横向延伸到结算日；带右端即结算日。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw flag"></i>
-              <div><b>里程碑旗标（顶部）</b><p>决定性节点：下一节点 / 人工裁决 / 终局结算；建档日的链起点 / 黑天鹅 / 熔断作废各有旗标。每条研判按自身锚点与窗口画带，不跨事件合成。点旗标看判据与依据。</p></div></div>
+              <div><b>里程碑旗标（顶部）</b><p>链头（高影响事件）/ 链成员（落在链头闭环周期内自动并入的一般影响事件）/ 链条闭环（链头闭环周期终点）/ 下一节点 / 人工裁决 / 终局结算；黑天鹅 / 熔断作废各有旗标。成链时目标带按链头自身口径绘制，低影响事件只作链内节点。点旗标看判据与依据。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw trade"></i>
               <div><b>买卖点（可选开关）</b><p>三角 = 锚点进场，虚线 = 区间远端出场；仓位 = 70% × 强度 × 置信度。规则推导，可能错。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw hatch"></i>
@@ -1138,6 +1236,13 @@ export const GraphPanel = {
 
             <!-- 观察窗 / 待登记区 / 今日之后 -->
             <rect v-if="regions.future" :x="regions.future.x" :y="P.y0" :width="regions.future.w" :height="P.y1 - P.y0" fill="rgba(99,102,241,.05)"></rect>
+            <!-- 自动成链区间：链头建档 → 链头闭环周期终点（链尾） -->
+            <g v-if="regions.chainSpan">
+              <rect :x="regions.chainSpan.x" :y="P.y0" :width="regions.chainSpan.w" :height="P.y1 - P.y0" fill="rgba(244,114,182,.055)"></rect>
+              <line :x1="regions.chainSpan.x" :x2="regions.chainSpan.x" :y1="P.y0" :y2="P.y1" :stroke="C.chain" stroke-width="1" stroke-dasharray="3 4" opacity=".5"></line>
+              <line :x1="regions.chainSpan.x + regions.chainSpan.w" :x2="regions.chainSpan.x + regions.chainSpan.w" :y1="P.y0" :y2="P.y1" :stroke="C.chain" stroke-width="1" stroke-dasharray="3 4" opacity=".5"></line>
+              <text :x="regions.chainSpan.x + 8" :y="P.py1 - 44" :fill="C.chain" font-size="10" opacity=".85">{{ regions.chainSpan.label }}</text>
+            </g>
             <g v-if="regions.obs">
               <rect :x="regions.obs.x" :y="P.y0" :width="regions.obs.w" :height="P.y1 - P.y0" :fill="C.observe"></rect>
               <rect :x="regions.obs.x" :y="P.y0" :width="regions.obs.w" :height="P.y1 - P.y0" fill="url(#gpHatch)" opacity=".5"></rect>
@@ -1281,7 +1386,8 @@ export const GraphPanel = {
             <span class="gp-cal">{{ entry.caliber === 'terminal' ? '终局口径' : '旧短期口径' }}</span>
             <span v-if="entry.is_black_swan" class="gp-cal gp-cal-swan" title="黑天鹅：全球性/全行业系统性冲击，不开启链、不进统计，触发熔断保护">🌊 黑天鹅</span>
             <span v-else-if="entry.circuit_breaker" class="gp-cal gp-cal-circuit" title="熔断作废：黑天鹅后保护期/在途重叠，不进统计">⛔ 熔断作废</span>
-            <span v-else-if="entry.chain_start" class="gp-cal gp-cal-start" title="链起点：高影响事件开启一条独立预测链">⛓ 链起点</span>
+            <span v-else-if="entry.chain_role === 'head'" class="gp-cal gp-cal-start" :title="'链头：高影响（重大）事件开启自动成链，链尾 = 链头闭环周期 ' + (entry.chain_end || '—')">⛓ 链头</span>
+            <span v-else-if="entry.chain_start" class="gp-cal gp-cal-start" title="链起点：高影响事件开启一条预测链">⛓ 链起点</span>
           </div>
           <div class="gp-means" v-if="meansChips.length">
             <span v-for="c in meansChips" :key="c.label" class="gp-mean-chip" :class="c.tone">{{ c.label }}</span>
@@ -1289,6 +1395,7 @@ export const GraphPanel = {
           <div class="gp-topic">{{ eventName(entry) }}</div>
           <div class="gp-kv" v-if="entry.is_black_swan"><span>黑天鹅依据</span><b class="gp-dim">{{ (entry.black_swan || {}).reason || '—' }} · {{ (entry.black_swan || {}).source === 'human' ? '人工标记' : 'LLM 判定' }}</b></div>
           <div class="gp-kv" v-if="entry.circuit_breaker"><span>熔断来源</span><b class="gp-dim">{{ circuitByLabel(entry) || '黑天鹅' }}</b></div>
+          <div class="gp-kv" v-if="entry.chain_role === 'head' && entry.chain_end"><span>自动成链</span><b>{{ chainMembers.length ? '含 ' + chainMembers.length + ' 条一般影响事件 · ' : '暂无一般影响事件并入 · ' }}链尾 {{ entry.chain_end }}</b></div>
           <div class="gp-kv"><span>预期幅度</span><b>{{ target && target.mag ? target.mag.text : '未给幅度区间' }}</b></div>
           <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
           <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 建档锚点</b></div>
@@ -1335,6 +1442,18 @@ export const GraphPanel = {
             <div class="gp-kv" v-if="entry.verdict_reasoning"><span>判断依据</span><b class="gp-dim">{{ clip(entry.verdict_reasoning, 170) }}</b></div>
             <div class="gp-kv" v-if="entry.materiality && entry.materiality.reasons && entry.materiality.reasons.length"><span>重大性</span><b class="gp-dim">{{ entry.materiality.score }}/{{ entry.materiality.threshold }} 分 · {{ clip(entry.materiality.reasons.join('；'), 130) }}</b></div>
             <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.magnitude_basis"><span>幅度口径</span><b class="gp-dim">{{ clip(entry.star50_impact.magnitude_basis, 170) }}</b></div>
+          </div>
+        </div>
+
+        <div class="gp-card" v-if="chainMembers.length">
+          <div class="gp-card-k">链成员 <span class="gp-card-sum">一般影响 · 链头闭环周期内自动并入</span></div>
+          <div class="gp-clist">
+            <div v-for="m in chainMembers" :key="m.id" class="gp-citem">
+              <span class="gp-cdate">{{ m.date }}</span>
+              <span class="gp-cgrade">{{ m.grade }}</span>
+              <span class="gp-cname" :title="m.name">{{ clip(m.name, 34) }}</span>
+              <span class="gp-cvd">{{ m.verdict }}</span>
+            </div>
           </div>
         </div>
 
