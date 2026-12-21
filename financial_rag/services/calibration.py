@@ -38,6 +38,16 @@ SHORT_WINDOW_BASE_DAYS = 7.0
 WINDOW_FACTOR_CAP = 3.0
 TERMINAL_DEFAULT_DAYS = 30
 
+# ---- 幅度可归因分解：α（事件贡献）+ g（市场状态）----
+# 2026-12 用户拍板：幅度从单一标量结果改为可归因的两项加法分解（不再往乘积里塞 y）：
+#   预期幅度 = 事件项 α + 市场项 g(y)
+# y = 建档时行情分档快照（market_regime：近 20 交易日涨跌 ±10% 判 up/range/down）。
+# g = clip(MARKET_TERM_COEF × 近20交易日涨跌%, ±MARKET_TERM_CAP_PCT)：有界、可解释的
+# 行情动量延续项（默认终局窗 30 自然日 ≈ 近 20 交易日），与 α 单位同为 %，直接相加。
+# 经验初值、非实测；后续用台账 by_regime 分桶战绩校准。
+MARKET_TERM_COEF = 0.3
+MARKET_TERM_CAP_PCT = 4.0
+
 # ---- 重大性判决策略 ----
 # rule_only:    门槛只认规则分类打分（LLM 视图仅留痕，不翻案）
 # hybrid:       有限放权——规则判重大为底线；规则未过门槛时，LLM 高置信(high)+

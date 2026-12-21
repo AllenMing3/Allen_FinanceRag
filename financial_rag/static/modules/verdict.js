@@ -12,7 +12,7 @@
 // 🗑 废弃写入台账 deprecated 标记（保留原记录，不计入任何统计、不自动裁断、不注入分析，「已废弃」里可恢复）。
 import { api, apiGet, apiDelete } from './api.js';
 import { store, toast, openChat } from './store.js';
-import { star50Magnitude } from './render.js';
+import { star50Magnitude, star50Decomposition } from './render.js';
 
 const { ref, reactive, computed, watch, onActivated, nextTick } = Vue;
 
@@ -483,6 +483,8 @@ export const VerdictPanel = {
       };
     };
     const fmtRange = (r) => Array.isArray(r) && r.length === 2 ? r[0] + '% ~ ' + r[1] + '%' : '缺失';
+    // 幅度可归因分解（2026-12）：事件项 α + 市场项 g；旧条目无 decomposition 返回 null（不补造）
+    const decompOf = (e) => star50Decomposition(e && e.star50_impact);
 
     // ── 列表瘦身：卡片默认只显一行摘要，点开才看详情 ──
     const cardOpen = reactive({});
@@ -615,7 +617,7 @@ export const VerdictPanel = {
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint, linkedIds,
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
-      MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange,
+      MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange, decompOf,
       regionRows, regionLabel, regimeRows, regimeLabel, TREND_VIEW_LABELS,
       FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
       cardOpen, statsOpen, toggleCard, day, filterCount, refState,
@@ -1126,6 +1128,9 @@ export const VerdictPanel = {
           </div>
           <div v-if="traceOf(e).magnitude && !traceOf(e).magnitude.skipped" class="vd-price-detail">
             幅度流水线：规则基线 {{ fmtRange(traceOf(e).magnitude.rule_range) }} → KB 校准 {{ fmtRange(traceOf(e).magnitude.kb_range) }}；LLM 预期 {{ fmtRange(traceOf(e).magnitude.llm_range) }} → 自研侧 {{ fmtRange(traceOf(e).magnitude.self_range) }} → <strong>融合 {{ fmtRange(traceOf(e).magnitude.fused_range) }}</strong>
+          </div>
+          <div v-if="decompOf(e)" class="vd-price-detail">
+            幅度可归因分解：事件项 α {{ decompOf(e).eventText }} ＋ 市场项 g {{ decompOf(e).marketText }}（{{ decompOf(e).regimeText }}<template v-if="decompOf(e).changeText"> · 近20日 {{ decompOf(e).changeText }}</template>）→ <strong>合计 {{ decompOf(e).totalText }}</strong>
           </div>
           <div class="vd-chip-sub" style="margin-top:2px">
             事件分类：{{ (traceOf(e).event || {}).label || '—' }}（{{ (traceOf(e).event || {}).source === 'llm' ? 'LLM 判定' : '规则兜底' }}）

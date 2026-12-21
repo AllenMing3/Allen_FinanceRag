@@ -77,6 +77,34 @@ export function star50Magnitude(imp) {
   return { move, band, color, text: `预期${move} ${band}` };
 }
 
+// ── 幅度可归因分解（2026-12）：事件项 α + 市场项 g（建档时行情档位）──
+
+const DECOMP_REGIME_LABELS = { up: '单边上涨', range: '常规震荡', down: '单边下跌', unknown: '未知' };
+
+/**
+ * 后端 star50_impact.decomposition → 展示口径（旧条目无分解返回 null，不补造）。
+ */
+export function star50Decomposition(imp) {
+  const d = imp && imp.decomposition;
+  if (!d || !Array.isArray(d.event_pct) || d.event_pct.length !== 2 || d.market_pct == null) return null;
+  const e0 = Number(d.event_pct[0]), e1 = Number(d.event_pct[1]), g = Number(d.market_pct);
+  if (![e0, e1, g].every(Number.isFinite)) return null;
+  const signed = (v) => (v > 0 ? '+' : '') + v.toFixed(2);
+  const chg = d.regime_change_pct == null ? NaN : Number(d.regime_change_pct);
+  const tot = Array.isArray(d.total_pct) && d.total_pct.length === 2
+    ? d.total_pct.map(Number) : null;
+  return {
+    eventText: `${e0.toFixed(2)}% ~ ${e1.toFixed(2)}%`,
+    marketPct: g,
+    marketText: signed(g) + '%',
+    regime: d.regime || 'unknown',
+    regimeText: DECOMP_REGIME_LABELS[d.regime] || d.regime || '未知',
+    changeText: Number.isFinite(chg) ? signed(chg) + '%' : '',
+    totalText: tot && tot.every(Number.isFinite) ? `${tot[0].toFixed(2)}% ~ ${tot[1].toFixed(2)}%` : '',
+    available: d.available !== false,
+  };
+}
+
 // ── 徽章组件（全局注册，模板里直接用）──
 
 export const VerdictBadge = {

@@ -12,7 +12,7 @@
 // 缺数据一律诚实缺席：无锚点不画带、建档后无行情画「待登记」区，绝不补造点位。
 import { apiGet } from './api.js';
 import { store, toast, gotoPanel } from './store.js';
-import { star50Magnitude } from './render.js';
+import { star50Magnitude, star50Decomposition } from './render.js';
 
 const { ref, reactive, computed, watch, onActivated, onMounted, onBeforeUnmount } = Vue;
 
@@ -1068,6 +1068,9 @@ export const GraphPanel = {
       return out;
     });
 
+    // 幅度可归因分解（2026-12）：事件项 α + 市场项 g；旧条目无 decomposition 返回 null（不补造）
+    const decompOf = (e) => star50Decomposition(e && e.star50_impact);
+
     // 折叠卡片头摘要：收起时也能一眼知道里面有多少内容
     const impactSummary = computed(() => {
       const e = entry.value;
@@ -1099,6 +1102,7 @@ export const GraphPanel = {
       showGuide, moreOpen, showImpact, showChain,
       loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
       pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, groupLabel, verdictTone, meansChips,
+      decompOf,
       fromUTC, md, price, signed, clip, eventName, newsHead, VERDICT, GRADE, RELATION, REVIEW, DIMS,
       bandOn: computed(() => view.band), milesOn: computed(() => view.miles),
     };
@@ -1442,6 +1446,7 @@ export const GraphPanel = {
             <div class="gp-kv" v-if="entry.verdict_reasoning"><span>判断依据</span><b class="gp-dim">{{ clip(entry.verdict_reasoning, 170) }}</b></div>
             <div class="gp-kv" v-if="entry.materiality && entry.materiality.reasons && entry.materiality.reasons.length"><span>重大性</span><b class="gp-dim">{{ entry.materiality.score }}/{{ entry.materiality.threshold }} 分 · {{ clip(entry.materiality.reasons.join('；'), 130) }}</b></div>
             <div class="gp-kv" v-if="entry.star50_impact && entry.star50_impact.magnitude_basis"><span>幅度口径</span><b class="gp-dim">{{ clip(entry.star50_impact.magnitude_basis, 170) }}</b></div>
+            <div class="gp-kv" v-if="decompOf(entry)"><span>幅度分解</span><b class="gp-dim">事件项 α {{ decompOf(entry).eventText }} ＋ 市场项 g {{ decompOf(entry).marketText }}（{{ decompOf(entry).regimeText }}<template v-if="decompOf(entry).changeText"> · 近20日 {{ decompOf(entry).changeText }}</template>）</b></div>
           </div>
         </div>
 

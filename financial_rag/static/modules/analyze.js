@@ -7,7 +7,7 @@
 // 内部机制（思考计划/融合系数/校验警告/抽取统计）全部收进技术明细，不占正文。
 import { api, apiGet } from './api.js';
 import { store, toast, openChat, gotoPanel } from './store.js';
-import { star50Magnitude } from './render.js';
+import { star50Magnitude, star50Decomposition } from './render.js';
 import { AzTrendChart } from './az_trend.js';
 
 const { ref, reactive, computed, watch, onMounted, onActivated, onUnmounted, nextTick } = Vue;
@@ -218,6 +218,7 @@ export const AnalyzePanel = {
     // ── 展示助手 ──
     const sOf = (d) => (d && d.structured) || {};
     const magOf = (d) => star50Magnitude(d && d.star50_impact);
+    const decompOf = (d) => star50Decomposition(d && d.star50_impact);
     const nextNodeOf = (d) => (d && d.next_node) || sOf(d).next_node;
     // 节点依据维度：原文明示（强）/ 类型惯例推演（弱）/ 在途事件链 / 系统兜底
     const NODE_DIM = {
@@ -535,7 +536,7 @@ export const AnalyzePanel = {
       hot, hotPickKey, hotFill, hotFillDraft, loadHot, pickHot,
       history, historyError, loadHistory, market, board, eventSteps, nextNodeDate,
       IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS,
-      sOf, magOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
+      sOf, magOf, decompOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
       chainRelOf, chainMeta, chainPrior,
       icMeta, icObs, dirLabel, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
       openSec, allOpen, techOpen, isOpen, toggleSec, jumpSec, openTech, backToTop,
@@ -635,6 +636,7 @@ export const AnalyzePanel = {
           <template v-if="magOf(newsResult)">
             <div class="az-mag" :style="{ color: magOf(newsResult).color }">{{ magOf(newsResult).text }}</div>
             <div class="az-mag-sub">终局结算窗 · {{ newsResult.star50_impact.horizon_days || '?' }} {{ newsResult.star50_impact.horizon_type === 'calendar' ? '自然日' : '交易日' }}累计 · {{ newsResult.star50_impact.index_name || '科创50' }} <code>{{ newsResult.star50_impact.index_code || '' }}</code></div>
+            <div v-if="decompOf(newsResult)" class="az-mag-sub">🧩 幅度分解：事件项 α {{ decompOf(newsResult).eventText }} ＋ 市场项 g {{ decompOf(newsResult).marketText }}（{{ decompOf(newsResult).regimeText }}<template v-if="decompOf(newsResult).changeText"> · 近20日 {{ decompOf(newsResult).changeText }}</template>）</div>
           </template>
           <div v-else class="az-minor-note">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不进复盘台账）</div>
       
@@ -916,6 +918,7 @@ export const AnalyzePanel = {
             <template v-if="(newsResult.judgment_trace || {}).magnitude">
               <div>规则基线 {{ fmtRange(newsResult.judgment_trace.magnitude.rule_range) }} → KB 校准 {{ fmtRange(newsResult.judgment_trace.magnitude.kb_range) }}；LLM 预期 {{ fmtRange(newsResult.judgment_trace.magnitude.llm_range) }} → 自研侧 {{ fmtRange(newsResult.judgment_trace.magnitude.self_range) }} → <strong>融合 {{ fmtRange(newsResult.judgment_trace.magnitude.fused_range) }}</strong></div>
               <div>系数：强度 {{ newsResult.judgment_trace.magnitude.intensity_factor ?? '—' }} · 影响面传导 {{ newsResult.judgment_trace.magnitude.transmission_factor ?? '—' }} · KB 佐证 {{ newsResult.judgment_trace.magnitude.kb_factor ?? '—' }}</div>
+              <div v-if="decompOf(newsResult)">幅度可归因分解：事件项 α {{ decompOf(newsResult).eventText }} ＋ 市场项 g {{ decompOf(newsResult).marketText }}（行情档位 {{ decompOf(newsResult).regimeText }}<template v-if="decompOf(newsResult).changeText">，近20交易日 {{ decompOf(newsResult).changeText }}</template>）= <strong>合计 {{ decompOf(newsResult).totalText }}</strong></div>
             </template>
             <div v-if="(newsResult.star50_impact || {}).magnitude_basis">⚖️ {{ newsResult.star50_impact.magnitude_basis }}</div>
             <template v-if="magOf(newsResult) && ((newsResult.materiality || {}).reasons || []).length">

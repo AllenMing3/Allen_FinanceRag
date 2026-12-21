@@ -5,7 +5,7 @@
 """
 from financial_rag.services.calibration import (
     DOMESTIC_BULLISH_FACTOR, GRADE_MAG_FACTOR, LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF,
-    REGION_MAG_FACTOR,
+    MARKET_TERM_CAP_PCT, MARKET_TERM_COEF, REGION_MAG_FACTOR,
 )
 from financial_rag.services.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
 from financial_rag.services.judgment.rules import transmission_factor
@@ -135,6 +135,38 @@ def normalize_llm_magnitude(raw, verdict: str) -> tuple:
         if lo > hi:
             lo, hi = hi, lo
     return [round(lo, 2), round(hi, 2)], warns
+
+
+def market_term(regime_state) -> dict:
+    """市场状态加性项 g(y)：有界、可解释的行情动量延续项（与事件项 α 同为 %，相加）。
+
+    y = market.market_regime() 快照（只读真实 feed；缺失/available=False/unknown → 0，
+    诚实缺席不猜，mock 永不参与）。g = clip(coef × 近20交易日涨跌%, ±cap)：默认终局窗
+    30 自然日 ≈ 近 20 交易日，系数是动量延续的保守折算而非拟合。
+    经验初值、非实测，待台账 by_regime 分桶战绩校准。
+    Returns: {pct, regime, change_pct, coefficient, cap_pct, available}
+    """
+    regime = "unknown"
+    change = None
+    ok = False
+    if isinstance(regime_state, dict):
+        regime = regime_state.get("regime") or "unknown"
+        raw_change = regime_state.get("change_pct")
+        src = str(regime_state.get("data_source") or "").strip().lower()
+        if (regime_state.get("available") is True and src != "mock"
+                and isinstance(raw_change, (int, float))
+                and not isinstance(raw_change, bool)):
+            change = float(raw_change)
+            ok = True
+    elif isinstance(regime_state, str) and regime_state.strip():
+        regime = regime_state.strip().lower()
+    g = 0.0
+    if ok:
+        g = round(max(-MARKET_TERM_CAP_PCT,
+                      min(MARKET_TERM_CAP_PCT, MARKET_TERM_COEF * change)), 2)
+    return {"pct": g, "regime": regime, "change_pct": change,
+            "coefficient": MARKET_TERM_COEF, "cap_pct": MARKET_TERM_CAP_PCT,
+            "available": ok}
 
 
 def _mid(r: list) -> float:

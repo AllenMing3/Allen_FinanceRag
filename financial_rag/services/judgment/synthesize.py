@@ -23,7 +23,7 @@ from financial_rag.services.judgment.assets import (
 )
 from financial_rag.services.judgment.magnitude import (
     LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF, _GRADE_MAG_FACTOR, _blend, is_low_confidence,
-    kb_magnitude, normalize_llm_magnitude, region_factor, rule_magnitude,
+    kb_magnitude, market_term, normalize_llm_magnitude, region_factor, rule_magnitude,
 )
 from financial_rag.services.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
@@ -168,13 +168,17 @@ def _released_materiality(base: dict, note: str, source: str) -> dict:
 def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                metrics: dict = None, entities: dict = None,
                kb_sources: list = None, kb_search_info: dict = None,
-               source_region: str = "", policy: str = None) -> dict:
+               source_region: str = "", policy: str = None,
+               market_regime: dict = None) -> dict:
     """自研评判机制总入口。
 
     source_region：新闻来源地域 domestic/international，幅度乘地域因子
     （国内打折/国际放大）；缺省/未知 → 1.0 中性，旧调用方行为不变。
     policy：重大性判决策略 rule_only / hybrid / llm_primary；缺省走 calibration 默认
     （MATERIALITY_POLICY，默认 llm_primary LLM 主导）；未知值回落默认。
+    market_regime：建档时行情分档快照（market.market_regime() dict，或档位字符串）；
+    幅度可归因分解的市场项 g = clip(coef × 近20交易日涨跌%, ±cap)，与事件项 α 相加；
+    缺省/数据不足 → g=0（旧行为逐字节不变）。
 
     Returns: {materiality, star50_impact, judgment_trace, confidence_fused}
     star50_impact 为 None 表示未达重大门槛（诚实：不给幅度）。
@@ -485,6 +489,29 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     if fused[0] > fused[1]:
         fused = [fused[1], fused[0]]
 
+    # 幅度可归因分解（2026-12）：事件项 α（上面融合结果）+ 市场项 g（建档时行情档位），
+    # 加法而非乘法：不同来源各占一项，残差可观测、系数可被台账分桶校准；
+    # 与超额裁决口径对齐——裁决侧超额取事件项 α 对照，总幅度含市场项 g。
+    # 缺省/行情不足（mock/unknown）→ g=0，旧行为逐字节不变。
+    alpha_range = list(fused)
+    mkt = market_term(market_regime)
+    g = mkt["pct"]
+    if g:
+        fused = [round(v + g, 2) for v in fused]
+        fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
+        if fused[0] > fused[1]:
+            fused = [fused[1], fused[0]]
+    if mkt["available"]:
+        mkt_note = (
+            f"可归因分解：事件项 α {alpha_range} + 市场项 g {g:+.2f}%"
+            f"（行情档位 {mkt['regime']}，近 20 交易日 {mkt['change_pct']:+.2f}%"
+            f" × 系数 {mkt['coefficient']:g} 截 ±{mkt['cap_pct']:g}%）= 合计 {fused}；"
+            "加法分解（非乘法），经验初值、非实测，待台账 by_regime 分桶战绩校准；")
+    elif market_regime is not None:
+        mkt_note = "市场项 g 缺席（行情分档不可用或数据不足）→ 幅度仅事件项 α；"
+    else:
+        mkt_note = ""
+
     star = load_star50()
     llm_impact = structured.get("star50_impact") if isinstance(
         structured.get("star50_impact"), dict) else {}
@@ -502,6 +529,16 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "index_name": star["meta"].get("index_name", "科创50"),
         "direction": verdict,
         "magnitude_pct": fused,
+        "decomposition": {
+            "event_pct": alpha_range,
+            "market_pct": g,
+            "total_pct": fused,
+            "regime": mkt["regime"],
+            "regime_change_pct": mkt["change_pct"],
+            "coefficient": mkt["coefficient"],
+            "cap_pct": mkt["cap_pct"],
+            "available": mkt["available"],
+        },
         "horizon_days": terminal_days,
         "horizon_type": "calendar",
         "transmission": transmission,
@@ -520,6 +557,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                + ("·国内利好降级" if (source_region or "").strip().lower() == "domestic" and verdict == "bullish" else "")
                + "：国内打折/国际放大，经验初值、待分地域战绩校准）；"
                if rf != 1.0 else "")
+            + mkt_note
             + "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),
         "warnings": mag_warns,
@@ -527,6 +565,11 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     trace["magnitude"] = {
         "skipped": False, "rule_range": r_range, "kb_range": k_range,
         "llm_range": l_range, "self_range": self_range, "fused_range": fused,
+        "alpha_range": alpha_range,
+        "market_term": g,
+        "market_regime": mkt["regime"],
+        "market_change_pct": mkt["change_pct"],
+        "market_available": mkt["available"],
         "intensity_factor": round(0.6 + 0.7 * (materiality["score"] / 100.0), 4),
         "grade_factor": grade_factor,
         "window_factor": window_factor,

@@ -14,13 +14,15 @@ Financial RAG — 自研评判机制（重大新闻 → 科创50 影响量化）
 传导强弱由「事件影响面」分档决定，不再依赖成分股命中与权重。
 
 诚实边界（不可美化）：
-  - 幅度 = 经验基线 × 强度 × 影响面分档 × grade 乘数，经 KB 佐证校准（零命中不校准）与 LLM 预期融合，非实测
+  - 幅度可归因分解（2026-12）：事件项 α = 经验基线 × 强度 × 影响面分档 × grade 乘数，
+    经 KB 佐证校准（零命中不校准）与 LLM 预期融合；市场项 g = clip(系数 × 近 20 交易日
+    涨跌%, ±上限) 加法叠加，与 α 单位同为 %（经验初值、非实测，待 by_regime 分桶校准）
   - 方向性区间非对称：下限承诺方向（不贴 0），上限随不确定度放宽（重大性裕度/硬数据/LLM 缺失）；中性对称
   - 影响面分档是粗粒度近似（板块级/硬数据/行业级措辞/弱），不区分龙头与尾部公司
   - 澄清/否认/传闻语境降重大性（未经证实不等于事件落地）；分类对标题/导语加权
   - LLM 没给幅度 → 只用规则侧并标 degraded；不编造精确数字
-  - 尚未接入：实时市场波动状态调节（Tushare 指数/ETF 接口无权限）、
-    台账实证自校准（命中率样本积累中），数据到位后再深化
+  - 尚未接入：时间形状（峰值/衰减随事件类型）、台账实证自校准（命中率样本积累中），
+    数据到位后再深化
 """
 
 
@@ -30,7 +32,7 @@ from financial_rag.services.judgment.assets import (
     load_star50,
 )
 from financial_rag.services.judgment.magnitude import (
-    kb_magnitude, normalize_llm_magnitude, region_factor, rule_magnitude,
+    kb_magnitude, market_term, normalize_llm_magnitude, region_factor, rule_magnitude,
 )
 from financial_rag.services.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
@@ -44,6 +46,6 @@ __all__ = [
     "classify_event", "score_materiality", "transmission_factor",
     "score_kb_support", "detect_contradiction", "score_rule_quality",
     "llm_confidence_score", "confidence_label",
-    "rule_magnitude", "kb_magnitude", "normalize_llm_magnitude", "region_factor",
+    "rule_magnitude", "kb_magnitude", "market_term", "normalize_llm_magnitude", "region_factor",
     "synthesize", "normalize_materiality_view", "build_action_plan",
 ]

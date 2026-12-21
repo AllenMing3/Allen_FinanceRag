@@ -196,3 +196,75 @@ class TestLLMPrimaryDecisionConsistency:
         assert gm["final_material"] == mat["is_material"] is False
         assert gm["final_event"] == mat["event_type"]
         assert out["judgment_trace"]["decision"]["final"]["is_material"] == gm["final_material"]
+
+
+class TestMarketTermDecomposition:
+    """幅度可归因分解：α（事件）+ g（市场状态），加法有界；缺省/行情不足不改旧行为。"""
+
+    text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
+
+    def _run(self, regime):
+        structured = {"verdict": "bullish", "verdict_grade": "moderate",
+                      "event_type": "policy_regulation"}
+        out = judgment.synthesize(self.text, structured, "bullish", "high",
+                                  market_regime=regime)
+        assert out["star50_impact"] is not None
+        return out
+
+    def test_default_none_keeps_old_behavior(self):
+        """缺省 market_regime → g=0，总幅度逐字等于事件项 α，口径文案不追加分解。"""
+        out = self._run(None)
+        dec = out["star50_impact"]["decomposition"]
+        assert dec["market_pct"] == 0.0 and dec["available"] is False
+        assert dec["event_pct"] == out["star50_impact"]["magnitude_pct"]
+        assert out["judgment_trace"]["magnitude"]["alpha_range"] == dec["event_pct"]
+        assert "可归因分解" not in out["star50_impact"]["magnitude_basis"]
+
+    def test_up_regime_adds_bounded_market_term(self):
+        """单边上涨（近20日 +15%）→ g=clip(0.3×15, ±4)=+4，总幅度=α+4，落 trace 与 basis。"""
+        out = self._run({"available": True, "regime": "up", "change_pct": 15.0})
+        dec = out["star50_impact"]["decomposition"]
+        assert dec["market_pct"] == 4.0 and dec["available"] is True
+        total = out["star50_impact"]["magnitude_pct"]
+        assert total[0] == pytest.approx(dec["event_pct"][0] + 4.0, abs=0.01)
+        assert total[1] == pytest.approx(dec["event_pct"][1] + 4.0, abs=0.01)
+        m = out["judgment_trace"]["magnitude"]
+        assert m["market_term"] == 4.0 and m["market_regime"] == "up"
+        assert m["fused_range"] == total
+        assert "可归因分解" in out["star50_impact"]["magnitude_basis"]
+
+    def test_down_regime_negative_market_term(self):
+        out = self._run({"available": True, "regime": "down", "change_pct": -12.0})
+        assert out["star50_impact"]["decomposition"]["market_pct"] == -3.6
+
+    def test_unavailable_or_mock_regime_no_term(self):
+        """行情不足/缺涨跌/mock 标记 → g=0，诚实缺席不猜。"""
+        for bad in ({"available": False, "regime": "unknown"},
+                    {"available": True, "regime": "up"},
+                    {"available": True, "regime": "up", "change_pct": 20.0,
+                     "data_source": "mock"}):
+            out = self._run(bad)
+            assert out["star50_impact"]["decomposition"]["market_pct"] == 0.0
+
+    def test_cap_and_total_bound(self):
+        out = self._run({"available": True, "regime": "range", "change_pct": 3.0})
+        assert out["star50_impact"]["decomposition"]["market_pct"] == 0.9
+        for v in out["star50_impact"]["magnitude_pct"]:
+            assert -judgment.MAGNITUDE_CAP <= v <= judgment.MAGNITUDE_CAP
+
+
+class TestExcessAlphaAlignment:
+    """超额裁决与事件项 α 对齐：超额对照取 event_pct，旧条目无分解回落总幅度。"""
+
+    def test_excess_check_uses_event_alpha(self):
+        from financial_rag.tools.analysis.verdict_tools import _magnitude_check
+        entry = {"verdict": "bullish", "star50_impact": {
+            "magnitude_pct": [5.0, 8.0],
+            "decomposition": {"event_pct": [1.0, 4.0], "market_pct": 4.0}}}
+        raw = _magnitude_check(entry, 6.0)
+        assert raw["expected"] == [5.0, 8.0] and raw["basis"] == "total"
+        exc = _magnitude_check(entry, 6.0, use_event_alpha=True)
+        assert exc["expected"] == [1.0, 4.0] and exc["basis"] == "event_alpha"
+        legacy = {"verdict": "bullish", "star50_impact": {"magnitude_pct": [5.0, 8.0]}}
+        old = _magnitude_check(legacy, 6.0, use_event_alpha=True)
+        assert old["expected"] == [5.0, 8.0] and old["basis"] == "total"

@@ -199,17 +199,27 @@ def auto_adjudicate_verdicts() -> Dict[str, Any]:
             "collected_items": col.get("items", [])}
 
 
-def _magnitude_check(entry: dict, actual_pct: float) -> dict:
+def _magnitude_check(entry: dict, actual_pct: float, *, use_event_alpha: bool = False) -> dict:
     """预期幅度 vs 实际涨跌：台账落了 star50_impact.magnitude_pct 才对照，否则 None。
 
     中性不参与区间对账（2026-12）：中性带是「新闻归因影响带」，实际是指数全量
     涨跌（含市场 beta）——「无方向」≠「指数不动」，对照会结构性出界污染区间
     命中率（与 bias 排除 neutral 同纪律）；中性仍保留区间展示与人工裁决。
+    use_event_alpha：超额口径对照时改用事件项 α（decomposition.event_pct）——
+    超额已剔除 β×基差，总幅度含市场项 g，拿总幅度比超额会口径错位；
+    旧条目无分解时回落总幅度（不改变旧口径）。
     """
     if (entry.get("verdict") or "") == "neutral":
         return None
     imp = entry.get("star50_impact") or {}
     rng = imp.get("magnitude_pct") if isinstance(imp, dict) else None
+    basis = "total"
+    if use_event_alpha and isinstance(imp, dict):
+        dec = imp.get("decomposition")
+        alpha = dec.get("event_pct") if isinstance(dec, dict) else None
+        if isinstance(alpha, (list, tuple)) and len(alpha) == 2:
+            rng = alpha
+            basis = "event_alpha"
     if not isinstance(rng, (list, tuple)) or len(rng) != 2:
         return None
     try:
@@ -219,7 +229,7 @@ def _magnitude_check(entry: dict, actual_pct: float) -> dict:
     in_range = lo <= actual_pct <= hi
     dev = 0.0 if in_range else round(min(abs(actual_pct - lo), abs(actual_pct - hi)), 2)
     return {"expected": [lo, hi], "actual": actual_pct,
-            "in_range": in_range, "deviation_pp": dev}
+            "in_range": in_range, "deviation_pp": dev, "basis": basis}
 
 
 # 仓位定标（2026-12 用户拍板）：用户相对保守，70% 仓位即其股票投资全仓。
@@ -405,13 +415,17 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
             base_row["date"].strftime("%Y-%m-%d"), end_row["date"].strftime("%Y-%m-%d"))
         if benchmark.get("available"):
             excess_pct = round(change_pct - market.BETA_FACTOR * benchmark["change_pct"], 2)
-            mc_excess = _magnitude_check(entry, excess_pct)
+            mc_excess = _magnitude_check(entry, excess_pct, use_event_alpha=True)
             if verdict == "bullish":
                 dir_excess = excess_pct > 0
             elif verdict == "bearish":
                 dir_excess = excess_pct < 0
             note += (f"；超额口径=剔除{benchmark['index_name']}×{market.BETA_FACTOR}同窗漂移"
                      f"（{benchmark['change_pct']:+.2f}%），与原始口径分列不混算")
+            dec = (entry.get("star50_impact") or {}).get("decomposition")
+            if isinstance(dec, dict) and dec.get("market_pct") is not None:
+                note += (f"；超额对照取事件项 α {dec.get('event_pct')}，"
+                         f"市场项 g {float(dec.get('market_pct')):+.2f}% 单列不混算")
         else:
             note += "；基准行情未覆盖该窗，超额口径缺席（只看原始口径，不给假超额）"
     if source == "mock":

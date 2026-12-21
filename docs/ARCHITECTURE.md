@@ -25,6 +25,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 - **终局窗** = `fermentation`（30–180 自然日，缺失补默认 90，固定 calendar），复用到期日 / 行情快照 / 裁决链路。
 - **过程观察窗** = `verification`（trading 3–10 交易日），只看市场是否即时定价，**不计对错、不做幅度对照**。
 - **终局幅度** = 短期规则基线 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`，封顶 3.0 防撞 `MAGNITUDE_CAP`；经验设定、非实测，明示在 `magnitude_basis`。
+- **幅度可归因分解**（2026-12）：事件项 α（上面融合结果）+ 市场项 g（建档时行情分档，`g = clip(0.3 × 近20交易日涨跌%, ±4%)` 动量延续项，加法非乘法，缺省/行情不足时 g=0）；落 `star50_impact.decomposition` 与 `judgment_trace.magnitude`；超额裁决对照取事件项 α（市场项 g 已单列）。经验初值、待 `by_regime` 分桶战绩校准。
 - **口径分列**：新条目 `caliber="terminal"`；存量旧条目读取时推导为 `reaction_v1`（不回写历史文件）；统计按口径分列、不跨口径混算。
 
 ### 1.2 硬口径
@@ -208,7 +209,7 @@ graph TD
 6. **LLM 结构化研判**：`_llm_news_assessment`（JSON 主路径 + 修复一轮 + free-text 降级）；无 LLM → `_heuristic_assessment`。
 7. **规则融合**：`judgment.synthesize`：
    - KB 佐证 20%（零命中弃权）+（规则质量 50% + LLM 置信 50%）80% → 置信度标签；
-   - 幅度 = 规则基线 × 强度 × 影响面分档 × grade 乘数 × 窗口系数（终局锚定）→ KB 校准（零命中不校准）→ 与 LLM 预期加权融合 → ±`MAGNITUDE_CAP` 夹取；
+   - 幅度 = 规则基线 × 强度 × 影响面分档 × grade 乘数 × 窗口系数（终局锚定）→ KB 校准（零命中不校准）→ 与 LLM 预期加权融合 → ±`MAGNITUDE_CAP` 夹取 → 叠市场项 g（加法，`clip(0.3 × 近20交易日涨跌%, ±4%)`，缺省/行情不足为 0）→ `star50_impact.decomposition`；
    - 覆盖 `structured.star50_impact`；未达门槛则删除该字段（不伪造幅度）；
    - 前后置重大性结论翻转 → `judgment_trace.gate_mismatch` 留痕 + `validation_warnings`。
 8. **next_node 兜底**：LLM 未给或 `dimension=none` → 优先提升 `watch_next` 首条，否则回落验证窗口到期节点（`source=fallback` + `dimension=fallback`）。
@@ -220,7 +221,7 @@ graph TD
 - `key_signals` / `impact`（industry / company / tech / market）
 - `risks` / `watch_next` / `verdict_reasoning` / `confidence_reasoning` / `reasoning_plan`
 - `event_type`
-- `star50_impact`：`magnitude_pct` / `basis` / `transmission`；终局锚定后 `horizon_days` / `horizon_type` 取自终局窗
+- `star50_impact`：`magnitude_pct`（总幅度 α+g）/ `decomposition`（`event_pct` / `market_pct` / `total_pct`）/ `basis` / `transmission`；终局锚定后 `horizon_days` / `horizon_type` 取自终局窗
 - `verification`（过程观察窗）/ `fermentation`（终局结算窗）
 - `next_node`：`dimension` / `in_days` / `horizon_type` / `event` / `criteria` / `basis` / `evidence`，或 `null`
 - `probabilities`：`p_hit` / `p_big_move`
