@@ -18,8 +18,12 @@ const { ref, reactive, computed, watch, onActivated, onMounted, onBeforeUnmount 
 
 // ── 画布几何（viewBox 逻辑坐标，随容器等比缩放）──
 const VBW = 1240, VBH = 600;
-// 绘图区：上=点位区(y0..py1)，下=成交量副图(vy0..y1)，共用 x 轴
-const P = { x0: 76, x1: 1206, y0: 116, py1: 412, vy0: 428, y1: 544 };
+// 绘图区：上=点位区(y0..py1，左轴点位 / 右轴量比%)，下=成交量副图(vy0..y1)，共用 x 轴
+// x1 右侧留边给右轴刻度与「量比%」标题
+const P = { x0: 76, x1: 1188, y0: 116, py1: 412, vy0: 428, y1: 544 };
+// 右轴量比固定量程：-45% ~ +75%（不随窗口拉伸）；+10% 为放量阈值（与后端量能趋势同口径）
+const QR_MIN = -45, QR_MAX = 75, QR_THRESHOLD = 10;
+const QR_TICKS = [75, 50, 25, 0, -25];
 const LANES = [24, 48, 72, 96];                      // 里程碑旗标四行（单行胶囊 20px 高，y 中心）
 const DAY = 86400000;
 const NS = 'http://www.w3.org/2000/svg';
@@ -30,6 +34,7 @@ const C = {
   bg: '#0a0d13', plot: '#0d1119', grid: 'rgba(148,163,184,.10)', gridStrong: 'rgba(148,163,184,.20)',
   axis: '#5b6678', text: '#e8ebf2', text2: '#98a2b6', text3: '#6a7488',
   line: '#38bdf8', lineEnd: '#6366f1', post: '#22d3ee', area: 'rgba(56,189,248,.20)',
+  ratio: '#fde047',
   band: '#f5a524', bandFill: 'rgba(245,165,36,.14)', bandEdge: 'rgba(245,165,36,.55)',
   anchor: '#a78bfa', observe: 'rgba(100,116,139,.10)', pending: 'rgba(148,163,184,.07)',
   today: '#cbd5e1', node: '#a3e635', chain: '#f472b6', swan: '#fb7185', circuit: '#fb923c', review: '#34d399', due: '#f5a524',
@@ -224,7 +229,7 @@ export const GraphPanel = {
 
     const view = reactive({
       span: 60, center: 0, yMode: 'auto', lineWidth: 2.4,
-      smooth: true, grid: true, band: true, volume: false, miles: true, labels: false, trades: false,
+      smooth: true, grid: true, band: true, qratio: true, volume: false, miles: true, labels: false, trades: false,
     });
     const showGuide = ref(true);       // 「怎么看这张图」展开（默认开，读懂后可收起）
     const moreOpen = ref(false);       // 「更多设置」折叠区
@@ -547,6 +552,11 @@ export const GraphPanel = {
       return { v0: lo - padY, v1: hi + padY, empty: false };
     });
     const Y = (v) => P.py1 - (v - yDomain.value.v0) / (yDomain.value.v1 - yDomain.value.v0) * (P.py1 - P.y0);
+    // ── 右轴量比（%）：固定量程 [-45%, +75%]，映射到点位区 py1..y0（不随窗口拉伸）──
+    const YR = (v) => {
+      const c = Math.max(QR_MIN, Math.min(QR_MAX, Number(v)));
+      return P.py1 - (c - QR_MIN) / (QR_MAX - QR_MIN) * (P.py1 - P.y0);
+    };
 
     // ── 成交量副图（2026-12-16）：只画真实登记的 volume（>0）；缺失/0 诚实留空，不拿均量补造 ──
     // 量比 = 当日成交量 vs 之前 20 个有效交易日均量（与后端 index_volume_state 同口径）
@@ -583,6 +593,19 @@ export const GraphPanel = {
       return { bars, max };
     });
     const volumeBars = computed(() => volInfo.value.bars);
+
+    // ── 成交量量比线（右轴，默认开）：只连有成交量登记的交易日，缺失日诚实缺席不补点 ──
+    const ratioPts = computed(() => {
+      if (!view.qratio) return [];
+      const out = [];
+      for (const r of visible.value) {
+        const vr = volRatioOf(r);
+        if (vr === null) continue;
+        out.push({ date: r.date, x: X(r.t), y: YR(vr), v: vr });
+      }
+      return out;
+    });
+    const ratioPath = computed(() => linePath(ratioPts.value, view.smooth));
 
     const yTicks = computed(() => {
       const d = yDomain.value;
@@ -779,8 +802,8 @@ export const GraphPanel = {
       if (e && !e.key_signals && !e.impact) out.push({ tone: 'info', text: '该条为旧台账条目，未存结构化关键信号与四维影响；下方「影响与依据」只展示已落盘字段。新做一次深度分析即会补齐。' });
       if (view.trades && trade.value) out.push({ tone: 'info', text: '买卖点为规则推导的指数点位参考（建档锚点收盘进、区间远端目标出），建议仓位按 70% 全仓上限 × 强度 × 置信度折算，可能错——落盘是为了统计胜率，不是投资建议。' });
       const lastP = lastSeries.value;
-      if (view.volume && lastP && !isMock.value && (lastP.volume === null || lastP.volume <= 0)) {
-        out.push({ tone: 'warn', text: `最新交易日（${lastP.date}）成交量未登记，量能柱在该日缺席；到「数据层 · 行情每日登记」补成交量即可补齐。` });
+      if ((view.volume || view.qratio) && lastP && !isMock.value && (lastP.volume === null || lastP.volume <= 0)) {
+        out.push({ tone: 'warn', text: `最新交易日（${lastP.date}）成交量未登记，量能柱与量比线在该日缺席；到「数据层 · 行情每日登记」补成交量即可补齐。` });
       }
       return out;
     });
@@ -865,7 +888,7 @@ export const GraphPanel = {
     }
     function resetAll() {
       view.lineWidth = 2.4; view.smooth = true; view.grid = true;
-      view.band = true; view.volume = false; view.miles = true; view.labels = false; view.trades = false;
+      view.band = true; view.qratio = true; view.volume = false; view.miles = true; view.labels = false; view.trades = false;
       resetView();
       toast('已重置视图与显示选项', 'info', 1800);
     }
@@ -1094,6 +1117,7 @@ export const GraphPanel = {
       chainGroups, chainGroup, chainMembers,
       series, anchor, target, milestones, relations, flags, pts, pathPre, pathPost, pathArea, band, regions,
       volInfo, volumeBars, fmtVol,
+      YR, ratioPts, ratioPath, QR_MIN, QR_MAX, QR_THRESHOLD, QR_TICKS,
       lastSeries,
       impactSummary, relationSummary, circuitByLabel,
       trade, tradeMarks, tradeOutcomeText, tradeWinRate,
@@ -1127,7 +1151,7 @@ export const GraphPanel = {
     <div v-if="marketError" class="gp-error">指数点位接口失败：{{ marketError }}（目标带与里程碑仍可显示）</div>
 
     <template v-if="entries.length">
-      <!-- 控制区：主行只选条目 + 4 个核心显示开关；视图微调全部收进「更多设置」 -->
+      <!-- 控制区：主行只选条目 + 5 个核心显示开关；视图微调全部收进「更多设置」 -->
       <div class="gp-controls">
         <div class="gp-ctl-row gp-ctl-pick">
           <label class="gp-ctl gp-ctl-entry">
@@ -1143,6 +1167,7 @@ export const GraphPanel = {
           <button class="gp-sw" :class="{ on: view.miles }" :aria-pressed="view.miles" @click="toggle('miles')"><i></i>里程碑</button>
           <button class="gp-sw" :class="{ on: view.trades }" :aria-pressed="view.trades" @click="toggle('trades')"><i></i>买卖点</button>
           <button class="gp-sw" :class="{ on: view.volume }" :aria-pressed="view.volume" @click="toggle('volume')"><i></i>成交量</button>
+          <button class="gp-sw" :class="{ on: view.qratio }" :aria-pressed="view.qratio" @click="toggle('qratio')"><i></i>量比</button>
           <button class="gp-more-btn" :class="{ open: moreOpen }" :aria-expanded="moreOpen" @click="moreOpen = !moreOpen">更多设置<span class="gp-caret" :class="{ open: moreOpen }">▾</span></button>
         </div>
         <div class="gp-more" v-show="moreOpen">
@@ -1180,13 +1205,15 @@ export const GraphPanel = {
       <div class="gp-guide">
         <button class="gp-guide-head" @click="showGuide = !showGuide" :aria-expanded="showGuide">
           <span class="gp-guide-title">怎么看这张图</span>
-          <span class="gp-guide-sub">6 条规则，30 秒看懂</span>
+          <span class="gp-guide-sub">7 条规则，30 秒看懂</span>
           <span class="gp-caret" :class="{ open: showGuide }">▾</span>
         </button>
         <div class="gp-guide-body" v-show="showGuide">
           <div class="gp-guide-grid">
             <div class="gp-rule"><i class="gp-rule-sw line"></i>
               <div><b>真实走势（蓝线）</b><p>科创50 每日收盘点位。亮蓝 = 建档之后，暗灰 = 建档之前。</p></div></div>
+            <div class="gp-rule"><i class="gp-rule-sw ratio"></i>
+              <div><b>量比线（右轴黄线）</b><p>当日成交量较前 20 个有效交易日均量的增减幅%；右轴固定量程 −45% ~ +75%，0% 灰虚线为基准，+10% 黄虚线为放量阈值。成交量缺失的日期诚实缺席。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw anchor"></i>
               <div><b>建档锚点（紫线）</b><p>建档日收盘点位，是目标带与「相对锚点涨跌」的计算基准。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw band"></i>
@@ -1232,6 +1259,9 @@ export const GraphPanel = {
                 <feGaussianBlur stdDeviation="4" result="b"></feGaussianBlur>
                 <feMerge><feMergeNode in="b"></feMergeNode><feMergeNode in="SourceGraphic"></feMergeNode></feMerge>
               </filter>
+              <clipPath id="gpPlotClip">
+                <rect :x="P.x0" :y="P.y0" :width="P.x1 - P.x0" :height="P.py1 - P.y0"></rect>
+              </clipPath>
             </defs>
 
             <rect x="0" y="0" :width="VBW" :height="VBH" :fill="C.bg"></rect>
@@ -1268,6 +1298,11 @@ export const GraphPanel = {
             <text v-for="t in yTicks" :key="'yl' + t.v" :x="P.x0 - 10" :y="t.y + 4" :fill="C.text2" font-size="11" text-anchor="end">{{ t.v.toFixed(0) }}</text>
             <text v-for="t in xTicks" :key="'xl' + t.t" :x="t.x" :y="P.y1 + 20" :fill="C.text2" font-size="11" text-anchor="middle">{{ t.label }}</text>
             <text :x="P.x0 - 10" :y="P.y0 - 12" :fill="C.text3" font-size="10" text-anchor="end">点位</text>
+            <g v-if="view.qratio">
+              <line :x1="P.x1" :x2="P.x1" :y1="P.y0" :y2="P.y1" :stroke="C.gridStrong" stroke-width="1"></line>
+              <text v-for="t in QR_TICKS" :key="'qrl' + t" :x="P.x1 + 8" :y="YR(t) + 4" :fill="C.ratio" opacity=".85" font-size="10" text-anchor="start">{{ (t > 0 ? '+' : '') + t }}%</text>
+              <text :x="P.x1 + 8" :y="P.y0 - 12" :fill="C.ratio" font-size="10" text-anchor="start">量比%</text>
+            </g>
             <text :x="P.x1" :y="P.y1 + 40" :fill="C.text3" font-size="10" text-anchor="end">{{ fromUTC(domain.t0) }} → {{ fromUTC(domain.t1) }}</text>
 
             <!-- 成交量副图（真实 feed volume；缺失/0 诚实留空） -->
@@ -1277,6 +1312,13 @@ export const GraphPanel = {
               <text :x="P.x0 - 10" :y="P.vy0 + 12" :fill="C.text3" font-size="10" text-anchor="end">成交量</text>
               <text v-if="volInfo.max" :x="P.x0 - 10" :y="P.vy0 + 28" :fill="C.text3" font-size="9.5" text-anchor="end">{{ fmtVol(volInfo.max) }}</text>
               <text v-if="!volumeBars.length && !isMock" :x="(P.x0 + P.x1) / 2" :y="(P.vy0 + P.y1) / 2" :fill="C.text3" font-size="11" text-anchor="middle">当前视野内无成交量登记（在数据层登记成交量后显示）</text>
+            </g>
+
+            <!-- 量比参照线：0% 基准（灰虚线）与 +10% 放量阈值（黄虚线） -->
+            <g v-if="view.qratio">
+              <line :x1="P.x0" :x2="P.x1" :y1="YR(0)" :y2="YR(0)" :stroke="C.text2" stroke-width="1" stroke-dasharray="4 4" opacity=".5"></line>
+              <line :x1="P.x0" :x2="P.x1" :y1="YR(QR_THRESHOLD)" :y2="YR(QR_THRESHOLD)" :stroke="C.ratio" stroke-width="1" stroke-dasharray="6 4" opacity=".45"></line>
+              <text :x="P.x0 + 8" :y="YR(QR_THRESHOLD) - 5" :fill="C.ratio" font-size="10" opacity=".9" paint-order="stroke" :stroke="C.plot" stroke-width="3" stroke-linejoin="round">放量阈值 +{{ QR_THRESHOLD }}%</text>
             </g>
 
             <!-- 目标点位带 -->
@@ -1294,6 +1336,12 @@ export const GraphPanel = {
             <g v-for="p in pts" :key="p.date">
               <circle :cx="p.x" :cy="p.y" :r="p.post ? 4 : 3" :fill="p.post ? C.post : C.plot" :stroke="p.post ? C.post : C.axis" stroke-width="1.6"></circle>
               <text v-if="view.labels" :x="p.x" :y="p.y - 10" :fill="p.post ? C.text : C.text3" font-size="10" text-anchor="middle">{{ price(p.close) }}</text>
+            </g>
+
+            <!-- 成交量量比线（右轴黄线，固定量程 -45% ~ +75%） -->
+            <g v-if="view.qratio">
+              <path v-if="ratioPts.length > 1" :d="ratioPath" fill="none" :stroke="C.ratio" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".92" clip-path="url(#gpPlotClip)"></path>
+              <circle v-if="ratioPts.length === 1" :cx="ratioPts[0].x" :cy="ratioPts[0].y" r="2.6" :fill="C.ratio"></circle>
             </g>
 
             <g v-if="lastPost">
