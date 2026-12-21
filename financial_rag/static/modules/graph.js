@@ -1401,6 +1401,7 @@ export const GraphPanel = {
           <div class="gp-kv" v-if="entry.circuit_breaker"><span>熔断来源</span><b class="gp-dim">{{ circuitByLabel(entry) || '黑天鹅' }}</b></div>
           <div class="gp-kv" v-if="entry.chain_role === 'head' && entry.chain_end"><span>自动成链</span><b>{{ chainMembers.length ? '含 ' + chainMembers.length + ' 条一般影响事件 · ' : '暂无一般影响事件并入 · ' }}链尾 {{ entry.chain_end }}</b></div>
           <div class="gp-kv"><span>预期幅度</span><b>{{ target && target.mag ? target.mag.text : '未给幅度区间' }}</b></div>
+          <div class="gp-kv" v-if="decompOf(entry)"><span>幅度分解</span><b class="gp-dim">事件项 α {{ decompOf(entry).eventText }} ＋ 市场项 g {{ decompOf(entry).marketText }}（{{ decompOf(entry).regimeText }}<template v-if="decompOf(entry).changeText"> · 近20日 {{ decompOf(entry).changeText }}</template>）</b></div>
           <div class="gp-kv"><span>目标点位</span><b class="gp-amber" v-if="target && target.loP !== null && target.loP !== undefined">{{ price(target.loP) }} ~ {{ price(target.hiP) }}</b><b v-else>—</b></div>
           <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.entryLabel }}</span><b :class="trade.buySide ? 'gp-up' : 'gp-down'">{{ price(trade.entryP) }} · 建档锚点</b></div>
           <div class="gp-kv" v-if="trade && view.trades"><span>{{ trade.targetLabel }}</span><b :class="trade.buySide ? 'gp-down' : 'gp-up'">{{ price(trade.targetP) }}</b></div>

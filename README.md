@@ -138,7 +138,7 @@ services：judgment 评判 · verdict 台账 · intercept 拦截观察 · analys
 | 前端 | Vue 3 CDN + 原生 JS ES Modules（14 个模块，含 chain.js / az_trend.js，无构建步骤）+ 暗色主题 |
 | LLM | DashScope Qwen（默认 `qwen3.8-flash`，`LLM_MODEL` 可覆盖）· text-embedding-v3 · qwen3-rerank |
 | 检索（保留资产，当前无 Web 入口） | BM25（SQLite FTS5）+ ChromaDB 向量 + RRF 融合 + qwen3-rerank + 查询扩展 + 质量门控 |
-| 行情与新闻源 | 腾讯公开日线（自动同步，非实时）· 同花顺 / 新浪 / 东方财富（热门四选）· Tushare（无权限自动回落） |
+| 行情与新闻源 | 腾讯公开日线（自动同步，非实时）· 量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News（热门四选 RSS）· Tushare（无权限自动回落） |
 | 可观测性（可选，默认关闭） | Arize Phoenix（OpenInference / OTel，独立 `.venv-obs` + OTLP 外推） |
 | 依赖管理 | uv + `pyproject.toml`（单一真相源）+ `uv.lock`（可复现） |
 

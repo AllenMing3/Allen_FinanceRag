@@ -1,17 +1,20 @@
 """
-RSS 新闻获取模块 — 同花顺/新浪/东财 国内直连 API
+RSS 新闻获取模块
 
 功能:
-- 同花顺: 实时财经资讯（直连 10jqka API）
-- 新浪财经: 国内财经新闻（直连 Sina Roll API）
-- 东方财富: 按关键词搜索新闻（直连 Eastmoney Search API）
-
-数据源: 全部使用国内直连 API，不依赖海外服务
+- AI/科技媒体 RSS（2026-12 起作为「今日热门四条」数据源）：量子位 / IT之家 /
+  TechCrunch AI / The Verge AI / OpenAI News / Hacker News（已实测可达）
+- 同花顺: 实时财经资讯（直连 10jqka API，原热门源，接口 403 已下线出热门池）
+- 新浪财经: 国内财经新闻（直连 Sina Roll API，原热门源，泛财经噪声大已出热门池）
+- 东方财富: 按关键词搜索新闻（直连 Eastmoney Search API，供事件检索工具用）
 """
 import json
 import logging
 import re
 import time
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -241,6 +244,93 @@ def fetch_eastmoney_search(keyword: str, max_news: int = 30) -> List[Dict]:
     except Exception as e:
         logger.error(f"东方财富搜索获取失败: {e}")
         return []
+
+
+# ===================== AI/科技媒体 RSS（2026-12 换源：热门四条主池） =====================
+# 热门新闻定位是 AI/芯片产业新闻本身（科创50 只是交易标的），数据源换成 AI 垂媒 +
+# 科技媒体 RSS；不再从同花顺/新浪/东财这些泛财经滚动里捞（已实测噪声过高）。
+AI_FEEDS = [
+    ("量子位", "https://www.qbitai.com/feed"),
+    ("IT之家", "https://www.ithome.com/rss/"),
+    ("TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
+    ("The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"),
+    ("OpenAI News", "https://openai.com/news/rss.xml"),
+    ("Hacker News", "https://hnrss.org/newest?q=AI%20OR%20LLM&points=20"),
+]
+
+_ATOM_NS = "{http://www.w3.org/2005/Atom}"
+_RSS_MAX_CONTENT = 500
+
+
+def _norm_pub_time(raw: str) -> str:
+    """RSS pubDate（RFC 822）/ Atom updated（ISO 8601）→ 本地时间 YYYY-MM-DD HH:MM:SS"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    dt = None
+    try:
+        dt = parsedate_to_datetime(s)
+    except (TypeError, ValueError, IndexError):
+        dt = None
+    if dt is None:
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return ""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def fetch_ai_feed(source: str, url: str, max_news: int = 30) -> List[Dict]:
+    """抓取单个 AI/科技媒体 RSS（兼容 RSS 2.0 <item> 与 Atom <entry>）"""
+    if not HAS_HTTPX:
+        logger.warning("请安装 httpx: pip install httpx")
+        return []
+
+    try:
+        resp = httpx.get(url, headers=_HEADERS, timeout=_TIMEOUT, follow_redirects=True)
+        if resp.status_code != 200:
+            logger.warning(f"{source} RSS 返回 {resp.status_code}")
+            return []
+        root = ET.fromstring(resp.content.strip())
+    except Exception as e:
+        logger.error(f"{source} RSS 获取失败: {e}")
+        return []
+
+    try:
+        raw_items = root.findall(".//item") or root.findall(f".//{_ATOM_NS}entry")
+        items = []
+        for node in raw_items[:max_news]:
+            title = _strip_html(node.findtext("title") or node.findtext(f"{_ATOM_NS}title") or "")
+            if not title:
+                continue
+            desc = (node.findtext("description") or node.findtext(f"{_ATOM_NS}summary")
+                    or node.findtext(f"{_ATOM_NS}content") or "")
+            content = _strip_html(desc)[:_RSS_MAX_CONTENT] or title
+            pub_time = _norm_pub_time(
+                node.findtext("pubDate") or node.findtext(f"{_ATOM_NS}updated")
+                or node.findtext(f"{_ATOM_NS}published") or "")
+            link = (node.findtext("link") or "").strip()
+            if not link:
+                for ln in node.findall(f"{_ATOM_NS}link"):
+                    if ln.get("rel") in (None, "alternate") and ln.get("href"):
+                        link = ln.get("href")
+                        break
+            items.append({
+                "title": title,
+                "content": content,
+                "source": source,
+                "publish_time": pub_time,
+                "url": link,
+                "sentiment": _guess_sentiment(title),
+            })
+    except Exception as e:
+        logger.error(f"{source} RSS 解析失败: {e}")
+        return []
+
+    logger.info(f"{source}: {len(items)} 条")
+    return items
 
 
 # ===================== 搜索与聚合 =====================

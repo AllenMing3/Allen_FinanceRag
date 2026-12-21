@@ -232,7 +232,7 @@ graph TD
 
 `services/hot_news.py` 生成当天 AI / 芯片方向 × 国内/国际 × 利好/利空的 2×2 候选（每槽 1 条）：
 
-- **数据源**：同花顺 / 新浪财经 / 东方财富关键词搜索直连 API；缓存 10 分钟；`?refresh=1` 强制重抓。
+- **数据源**：AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News，见 `rss_fetcher.AI_FEEDS`）；2026-12 换源，不再从同花顺（接口 403）/ 新浪（泛财经）/ 东财（ETF 盘面噪声）取热门候选；缓存 10 分钟；`?refresh=1` 强制重抓。
 - **筛选**：当天发布优先（当天池不足回退近 24 小时并标注 `window`）；**先做市场表现类新闻过滤**（盘面播报 / 指数涨跌 / 个股涨跌停连板 / 资金流向等无产业增量；含产业事件词则保留）；同事件按标题 bigram 包含度聚类，选槽时避免同一事件占两槽。
 - **分类**：候选聚类分批交 LLM 语义判断方向 / 地域 / 情绪强度与关键要素；规则词典（`data/dictionaries/lexicon.json` 经 `services/lexicon.py`）只做 LLM 缺失 / 失败兜底。
 - **热度**：多源同事件共现 + 情绪强度 + 关键要素数 + 新鲜度 + 摘要丰富度。
@@ -466,7 +466,7 @@ HybridRetriever = BM25（SQLite FTS5 增量）+ Chroma 向量 + RRF 融合（bm2
 
 ### 7.10 `datasources/`
 
-`rss_fetcher`（同花顺 / 新浪 / 东财新闻）+ `tushare_client`（K 线 / 技术指标 / 标的搜索）+ `mock_data`（无 Key / 无权限兜底，显式标 `data_source`）。
+`rss_fetcher`（AI/科技媒体 RSS 热门源 + 同花顺 / 新浪 / 东财新闻供事件检索）+ `tushare_client`（K 线 / 技术指标 / 标的搜索）+ `mock_data`（无 Key / 无权限兜底，显式标 `data_source`）。
 
 ---
 

@@ -1,6 +1,8 @@
 """今日热门四条：AI / 芯片方向 × 国内/国际 × 利好/利空 的 2×2 候选新闻。
 
-数据源：同花顺 / 新浪财经 / 东方财富（关键词搜索）直连 API。
+数据源（2026-12 换源）：AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 / TechCrunch AI /
+The Verge AI / OpenAI News / Hacker News，见 rss_fetcher.AI_FEEDS）；不再从
+同花顺/新浪/东财泛财经滚动里捞（噪声高、缺少 AI 产业事件）。
 - 方向/地域/情绪（2026-12 用户拍板去词典化）：候选聚类分批交 LLM 语义判断哪些新闻属于 AI/芯片方向、
   国内还是国际、利好还是利空及强度与关键要素（HOT_NEWS_CLASSIFY_*）；规则词典
   （data/dictionaries/lexicon.json 经 services/lexicon.py）只做 LLM 缺失/调用失败时的兜底
@@ -38,7 +40,6 @@ from financial_rag.services.lexicon import (  # noqa: E402
     HOT_BULL_WEAK as _BULL_WEAK,
     HOT_DOM_STRONG as _DOM_STRONG,
     HOT_DOM_WEAK as _DOM_WEAK,
-    HOT_EM_KEYWORDS as _EM_KEYWORDS,
     HOT_INTL_STRONG as _INTL_STRONG,
     HOT_INTL_WEAK as _INTL_WEAK,
     HOT_REGION_SUPPRESS as _REGION_SUPPRESS,
@@ -334,15 +335,8 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
 # ===================== 采集 =====================
 
 def _collect_live() -> List[Dict]:
-    from financial_rag.datasources.rss_fetcher import (
-        fetch_ths_news, fetch_sina_finance, fetch_eastmoney_search,
-    )
-    tasks = [
-        ("ths", lambda: fetch_ths_news(60)),
-        ("sina", lambda: fetch_sina_finance(60)),
-    ]
-    for kw, n in _EM_KEYWORDS:
-        tasks.append((f"em:{kw}", (lambda k=kw, m=n: fetch_eastmoney_search(k, m))))
+    from financial_rag.datasources.rss_fetcher import AI_FEEDS, fetch_ai_feed
+    tasks = [(name, (lambda n=name, u=url: fetch_ai_feed(n, u, 60))) for name, url in AI_FEEDS]
     out: List[Dict] = []
     with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as ex:
         futs = [(name, ex.submit(fn)) for name, fn in tasks]
