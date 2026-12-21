@@ -191,11 +191,14 @@ class TestAssessmentFallbackMarkers:
 
 
 @pytest.mark.critical
-class TestAssessmentKBRules:
-    def test_news_kb_text_reference_rule(self):
-        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
-        assert "知识库背景" in tpl
-        assert "不要标 [N]" in tpl
+class TestAssessmentNoKBResidue:
+    """KB 检索已摘除：研判 prompt 不得再提知识库背景（避免误导 LLM）"""
+
+    def test_news_prompt_has_no_kb_reference(self):
+        assert "知识库" not in prompts.NEWS_ASSESSMENT_SYSTEM
+
+    def test_fallback_prompt_has_no_kb_reference(self):
+        assert "知识库" not in prompts.NEWS_ASSESSMENT_FALLBACK_SYSTEM
 
 
 class TestInstructionPlaceholder:

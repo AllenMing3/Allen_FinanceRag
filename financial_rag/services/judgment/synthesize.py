@@ -516,7 +516,23 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     llm_impact = structured.get("star50_impact") if isinstance(
         structured.get("star50_impact"), dict) else {}
 
-    basis = (llm_impact.get("basis") or "").strip()
+    llm_basis = (llm_impact.get("basis") or "").strip()
+    # 最终依据与最终数字对齐（2026-12）：LLM basis 解释的是它自己那档区间，融合/地域/市场项
+    # 改写后的终局数字必须在 basis 里显式定档，否则用户看到“数字是 A、依据解释的是 B”两张皮；
+    # LLM 原文依据完整保留在 llm_basis 字段与下面的 basis 后半句。
+    fuse_parts = []
+    if l_range is not None:
+        fuse_parts.append(
+            f"LLM 原始估计 {l_range[0]:g}%~{l_range[1]:g}% 与规则侧 {r_range[0]:g}%~{r_range[1]:g}% "
+            f"按 LLM/规则 {1 - w_rule_self:.0%}/{w_rule_self:.0%} 融合")
+    else:
+        fuse_parts.append(f"LLM 未给幅度区间，按规则侧 {r_range[0]:g}%~{r_range[1]:g}% 兜底")
+    if rf != 1.0:
+        fuse_parts.append(f"乘地域因子 {rf:g}")
+    if g:
+        fuse_parts.append(f"叠加市场项 g {g:+.2f}%")
+    fuse_head = f"系统最终定档 {fused[0]:g}%~{fused[1]:g}%：" + "，".join(fuse_parts)
+    basis = f"{fuse_head}。" + (f"LLM 依据：{llm_basis}" if llm_basis else "LLM 未给幅度依据")
     transmission = (llm_impact.get("transmission") or "").strip()
     if not transmission:
         scope = ("科创板整体" if event_type in _SECTOR_LEVEL
@@ -543,6 +559,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "horizon_type": "calendar",
         "transmission": transmission,
         "basis": basis,
+        "llm_basis": llm_basis,
         "confidence": confidence_label(conf_score),
         "degraded": degraded,
         "magnitude_basis": (

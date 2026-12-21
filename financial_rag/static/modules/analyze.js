@@ -27,7 +27,7 @@ const REGIME_LABELS = { up: '📈 单边上涨', range: '〰️ 常规震荡', d
 const TREND_VIEW_LABELS = { pullback: '↩️ 回调·二次启动', reversal: '⚠️ 趋势反转', uncertain: '❓ 证据不足' };
 
 // 阶段提示用用户语言（定时推进的软进度，不宣称与后端实际步骤一一对应）；内部机制（检索/融合/护栏）不暴露
-const NEWS_STEPS = ['正在读懂新闻，找出关键信息...', '正在核对背景与历史研判...', '正在形成影响研判...', '正在整理结论与验证窗口...'];
+const NEWS_STEPS = ['正在读懂新闻，找出关键信息...', '正在核对历史同类研判与市场环境...', '正在形成影响研判...', '正在整理结论与验证窗口...'];
 
 // Hero 底色按结论着色（var() 无法拼 alpha，这里用真实 hex）
 const VERDICT_HEX = { bullish: '#6bcb77', bearish: '#ff6b6b', neutral: '#8b8fa3', unknown: '#f59e0b' };
@@ -803,6 +803,10 @@ export const AnalyzePanel = {
                 <div class="az-impact-desc">{{ (sOf(newsResult).impact[dim.key] || {}).summary || '—' }}</div>
               </div>
             </div>
+          </div>
+          <div v-if="(newsResult.star50_impact || {}).basis" class="az-block">
+            <div class="az-block-title">⚖️ 幅度依据</div>
+            <az-clamp class="az-reasoning" :text="newsResult.star50_impact.basis" :lines="6"></az-clamp>
           </div>
           <div v-if="(newsResult.star50_impact || {}).transmission" class="az-block">
             <div class="az-block-title">🔀 传导路径</div>

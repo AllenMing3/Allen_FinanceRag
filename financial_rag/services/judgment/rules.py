@@ -322,8 +322,7 @@ def score_rule_quality(text: str, metrics: dict = None, structured: dict = None)
     # 去空白比对，与输出校验同口径：LLM 摘录多打空格/换行不算未命中
     text_nows = re.sub(r"\s+", "", text)
     verbatim = [s for s in cited
-                if s["evidence"].startswith(("知识库:", "知识库："))
-                or re.sub(r"\s+", "", s["evidence"]) in text_nows]
+                if re.sub(r"\s+", "", s["evidence"]) in text_nows]
     if cited:
         rate = len(verbatim) / len(cited)
         bonus = round(25 * rate)

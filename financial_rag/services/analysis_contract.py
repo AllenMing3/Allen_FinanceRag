@@ -577,7 +577,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
     Returns: (hard_errors, warnings)
       hard_errors — verdict/confidence 非法枚举 → 调用方重试，仍失败降级
       warnings — evidence 不在原文/severity 越界/条数超界 → 透出前端不阻断
-    evidence 契约：逐字摘录原文；'知识库:' 前缀与空串豁免（prompt 允许）。
+    evidence 契约：逐字摘录原文；空串豁免（无原文依据时允许留空）。
     """
     errors, warns = [], []
     if data.get("verdict") not in _VERDICT_ENUM:
@@ -595,7 +595,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
             if not isinstance(it, dict):
                 continue
             ev = (it.get("evidence") or "").strip()
-            if not ev or ev.startswith("知识库:") or ev.startswith("知识库："):
+            if not ev:
                 continue
             if _norm_ws(ev) not in src_nows:
                 warns.append(f"{label}[{i}] evidence 未在原文找到逐字依据: {ev[:30]!r}")

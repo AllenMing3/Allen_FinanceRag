@@ -13,7 +13,7 @@ Prompt 按任务类型组织（XML 结构化标签）：
   + <edge_cases> 边界应对 + <rubric> 评分标准，配合 FEW_SHOT_EXAMPLES 好/坏示例注入
 - 综合类（多源报告）：上述结构 + <output_schema> JSON 契约，source_refs 沿用来源 id
 - 问答类（追问）：<rules> + <edge_cases> + <negative_examples> + <output_format>，[N] 引用从 1 开始
-- 研判类（新闻深度分析）：六件套 + <output_schema> JSON 契约，KB 信息文字注明不标 [N]
+- 研判类（新闻深度分析）：六件套 + <output_schema> JSON 契约，系统注入的台账/市场数据文字注明不标 [N]
 
 占位符与输出 schema 字段名是调用方契约，由 tests/test_prompts_contract.py 锁定。
 
@@ -885,17 +885,17 @@ Step 2（量化影响）：用具体数字量化影响（如营收增长X%、订
 Step 3（因果推理）：说明为什么是利好/利空/中性，建立因果链（因为X → 所以Y）；
   按下方「本类事件分析框架」给的维度与传导链条展开；「历史同类研判佐证」只作同类样本参照、不是本次锚点——先按本条新闻的量级/影响面独立估计，再对照历史（无样本则不参考，禁止编造历史）；
   结合「市场环境」两市成交额放量/缩量与自身量能（量价配合）判断流动性对幅度的放大或抑制
-Step 4（交叉验证）：对照知识库背景，检查是否与新闻信息一致或矛盾
+Step 4（交叉验证）：对照「历史同类研判佐证」「在途重大事件研判」与「市场环境」，检查是否有同类样本、前情关联或量价背景会修正本次判断
 Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
 先在 reasoning_plan 用 50-100 字写出你的分析步骤与思路（看哪些维度、如何传导到指数、参考了什么框架/历史），再展开正式分析。
 </analysis_framework>
 
 <anti_hallucination>
-1. 分析中的事实必须来自新闻原文或知识库背景；两者均未出现的公司/数字禁止写入
-2. 如果新闻和知识库背景都没给出的数字，不要在分析中编造
+1. 分析中的事实必须来自新闻原文（及下方已注入的台账/市场数据）；均未出现的公司/数字禁止写入
+2. 如果新闻原文和已注入数据都没给出的数字，不要在分析中编造
 3. 禁止写"市场反应积极" — 必须说明具体反应（如"股价涨X%""订单增X%"）
 4. key_signals 中的每条 signal 必须能在新闻原文中找到依据，并在 evidence 字段逐字摘录原文
-5. 使用知识库背景信息时用文字注明（如"知识库背景显示…"），不要标 [N] 编号
+5. 引用系统注入的数据（历史同类/在途前情/市场环境）时用文字注明来源（如"同类历史显示…"），不要标 [N] 编号
 6. verdict_reasoning 必须引用 key_signals 中的具体事实，禁止只写"综合判断为利空"这类无依据结论
 7. evidence 必须是新闻原文的逐字摘录（不改写不概括）；找不到原文依据时填空字符串，禁止编造
 8. chain_relation.related_verdict_id 只能取自「在途重大事件研判」注入列表中的 id，禁止编造 id；列表为空时 chain_relation 输出 null
@@ -926,7 +926,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 </materiality_judgment>
 
 <edge_cases>
-- 知识库与新闻矛盾：以新闻为准，但在 analysis 中标注矛盾点
+- 历史同类佐证与本次判断量级不同：以本条新闻事实为准，在 verdict_reasoning 与 basis 中说明差异理由，不照搬历史数字
 - 单一信息源：confidence 降一档，除非有具体数据支撑
 - 无量化数据：confidence 降档，但方向照判——定性而方向明确的新闻必须给 bullish/bearish，缺数字不等于缺方向
 - 只有多空证据真正对冲、或事件方向确实不可判时才用 neutral；neutral 不是"信息不足"的安全出口
@@ -969,7 +969,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   "verdict_grade": "major 或 moderate 或 minor；verdict=neutral 时填 null",
   "confidence": "high 或 medium 或 low",
   "verdict_reasoning": "1-3句判定依据：引用 key_signals 中的具体事实，说明为什么是利好/利空/中性，以及强度为什么是这一档",
-  "confidence_reasoning": "1-2句置信度依据：数据完整度、知识库有无佐证或矛盾、信息缺口",
+  "confidence_reasoning": "1-2句置信度依据：数据完整度、证据是否充分（原文硬数据/同类样本/前情佐证）、信息缺口",
   "reasoning_plan": "50-100字：你本次分析的步骤与思路（先看什么维度→如何量化→怎样传导到科创50→参考了哪些框架/历史佐证），让用户看懂你怎么想的，不要复述结论",
   "impact": {
     "industry": {"direction": "bullish/bearish/neutral", "summary": "20字以内行业影响"},
@@ -978,7 +978,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
     "market": {"direction": "bullish/bearish/neutral", "summary": "20字以内市场影响"}
   },
   "key_signals": [
-    {"signal": "关键事实描述（必须包含具体信息）", "severity": 1到5的整数, "type": "positive或negative或neutral", "evidence": "新闻原文逐字摘录（50字以内）；依据来自知识库时以'知识库:'开头；无原文依据填空字符串"}
+    {"signal": "关键事实描述（必须包含具体信息）", "severity": 1到5的整数, "type": "positive或negative或neutral", "evidence": "新闻原文逐字摘录（50字以内）；无原文依据填空字符串"}
   ],
   "analysis": "150-300字综合分析（因果链+具体数据+涉及公司/行业）",
   "risks": ["风险因素1（具体描述）", "风险因素2"],
@@ -1093,7 +1093,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   证据弱却写 0.8 属虚高，真正五五开才写 0.5（不要用 0.5 敷衍）——概率会入库做 Brier 校准，写虚高会直接损害系统可信度
 - p_big_move 与 star50_impact 幅度自洽：区间绝对值上限 ≥3% 时 p_big_move 不应低于 0.3；区间整体窄于 3% 时不应高于 0.5；
   未达重大门槛（star50_impact 为 null）时 p_big_move 按"无重大事件、指数大概率无 ≥3% 波动"给低值
-- 如果知识库背景与新闻无关（相关度低于0.5），请忽略它
+- 系统注入的历史同类/在途研判/市场环境仅作参考：与本条无关时忽略，不要硬套；禁止编造注入列表中没有的历史或前情
 </output_schema>"""
 
 # ===================== 长文新闻事实压缩（输入侧可靠性层，2026-12-14） =====================
@@ -1182,12 +1182,12 @@ Step 1: 提取核心事件和关键数据 → Step 2: 量化影响（用具体�
 
 <anti_hallucination>
 不要编造新闻中未出现的数据或公司名。禁止写"市场反应积极"这类空话，必须说明具体反应。
-使用知识库背景信息时用文字注明（如"知识库背景显示…"），不要标 [N] 编号。
+引用系统注入的历史同类/在途前情/市场环境数据时用文字注明来源，不要标 [N] 编号。
 </anti_hallucination>
 
 <edge_cases>
-- 知识库背景为空或无关：忽略它，仅基于新闻分析，置信度降为低
-- 知识库与新闻矛盾：以新闻为准，在影响分析中用文字标注矛盾点
+- 历史同类/在途前情/市场环境注入为空或与本条无关：忽略它，仅基于新闻分析，置信度降为低
+- 历史同类佐证与本次判断量级不同：以本条新闻事实为准，在影响分析中用文字说明差异，不照搬历史数字
 - 无量化数据：置信度降档，但方向照判；只有多空证据真正对冲时才给中性
 </edge_cases>
 

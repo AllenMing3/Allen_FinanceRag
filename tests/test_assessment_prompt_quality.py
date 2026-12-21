@@ -205,7 +205,8 @@ class TestValidationSoftWarnings:
         assert any("evidence" in w for w in warns)   # 修复轮没改好 → 首轮警告仍然透出
         assert any("evidence" in w for w in r["assessment_stats"]["repair_warnings"])
 
-    def test_kb_evidence_prefix_exempt(self, stub_caller):
+    def test_kb_evidence_prefix_rejected(self, stub_caller):
+        """KB 检索已摘除：'知识库:' 前缀不再豁免逐字核验，按未在原文处理（升触发修复轮）。"""
         stub_caller.json_results = [_valid_data(key_signals=[
             {"signal": "KB信号", "severity": 3, "type": "positive",
              "evidence": "知识库: 某背景事实"},
@@ -214,7 +215,8 @@ class TestValidationSoftWarnings:
         ])]
         r = svc.analyze_news_text(_NEWS_TEXT, llm=object(),
                                   retriever=None, kb_built=False)
-        assert r["assessment_stats"]["validation_warnings"] == []
+        assert any("evidence" in w
+                   for w in r["assessment_stats"]["validation_warnings"])
 
     def test_empty_evidence_exempt(self, stub_caller):
         data = _valid_data()
