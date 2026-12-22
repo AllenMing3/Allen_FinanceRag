@@ -45,6 +45,31 @@ _TERMINAL_DEFAULT_DAYS = TERMINAL_DEFAULT_DAYS
 
 _MATERIALITY_VIEW_CONF = {"high", "medium", "low"}
 
+# 信息时效/来源信号折扣（2026-12 反提线木偶）：传播强度不等于事实强度——
+# 旧闻重炒/传闻/匿名信源对事件项 α 与置信度打折，折扣显式写进 basis 与 trace（可观测可调）
+_FRESHNESS_DISCOUNT = {"recycled": (0.6, "旧闻重炒"), "rumor": (0.5, "传闻未证实")}
+_SOURCE_DISCOUNT = {"anonymous": (0.6, "匿名/未具名信源")}
+_CLAIM_DISCOUNT = {"rumor": (0.6, "待证实传闻")}
+_SIGNAL_DISCOUNT_FLOOR = 0.3
+
+
+def _signal_discount(news_meta) -> tuple:
+    """按 news_meta 算信号折扣 (factor, parts)：缺字段/unknown → (1.0, [])。"""
+    if not isinstance(news_meta, dict) or not news_meta:
+        return 1.0, []
+    raw, parts = 1.0, []
+    for val, table in ((news_meta.get("freshness"), _FRESHNESS_DISCOUNT),
+                       (news_meta.get("source_grade"), _SOURCE_DISCOUNT),
+                       (news_meta.get("claim_type"), _CLAIM_DISCOUNT)):
+        hit = table.get(val) if isinstance(val, str) else None
+        if hit:
+            k, label = hit
+            raw *= k
+            parts.append((label, k))
+    if not parts:
+        return 1.0, []
+    return max(_SIGNAL_DISCOUNT_FLOOR, round(raw, 3)), parts
+
 
 def normalize_materiality_view(raw) -> dict:
     """规范化 LLM 独立重大性判断视图 materiality_view（全软错：非法/缺失 → None）。
@@ -410,6 +435,10 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     raw_llm = (structured.get("star50_impact") or {}).get("magnitude_pct") \
         if isinstance(structured.get("star50_impact"), dict) else None
     l_range, mag_warns = normalize_llm_magnitude(raw_llm, verdict)
+    # 信息时效/来源信号折扣（2026-12）：旧闻重炒/传闻/匿名信源 → 事件项幅度与置信度打折；
+    # 缺 news_meta → 1.0 旧行为不变
+    news_meta = structured.get("news_meta") if isinstance(structured.get("news_meta"), dict) else None
+    sig_factor, sig_parts = _signal_discount(news_meta)
 
     # 低置信响应（2026-12）：LLM 自评 low 且给了可用幅度才响应——区间远端放宽 +
     # LLM 侧内权重下调；幅度缺失时 llm_u=1 已主导，不叠加；high/medium 旧行为不变
@@ -427,6 +456,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     # 重大新闻但 LLM 没给出可用幅度 → 结构化输出不完整，置信度下调
     if materiality["is_material"] and l_range is None:
         conf_score = max(0.0, conf_score - 10)
+    # 旧闻重炒/传闻/匿名信源 → 置信度按折扣同向下调（传播强度不等于事实强度）
+    if sig_factor != 1.0:
+        conf_score = max(0.0, conf_score - (1.0 - sig_factor) * 40.0)
     conf_score = round(conf_score, 1)
 
     trace = {
@@ -446,6 +478,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "confidence_score": conf_score,
         "confidence_fused": confidence_label(conf_score),
         "transmission_factor": transmission_factor(event_type, materiality),
+        "news_meta": news_meta,
+        "signal_discount": sig_factor,
+        "signal_discount_parts": [{"label": lb, "factor": k} for lb, k in sig_parts],
     }
 
     if not materiality["is_material"]:
@@ -488,6 +523,12 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
     if fused[0] > fused[1]:
         fused = [fused[1], fused[0]]
+    # 信号折扣（2026-12）：乘在地域因子之后、市场项 g 之前——只打事件项 α，
+    # 市场 beta 不因消息陈旧而缩放；旧闻重炒 0.6 / 传闻 0.5 / 匿名信源 0.6，乘积下限 0.3
+    if sig_factor != 1.0:
+        fused = [round(v * sig_factor, 2) for v in fused]
+        if fused[0] > fused[1]:
+            fused = [fused[1], fused[0]]
 
     # 幅度可归因分解（2026-12）：事件项 α（上面融合结果）+ 市场项 g（建档时行情档位），
     # 加法而非乘法：不同来源各占一项，残差可观测、系数可被台账分桶校准；
@@ -529,6 +570,14 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         fuse_parts.append(f"LLM 未给幅度区间，按规则侧 {r_range[0]:g}%~{r_range[1]:g}% 兜底")
     if rf != 1.0:
         fuse_parts.append(f"乘地域因子 {rf:g}")
+    if sig_factor != 1.0:
+        prod = 1.0
+        for _, k in sig_parts:
+            prod *= k
+        floor_note = (f"，下限 {_SIGNAL_DISCOUNT_FLOOR:g}"
+                      if sig_factor > round(prod, 3) else "")
+        fuse_parts.append(
+            f"乘信号折扣 {sig_factor:g}（{'×'.join(f'{label} {k:g}' for label, k in sig_parts)}{floor_note}）")
     if g:
         fuse_parts.append(f"叠加市场项 g {g:+.2f}%")
     fuse_head = f"系统最终定档 {fused[0]:g}%~{fused[1]:g}%：" + "，".join(fuse_parts)
@@ -574,6 +623,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                + ("·国内利好降级" if (source_region or "").strip().lower() == "domestic" and verdict == "bullish" else "")
                + "：国内打折/国际放大，经验初值、待分地域战绩校准）；"
                if rf != 1.0 else "")
+            + (f"信号折扣 {sig_factor}（{'×'.join(f'{label} {k:g}' for label, k in sig_parts)}）："
+               "传播强度不等于事实强度，旧闻重炒/传闻/匿名信源只打事件项 α，经验初值、待台账分桶校准；"
+               if sig_factor != 1.0 else "")
             + mkt_note
             + "非实测。不做个股映射，传导按事件影响面粗粒度分档，不区分龙头与尾部公司"
         ),
@@ -597,6 +649,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
         "uncertainty": uncertainty,
         "low_conf_adjusted": low_conf,
+        "news_meta": news_meta,
+        "signal_discount": sig_factor,
         "degraded": degraded, "warnings": mag_warns,
     }
     logger.info(f"[Judgment] 重大性={materiality['score']}({materiality['is_material']}) "

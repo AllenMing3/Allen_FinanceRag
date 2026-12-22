@@ -12,6 +12,7 @@ Functions:
     _normalize_next_node   — 下一个重要节点规范化（含空转节点识别与依据维度校验）
     _check_star50_impact   — 科创50 幅度区间校验
     _check_probabilities   — 概率输出层校验（p_hit / p_big_move，全软错 clamp + 警告）
+    _check_news_meta       — 信息时效/来源核验规范化（event_time/freshness/source_grade/claim_type）
     _repairable_warnings   — 筛出值得重跑一轮修复的软错（其余软错只警告）
     _default_verification  — 诚实默认验证窗口
     _default_fermentation  — 诚实默认终局结算窗
@@ -19,6 +20,7 @@ Functions:
 """
 import re
 import logging
+from datetime import date
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,19 @@ _FERMENT_MAX_DAYS = 30
 # p_big_move 的终局阈值：终局窗 |指数涨跌| ≥3% 才算大波动（原短期窗口径为 1%）
 _BIG_MOVE_PCT = 3.0
 _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
+
+# 信息时效与来源核验（2026-12 反提线木偶）：news_meta 枚举 + 事件发生时间保守解析
+_NEWS_META_FRESHNESS_ENUM = {"new", "update", "recycled", "rumor"}
+_NEWS_META_SOURCE_ENUM = {"primary", "media", "anonymous"}
+_NEWS_META_CLAIM_ENUM = {"fact", "expectation", "rumor"}
+_NEWS_META_STALE_DAYS = 20
+# 事件年龄解析（只认原文明确时间线索；解析不出返回 None，绝不猜）
+_AGE_DAYS_AGO_RE = re.compile(r"(\d{1,3})\s*(?:天|日)\s*前")
+_AGE_WEEKS_AGO_RE = re.compile(r"(\d{1,2})\s*(?:周|个?星期)\s*前")
+_AGE_MONTHS_AGO_RE = re.compile(r"(\d{1,2})\s*个?月\s*前")
+_AGE_HOURS_AGO_RE = re.compile(r"(\d{1,3})\s*(?:小时|分钟)\s*前")
+_AGE_ABS_YMD_RE = re.compile(r"(\d{4})\s*[-年]\s*(\d{1,2})\s*[-月]\s*(\d{1,2})\s*日?")
+_AGE_ABS_MD_RE = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 
 # 绝对日期（年月日 / ISO）：next_node 契约只允许相对窗口，系统不查日历
 _ABS_DATE_RE = re.compile(r"\d{4}\s*年|\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{2}-\d{2}")
@@ -566,6 +581,107 @@ def _check_probabilities(data: dict, warns: list) -> None:
                              f"（整体窄于 {_BIG_MOVE_PCT}%）矛盾")
 
 
+def _estimate_event_age_days(event_time: str, now: date = None) -> int:
+    """从原文时间线索保守估算事件发生在几天前（解析不出返回 None，绝不猜）。
+
+    只认明确线索：刚刚/今天→0、昨天→1、前天→2、N小时/分钟前→0、N天前→N、
+    N周前→7N、N个月前→30N、绝对日期（YYYY-MM-DD/YYYY年M月D日/M月D日，晚于今天按上一年）。
+    未来日期或超过 730 天 → None（不可信线索不参与窗口回拨）。
+    """
+    if not isinstance(event_time, str) or not event_time.strip():
+        return None
+    s = event_time.strip()
+    today = now or date.today()
+    if "刚刚" in s or "今天" in s or "今日" in s:
+        return 0
+    if "前天" in s or "前日" in s:
+        return 2
+    if "昨天" in s or "昨日" in s:
+        return 1
+    if _AGE_HOURS_AGO_RE.search(s):
+        return 0
+    m = _AGE_DAYS_AGO_RE.search(s)
+    if m:
+        n = int(m.group(1))
+        return n if n <= 730 else None
+    m = _AGE_WEEKS_AGO_RE.search(s)
+    if m:
+        n = int(m.group(1)) * 7
+        return n if n <= 730 else None
+    m = _AGE_MONTHS_AGO_RE.search(s)
+    if m:
+        n = int(m.group(1)) * 30
+        return n if n <= 730 else None
+    m = _AGE_ABS_YMD_RE.search(s)
+    if m:
+        try:
+            d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+        age = (today - d).days
+        return age if 0 <= age <= 730 else None
+    m = _AGE_ABS_MD_RE.search(s)
+    if m:
+        try:
+            d = date(today.year, int(m.group(1)), int(m.group(2)))
+        except ValueError:
+            return None
+        if d > today:
+            try:
+                d = date(today.year - 1, int(m.group(1)), int(m.group(2)))
+            except ValueError:
+                return None
+        age = (today - d).days
+        return age if 0 <= age <= 730 else None
+    return None
+
+
+def _check_news_meta(data: dict, warns: list) -> None:
+    """校验 news_meta 信息时效/来源核验（2026-12，additive 可选字段，全软错不重试）。
+
+    缺失 → 保持 None 不警告（旧输出/降级路径无此字段，下游折扣默认 1.0、窗口不动）；
+    非对象/空 → 警告 + 置 None；枚举非法 → 警告 + 回落 unknown（不折扣，不误罚）；
+    event_age_days 由 event_time 保守解析（解析不出 None）；
+    解析出 >20 天却标 new → 警告（疑似旧闻当新事件，应标 recycled）。
+    """
+    nm = data.get("news_meta")
+    if nm is None:
+        return
+    if not isinstance(nm, dict) or not nm:
+        warns.append("news_meta 非对象，已忽略（按无时效/来源信息处理）")
+        data["news_meta"] = None
+        return
+    raw_et = nm.get("event_time")
+    event_time = raw_et.strip()[:40] if isinstance(raw_et, str) else ""
+
+    def _enum(key, allowed, fallback="unknown"):
+        raw = nm.get(key)
+        val = raw.strip().lower() if isinstance(raw, str) else ""
+        if val not in allowed:
+            warns.append(f"news_meta.{key} 非法枚举: {raw!r}"
+                         f"（契约 {'/'.join(sorted(allowed))}），已回落 {fallback}（不折扣）")
+            val = fallback
+        return val
+
+    freshness = _enum("freshness", _NEWS_META_FRESHNESS_ENUM)
+    source_grade = _enum("source_grade", _NEWS_META_SOURCE_ENUM)
+    claim_type = _enum("claim_type", _NEWS_META_CLAIM_ENUM)
+    basis = nm.get("basis")
+    basis = basis.strip()[:200] if isinstance(basis, str) else ""
+    age = _estimate_event_age_days(event_time)
+    if age is not None and age > _NEWS_META_STALE_DAYS and freshness == "new":
+        warns.append(f"news_meta.event_time 显示事件约 {age} 天前发生，"
+                     "freshness=new 疑似旧闻当新事件（应标 recycled）")
+    data["news_meta"] = {
+        "event_time": event_time,
+        "freshness": freshness,
+        "source_grade": source_grade,
+        "claim_type": claim_type,
+        "event_age_days": age,
+        "basis": basis,
+    }
+
+
 def _repairable_warnings(warns: list) -> list:
     """筛出值得重跑一轮修复的软错（幻觉证据 / 概率校准源 / 幅度依据缺失）。"""
     return [w for w in warns if any(m in w for m in _REPAIRABLE_MARKERS)]
@@ -601,6 +717,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
                 warns.append(f"{label}[{i}] evidence 未在原文找到逐字依据: {ev[:30]!r}")
 
     if kind == "news":
+        _check_news_meta(data, warns)
         sigs = data.get("key_signals") or []
         if not 2 <= len(sigs) <= 4:
             warns.append(f"key_signals 条数越界: {len(sigs)}（契约 2-4）")

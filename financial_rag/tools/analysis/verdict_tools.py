@@ -332,7 +332,8 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         horizon = int((entry.get("fermentation") or {}).get("horizon_days") or 30)
     else:
         horizon = int((entry.get("verification") or {}).get("horizon_days") or 5)
-    created = (entry.get("created_at") or "")[:10]
+    # 行情基准与窗口起锚对齐（2026-12 反提线木偶）：旧闻窗口从事件日回拨，基准价也按事件日取
+    created = (entry.get("window_anchor_date") or entry.get("created_at") or "")[:10]
     name = market.INDEX_NAMES.get(index_code, index_code)
     if not created:
         return {"available": False, "index_code": index_code, "index_name": name,

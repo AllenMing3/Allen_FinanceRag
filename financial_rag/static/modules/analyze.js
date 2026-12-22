@@ -26,6 +26,25 @@ const IMPACT_DIMS = [
 const REGIME_LABELS = { up: '📈 单边上涨', range: '〰️ 常规震荡', down: '📉 单边下跌' };
 const TREND_VIEW_LABELS = { pullback: '↩️ 回调·二次启动', reversal: '⚠️ 趋势反转', uncertain: '❓ 证据不足' };
 
+// 信息时效与来源（2026-12 反提线木偶）：LLM 核验的事件时间线/新鲜度/来源层级/事实类型；
+// 旧闻重炒/传闻/匿名信源会被后端自动折扣幅度与置信度（折扣已写进幅度依据）
+const FRESHNESS_META = {
+  new: ['🆕 新事件', 'var(--ok)'],
+  update: ['🔁 事件新进展', 'var(--accent)'],
+  recycled: ['♻️ 旧闻重炒 · 可能部分定价', 'var(--warn)'],
+  rumor: ['⚠️ 传闻未证实', 'var(--danger)'],
+};
+const SOURCE_META = {
+  primary: ['📄 一手来源', 'var(--ok)'],
+  media: ['📰 媒体转述', 'var(--text2)'],
+  anonymous: ['❓ 匿名/未具名信源', 'var(--warn)'],
+};
+const CLAIM_META = {
+  fact: ['✅ 已发生事实', 'var(--text2)'],
+  expectation: ['🗓 计划/预期', 'var(--text3)'],
+  rumor: ['⚠️ 待证实传闻', 'var(--warn)'],
+};
+
 // 阶段提示用用户语言（定时推进的软进度，不宣称与后端实际步骤一一对应）；内部机制（检索/融合/护栏）不暴露
 const NEWS_STEPS = ['正在读懂新闻，找出关键信息...', '正在核对历史同类研判与市场环境...', '正在形成影响研判...', '正在整理结论与验证窗口...'];
 
@@ -367,6 +386,8 @@ export const AnalyzePanel = {
       const tv = sOf(d).trend_view;
       return (tv && (tv.stance === 'pullback' || tv.stance === 'reversal' || tv.stance === 'uncertain')) ? tv : null;
     };
+    // 信息时效与来源：news_meta（旧输出/降级路径无此字段 → null，不渲染）
+    const metaOf = (d) => { const m = sOf(d).news_meta; return (m && typeof m === 'object') ? m : null; };
     // 影响可信度的异常压成一行（明细在技术明细里，不在正文铺开）
     const heroFlags = (d) => {
       const st = d.assessment_stats || {}, out = [];
@@ -536,6 +557,7 @@ export const AnalyzePanel = {
       hot, hotPickKey, hotFill, hotFillDraft, loadHot, pickHot,
       history, historyError, loadHistory, market, board, eventSteps, nextNodeDate,
       IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS,
+      FRESHNESS_META, SOURCE_META, CLAIM_META, metaOf,
       sOf, magOf, decompOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
       chainRelOf, chainMeta, chainPrior,
       icMeta, icObs, dirLabel, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
@@ -631,6 +653,13 @@ export const AnalyzePanel = {
             <span v-if="newsResult.materiality && newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
             <span v-if="newsResult.materiality" class="az-chip" :style="{ color: newsResult.materiality.is_material ? 'var(--ok)' : 'var(--text3)' }">{{ newsResult.materiality.is_material ? '重大节点' : '非重大' }} {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
             <span v-if="regimeOf(newsResult)" class="az-chip" :style="{ color: regimeOf(newsResult) === 'down' ? 'var(--danger)' : regimeOf(newsResult) === 'up' ? 'var(--ok)' : 'var(--text3)' }" title="建档时行情分档（近20日涨跌±10%）；单边下跌建议仓位封顶 25%">{{ REGIME_LABELS[regimeOf(newsResult)] }}</span>
+          </div>
+          <div v-if="metaOf(newsResult)" class="az-meta-strip" style="margin:0 0 10px">
+            <span v-if="FRESHNESS_META[metaOf(newsResult).freshness]" class="az-chip" :style="{ color: FRESHNESS_META[metaOf(newsResult).freshness][1], borderColor: FRESHNESS_META[metaOf(newsResult).freshness][1] }" title="信息新鲜度：旧闻重炒/传闻会被系统自动折扣幅度与置信度">{{ FRESHNESS_META[metaOf(newsResult).freshness][0] }}</span>
+            <span v-if="SOURCE_META[metaOf(newsResult).source_grade]" class="az-chip" :style="{ color: SOURCE_META[metaOf(newsResult).source_grade][1] }" title="消息来源层级：匿名信源会被系统自动折扣幅度与置信度">{{ SOURCE_META[metaOf(newsResult).source_grade][0] }}</span>
+            <span v-if="CLAIM_META[metaOf(newsResult).claim_type]" class="az-chip" :style="{ color: CLAIM_META[metaOf(newsResult).claim_type][1] }">{{ CLAIM_META[metaOf(newsResult).claim_type][0] }}</span>
+            <span v-if="metaOf(newsResult).event_time" class="az-chip" style="color:var(--text2)" title="原文时间线索（逐字摘录）；窗口从事件发生日起锚">🕰 {{ metaOf(newsResult).event_time }}<template v-if="metaOf(newsResult).event_age_days != null"> · 约 {{ metaOf(newsResult).event_age_days }} 天前</template></span>
+            <span v-else-if="metaOf(newsResult).event_age_days != null" class="az-chip" style="color:var(--text2)" title="窗口从事件发生日起锚">🕰 事件约 {{ metaOf(newsResult).event_age_days }} 天前</span>
           </div>
       
           <template v-if="magOf(newsResult)">
@@ -777,6 +806,12 @@ export const AnalyzePanel = {
             <az-clamp class="az-reasoning" :text="sOf(newsResult).verdict_reasoning" :lines="7"></az-clamp>
           </div>
           <div v-else-if="sOf(newsResult).verdict" class="az-side-note" style="margin:0 0 12px">🧭 本次分析未提供结构化判定依据（降级路径）</div>
+          <div v-if="metaOf(newsResult)" class="az-block">
+            <div class="az-block-title">🕰 信息时效与来源</div>
+            <div v-if="metaOf(newsResult).basis" class="az-watch-item">• 判定依据：{{ metaOf(newsResult).basis }}</div>
+            <div class="az-watch-item">• 判定：{{ FRESHNESS_META[metaOf(newsResult).freshness] ? FRESHNESS_META[metaOf(newsResult).freshness][0] : metaOf(newsResult).freshness }} · {{ SOURCE_META[metaOf(newsResult).source_grade] ? SOURCE_META[metaOf(newsResult).source_grade][0] : metaOf(newsResult).source_grade }} · {{ CLAIM_META[metaOf(newsResult).claim_type] ? CLAIM_META[metaOf(newsResult).claim_type][0] : metaOf(newsResult).claim_type }}<template v-if="metaOf(newsResult).event_time">（原文时间线索：{{ metaOf(newsResult).event_time }}）</template></div>
+            <div class="az-watch-item" style="color:var(--text3)">旧闻重炒/传闻/匿名信源 → 系统自动折扣事件项幅度与置信度（折扣已并入「幅度依据」）；复盘窗口从事件发生日起锚</div>
+          </div>
           <div v-if="(sOf(newsResult).key_signals || []).length" class="az-block">
             <div class="az-block-title">🔔 关键信号 · 原文依据</div>
             <div v-for="(sig, i) in sOf(newsResult).key_signals" :key="i" class="az-signal">

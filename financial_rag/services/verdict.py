@@ -56,6 +56,10 @@ _BIG_MOVE_PCT_TERMINAL = 3.0
 # 终局结算窗契约范围（与 analysis_contract._FERMENT_MIN/MAX_DAYS 一致，固定 30 自然日）
 _TERMINAL_MIN_DAYS = 30
 _TERMINAL_MAX_DAYS = 30
+# 事件时间起锚（2026-12 反提线木偶）：LLM 核验出事件发生在 N 天前（0<age≤20）时，
+# 观察窗与终局窗从事件日（建档日 - age）起算，旧闻不再享受完整冷静期；
+# 上限 20 保证终局窗至少余 10 天
+_EVENT_ANCHOR_MAX_AGE_DAYS = 20
 
 
 # ---------------------------------------------------------------------------
@@ -1618,10 +1622,18 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     ts_code, market = resolve_target(target_name)
 
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # 信息时效（2026-12 反提线木偶）：事件实际发生早于建档 → 窗口从事件日起锚（旧闻不吃完整冷静期）；
+    # 解析不出/未来/超上限 → 维持建档日起锚（旧行为不变）
+    news_meta = structured.get("news_meta") if isinstance(structured.get("news_meta"), dict) else None
+    anchor_date = created_at[:10]
+    event_age = news_meta.get("event_age_days") if news_meta else None
+    if (isinstance(event_age, int) and not isinstance(event_age, bool)
+            and 0 < event_age <= _EVENT_ANCHOR_MAX_AGE_DAYS):
+        anchor_date = (_parse_dt(created_at) - timedelta(days=event_age)).strftime("%Y-%m-%d")
     calendar = _trading_calendar_safe()
-    due_at, is_estimate = compute_due(created_at, verification, calendar=calendar)
+    due_at, is_estimate = compute_due(anchor_date, verification, calendar=calendar)
     ferment_due_at, ferment_is_estimate = compute_due(
-        created_at, fermentation, calendar=calendar, max_days=_TERMINAL_MAX_DAYS)
+        anchor_date, fermentation, calendar=calendar, max_days=_TERMINAL_MAX_DAYS)
     verdict_id = f"vd_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
     fingerprint = _news_fingerprint(news_text)
     shingles = _news_shingles(news_text)
@@ -1647,6 +1659,10 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "news_excerpt": excerpt,
         "news_fingerprint": fingerprint,
         "news_shingles": shingles,
+        # 信息时效与来源（2026-12 反提线木偶）：LLM 核验的事件时间线/新鲜度/来源层级/事实类型；
+        # window_anchor_date 是窗口起锚日（事件发生日，未回拨时=建档日），行情基准与之对齐
+        "window_anchor_date": anchor_date,
+        "news_meta": news_meta,
         "verdict": structured.get("verdict") or assessment or "",
         "verdict_grade": structured.get("verdict_grade", ""),
         "confidence": confidence or structured.get("confidence", ""),
@@ -1735,6 +1751,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "impact": entry["impact"],
                 "next_node": entry["next_node"],
                 "probabilities": entry["probabilities"],
+                "news_meta": entry["news_meta"] or dup.get("news_meta"),
                 "news_fingerprint": fingerprint or dup.get("news_fingerprint", ""),
                 "news_shingles": shingles or dup.get("news_shingles", []),
                 "reanalyze_count": dup.get("reanalyze_count", 0) + 1,
@@ -1891,8 +1908,8 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
             f["source"] = "user"
             entry["fermentation"] = f
             entry["ferment_due_at"], entry["ferment_due_is_estimate"] = compute_due(
-                entry["created_at"], f, calendar=_trading_calendar_safe(),
-                max_days=_TERMINAL_MAX_DAYS)
+                entry.get("window_anchor_date") or entry["created_at"], f,
+                calendar=_trading_calendar_safe(), max_days=_TERMINAL_MAX_DAYS)
             due_log = entry["ferment_due_at"]
         else:
             v = dict(entry.get("verification") or {})
@@ -1912,7 +1929,8 @@ def update_window(verdict_id: str, horizon_days: int = None, horizon_type: str =
 
             entry["verification"] = v
             entry["due_at"], entry["due_is_estimate"] = compute_due(
-                entry["created_at"], v, calendar=_trading_calendar_safe())
+                entry.get("window_anchor_date") or entry["created_at"], v,
+                calendar=_trading_calendar_safe())
             due_log = entry["due_at"]
 
         entry["window_edited"] = True
