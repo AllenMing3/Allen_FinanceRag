@@ -142,7 +142,6 @@ CONTRADICTION_NEG_RE = re.compile("|".join(CONTRADICTION_NEGATIVE))
 # ---------------------------------------------------------------------------
 
 _HOT = _RAW["hot_news"]
-HOT_EM_KEYWORDS = [tuple(x) for x in (_HOT.get("em_keywords") or [])]
 HOT_INTL_STRONG = list(_HOT.get("intl_strong") or [])
 HOT_INTL_WEAK = list(_HOT.get("intl_weak") or [])
 HOT_DOM_STRONG = list(_HOT.get("dom_strong") or [])

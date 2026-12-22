@@ -5,5 +5,8 @@
 
 | 文件 | 干什么 | 消费方 |
 |------|--------|--------|
-| `dictionaries.py` | 领域词典数据（股票映射 / 金融术语 / 行业词 / 同义词 / 概念关联），加载时合并 `data/dictionaries/*.json` | ingestion_scorer、dictionary_registry |
-| `dictionary_registry.py` | 词典注册中心（内置 + 外部 JSON 热扩展，向 jieba 注入领域词） | guard/rule_layers、judge/judgment/assets、shared/data_layer |
+| `dictionaries.py` | 内置 jieba 领域词 `JIEBA_FINANCE_WORDS`，加载时注册进 registry 并合并 `data/dictionaries/*.json` 的 `jieba_words` 键 | guard/rule_layers（L1 来源锚定分词） |
+| `dictionary_registry.py` | jieba 领域词注册中心（内置词 + 外部 JSON 热扩展 + 运行时增词，向 jieba 注入） | guard/rule_layers、judge/judgment/assets、shared/data_layer |
+
+事件/情绪/公司名等语义词表在 `data/dictionaries/lexicon.json`（`shared/lexicon.py` 读取）；
+标的解析映射在 `data/dictionaries/stocks_extended.json`（`review/verdict.py` 读取），都不经本目录。

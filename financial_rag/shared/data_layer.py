@@ -78,9 +78,10 @@ STORE_REGISTRY = [
              "观测（读取时派生，只读真实 feed，|涨跌|≥3% 标疑似误杀），为校准门槛积累样本"},
     {"id": "dictionaries", "name": "领域词典", "layer": "source", "base": "dict_dir", "rel": "",
      "kind": "dir_json", "owner": "retrievers/dictionary_registry.py",
-     "writers": ["save_external", "add_words"], "regenerable": False, "rebuild_source": None,
-     "desc": "jieba 外部词典 JSON（内置词表在 dictionaries.py 代码里）；运行时 add_word 注入，"
-             "无独立 jieba 词典文件；写 API 无生产调用方，目前手工维护"},
+     "writers": ["add_words"], "regenerable": False, "rebuild_source": None,
+     "desc": "jieba 领域词数据（内置在 dictionaries.JIEBA_FINANCE_WORDS，运行时成分股名由 load_star50 "
+             "add_words 注入；外部 JSON 的 jieba_words 键可热扩展）；lexicon/stocks_extended/star50_members "
+             "同目录但各有专属读取方"},
     {"id": "market_feed", "name": "行情每日 feed", "layer": "source", "base": "market_dir",
      "rel": "market_daily.json", "kind": "json_feed_rows", "owner": "chart/market.py",
      "writers": ["append_index_rows", "append_turnover_rows"], "regenerable": False,

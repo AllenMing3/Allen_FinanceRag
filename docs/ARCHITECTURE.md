@@ -108,7 +108,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `guard/` | `service.py`（ReliabilityService 统一入口）· `reflector.py`（引擎）· `rule_layers.py`（L1-L4）· `serializer.py` |
 | `llm/` | `dashscope_client.py` · `caller.py`（重试 / 缓存 / JSON 解析） |
 | `prompts/` | 全系统 prompt 唯一来源（`domain.py` + 门面） |
-| `retrievers/` | 词典注册（dictionaries / dictionary_registry）；混合检索主链路已移除；证据 grounding 组装已移至 `evidence/context_builder.py` |
+| `retrievers/` | jieba 领域词典注册（dictionaries / dictionary_registry）；事件/情绪等语义词表已归 `shared/lexicon.py`；混合检索主链路已移除；证据 grounding 组装已移至 `evidence/context_builder.py` |
 | `datasources/` | 外部数据源封装：tushare_client（K 线）、mock_data（兜底）；新闻 RSS 源已移至 `pick_news/rss_fetcher.py` |
 
 ### 2.3 业务通路图
@@ -463,9 +463,9 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 
 纯加层、零侵入只读巡检：`STORE_REGISTRY`（存储归属 / 路径 / 可否再生 / 重建来源）+ `FLOW_MAP`（基于真实写入调用链的「操作 → 落库」数据流）+ `inspect_live_state` + `metadata_coverage`。硬约束：严格只读，不写任何文件、不触发重建，独立于 `app_state._state`，服务启动前也可用；路径运行时从 config 派生。`GET /api/data-layer` 返回全量，前端正文只展示金融真相源与行情登记，其余收进「其他基建」折叠。
 
-### 7.7 `retrievers/`（仅词典注册，混合检索已移除）
+### 7.7 `retrievers/`（仅 jieba 领域词注册，混合检索已移除）
 
-2026-12 移除混合检索主链路（BM25 / Chroma 向量 / RRF 融合 / Rerank / 切分 / 预处理 / 索引持久化）。目录仅保留现役通路仍在消费的 2 个模块：`dictionaries.py` + `dictionary_registry.py`（领域词典注册中心：Guard 分词、研判标的解析、数据层巡检在用，加载时合并 `data/dictionaries/*.json`）。证据 grounding 组装（`context_builder.py`）已移至 `evidence/context_builder.py`（同一份同时供 LLM 与 Guard 打分，产出 ContextAssemblyTrace；追问通路在用）。
+2026-12 移除混合检索主链路（BM25 / Chroma 向量 / RRF 融合 / Rerank / 切分 / 预处理 / 索引持久化）。目录仅保留现役通路仍在消费的 2 个模块：`dictionaries.py`（内置 jieba 领域词 `JIEBA_FINANCE_WORDS`）+ `dictionary_registry.py`（把内置词与 `data/dictionaries/*.json` 的 `jieba_words` 键合并注入 jieba，供 Guard L1 来源锚定分词；`judgment.load_star50()` 运行时追加成分股名）。事件/情绪/公司名等语义词表统一在 `data/dictionaries/lexicon.json`（见 `shared/lexicon.py`），标的解析映射在 `stocks_extended.json`（见 `review/verdict.py`）。证据 grounding 组装（`context_builder.py`）已移至 `evidence/context_builder.py`（同一份同时供 LLM 与 Guard 打分，产出 ContextAssemblyTrace；追问通路在用）。
 
 ### 7.8 `llm/` · `prompts/` · `observability/`
 
@@ -493,7 +493,7 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 另有：
 
 - **行情 feed**：`data/market/market_daily.json`（指数 OHLCV + 两市成交额，按日期 upsert；独立于 KB 分层，是复盘指数验证与时间线的真实源）。
-- **词典资产**：`data/dictionaries/`——`ai_domain` / `company_knowledge` / `stocks_extended` / `lexicon.json` + `star50_members.json`（成分股 + 行业关键词 + meta 诚实口径 `authoritative=false`）。该文件不是词典格式（`dictionary_registry.load_external` 只认已知键故忽略）；成分股名由 `judgment.load_star50()` 运行时注入 stock_map / jieba。**只做词典注入与指数元信息两件事**：members 不参与重大性计分与传导系数。
+- **词典资产**：`data/dictionaries/`——`lexicon.json`（语义词表：12 类事件关键词与幅度基线 / 板块级措辞 / 未落地·未证实·澄清语境 / 一手数据词 / 矛盾正负面词 / 热门兜底 AI·地域·情绪词，由 `shared/lexicon.py` 直接读取）、`stocks_extended.json`（`review/verdict.resolve_target` 标的解析 名→ts_code 映射 + 同义词组）、`star50_members.json`（成分股 + meta 诚实口径 `authoritative=false`；`judgment.load_star50()` 只取指数元信息并把成员名运行时注入 jieba，不参与重大性计分与传导系数）。`dictionary_registry.load_external` 只读取各 JSON 的 `jieba_words` 键（领域词热扩展）。
 - **输入区**：`data/financial/`（人工资料目录，代码只读不写；旧数据管理入口已下线）。
 
 ### 8.2 写入与一致性

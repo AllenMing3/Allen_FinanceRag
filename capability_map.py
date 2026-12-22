@@ -136,9 +136,9 @@ CAPABILITY_MAP = {
     },
     "领域字典": {
         "tools": ["(无)"],
-        "入口": "financial_rag/retrievers/dictionaries.py + dictionary_registry.py",
-        "数据": "data/dictionaries/*.json  ← 加词改这里，不用改代码",
-        "说明": "同义词/股票映射/行业术语。加词 → 改JSON文件即可热扩展",
+        "入口": "data/dictionaries/lexicon.json（语义词表，shared/lexicon.py 读）+ stocks_extended.json（review/verdict.py 读）+ data/dictionaries/*.json 的 jieba_words（retrievers/dictionary_registry.py 读）",
+        "数据": "data/dictionaries/: lexicon.json · stocks_extended.json · star50_members.json",
+        "说明": "事件关键词/情绪词/热门兜底词改 lexicon.json；标的解析名→代码改 stocks_extended.json；加 jieba 领域词改 dictionaries.JIEBA_FINANCE_WORDS 或 JSON 的 jieba_words 键。重启生效",
     },
 }
 

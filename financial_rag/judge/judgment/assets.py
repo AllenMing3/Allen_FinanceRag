@@ -49,7 +49,7 @@ def load_star50(path: str = STAR50_PATH) -> dict:
     """加载科创50 清单（惰性一次），只用于两件事：
 
     1. 指数元信息（index_name / index_code）
-    2. 把成分股名注入词典，供实体识别与检索复用
+    2. 把成分股名注入 jieba 领域词典（guard L1 来源锚定分词复用）
 
     2026-12 起不做个股映射：members 不参与重大性计分，也不参与传导系数。
     清单缺失时返回空成员（诚实降级：不猜成分股）。
@@ -57,14 +57,13 @@ def load_star50(path: str = STAR50_PATH) -> dict:
     if _STAR50_CACHE:
         return _STAR50_CACHE
 
-    meta, members, industry_keywords = {}, [], {}
+    meta, members = {}, []
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         meta = data.get("meta") or {}
         members = [m for m in (data.get("members") or [])
                  if isinstance(m, dict) and m.get("ts_code") and m.get("name")]
-        industry_keywords = data.get("industry_keywords") or {}
     except FileNotFoundError:
         logger.warning(f"[Judgment] 科创50 清单不存在: {path}（映射降级为无命中）")
     except Exception as e:
@@ -78,17 +77,16 @@ def load_star50(path: str = STAR50_PATH) -> dict:
         name_map[m["name"]] = m["ts_code"]
 
     _STAR50_CACHE.update({
-        "meta": meta, "members": members, "industry_keywords": industry_keywords,
+        "meta": meta, "members": members,
         "name_map": name_map, "weight_pct": weight_pct,
     })
 
-    # 注入词典：成分股名进入 stock_map / jieba，实体抽取与检索才能识别它们
+    # 注入词典：成分股名进入 jieba 领域词典，Guard L1 来源锚定分词才能识别它们
     if name_map:
         try:
             from financial_rag.retrievers.dictionary_registry import get_registry
             get_registry().add_words(
-                "stocks", {m["name"]: (m["ts_code"], m["name"]) for m in members},
-                source="star50_members",
+                [m["name"] for m in members], source="star50_members",
             )
         except Exception as e:
             logger.debug(f"[Judgment] 成分股注入词典跳过: {e}")
