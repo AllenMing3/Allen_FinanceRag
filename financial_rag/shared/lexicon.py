@@ -5,7 +5,7 @@
 里的事件关键词、行业级措辞、未落地/澄清/传闻语境、一手数据词、正负面情绪词、热门新闻的
 AI 方向词 / 国内外主体（公司名）/ 地域词 / 搜索关键词，全部收进 data/dictionaries/lexicon.json。
 
-分层原则（与 services/calibration.py 数值口径对称）：
+分层原则（与 shared/calibration.py 数值口径对称）：
 - data/dictionaries/lexicon.json = 语义资产数据（关键词 / 公司名 / 行业名 / 幅度经验基线），
   加词改名只改 JSON、不改源码（重启生效）；
 - 本文件 = 读取 + 结构校验 + 编译匹配器，只做数据装载，不承担业务评分逻辑；

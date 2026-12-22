@@ -1,7 +1,21 @@
 """
-Financial RAG — AI/科技行业智能分析 RAG 系统
+FinRAG — 重大新闻 → 科创50 影响研判
 
-架构分层:
+产品主线（按做事的步骤组织的六个包，每个包的 __init__.py 有导览）:
+  ① pick_news/  筛选新闻    — hot_news（热门四条：抓取→过滤→分类→选槽）+ rss_fetcher（RSS/门户源）
+  ② judge/      判别涨跌幅  — analysis*（研判编排/契约/LLM评估/规则兜底）+ judgment/（重大性/幅度/融合/操作节奏）
+                              + intercept（未达门槛拦截观察）
+  ③ chart/      出图（供数） — market（指数日线/成交额/交易日历/状态）+ market_sync（腾讯日线同步）
+  ④ evidence/   依据        — analysis_context（历史佐证/基率/在途前情/市场环境）+ context_builder（grounding 组装）
+                              + persistence（KB 存储）
+  ⑤ review/     复盘回流    — verdict（建档/到期/裁决/统计/历史回流）
+  shared/       共享支撑    — lexicon（词表）· calibration（数值口径）· conversation（追问会话）· data_layer（只读巡检）
+
+技术底座:
+  api/ 路由 · agents/ 3 个 Agent · tools/ 工具 · core/ 调度编排 · guard/ L1-L4 护栏 · llm/ DashScope
+  prompts/ prompt 唯一来源 · retrievers/ 词典 · datasources/ 外部源 · observability/ 追踪 · static/ 前端
+
+架构分层 (core/):
   1. core/base.py        — 基础抽象 (BaseAgent, AgentContext, AgentResult)
   2. core/orchestrator.py — Agent 调度编排 (SEQUENTIAL / PARALLEL / CONDITIONAL)
   3. core/agent_router.py — 意图路由 (AgentRouter)
@@ -35,7 +49,7 @@ from financial_rag.tools import (
     ToolCallStats, ToolCallResult, ToolCallRequest,
     CATEGORIES, create_financial_registry, create_tool_session,
 )
-from financial_rag.datasources.rss_fetcher import (
+from financial_rag.pick_news.rss_fetcher import (
     search_news, fetch_all_news,
     fetch_ths_news, fetch_sina_finance, fetch_eastmoney_search,
 )

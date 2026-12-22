@@ -1,5 +1,5 @@
 """
-深度分析工具 — 封装 services/analysis.py 供 Agent 链调用
+深度分析工具 — 封装 judge/analysis.py 供 Agent 链调用
 
 解决 agent 链和 service 层深度断裂问题:
 - analyze_news_deep: 封装 analyze_news_text，返回结构化多维分析
@@ -37,7 +37,7 @@ def analyze_news_deep(
     if not text:
         return {"error": "新闻文本为空", "structured": {}}
 
-    from financial_rag.services.analysis import analyze_news_text
+    from financial_rag.judge.analysis import analyze_news_text
 
     try:
         result = analyze_news_text(

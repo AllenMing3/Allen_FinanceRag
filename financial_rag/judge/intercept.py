@@ -18,11 +18,11 @@ import logging
 import threading
 from datetime import datetime, date, timedelta
 
-from financial_rag.services import market
-from financial_rag.services.persistence import (
+from financial_rag.chart import market
+from financial_rag.evidence.persistence import (
     INTERCEPT_LEDGER_PATH, _atomic_write_json,
 )
-from financial_rag.services.verdict import (
+from financial_rag.review.verdict import (
     _news_fingerprint, _news_shingles, shingle_containment,
 )
 

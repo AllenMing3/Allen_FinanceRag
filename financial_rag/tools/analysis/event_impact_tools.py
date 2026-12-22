@@ -75,7 +75,7 @@ def fetch_date_events(
         keyword: 可选关键词过滤（如 'AI'、'芯片'、'茅台'），空则返回所有
         max_events: 最大返回条数，默认 20
     """
-    from financial_rag.datasources.rss_fetcher import search_news, fetch_all_news
+    from financial_rag.pick_news.rss_fetcher import search_news, fetch_all_news
 
     target_date = date or datetime.now().strftime("%Y-%m-%d")
 

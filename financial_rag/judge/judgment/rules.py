@@ -4,13 +4,13 @@
 """
 import re
 
-from financial_rag.services.calibration import MATERIALITY_NON_SECTOR_OFFSET
-from financial_rag.services.judgment.assets import (
+from financial_rag.shared.calibration import MATERIALITY_NON_SECTOR_OFFSET
+from financial_rag.judge.judgment.assets import (
     EVENT_TYPES, MATERIALITY_THRESHOLD, _EVENT_PATTERNS, _MOOT_RE, _SECTOR_LEVEL,
     _SECTOR_WORDING_RE,
 )
 # 一手数据词 / 澄清语境 / 矛盾正负面词统一来自词表资产（data/dictionaries/lexicon.json）
-from financial_rag.services.lexicon import (
+from financial_rag.shared.lexicon import (
     CLARIFICATION_RE as _CLARIFICATION_RE,
     CONTRADICTION_NEG_RE as _CONTRADICTION_NEG_RE,
     CONTRADICTION_POS_RE as _CONTRADICTION_POS_RE,

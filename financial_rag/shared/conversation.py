@@ -10,7 +10,7 @@ ConversationManager — 多轮对话会话管理（案件档案存储层）
 tools/conversation_tools.py 的 answer_followup 工具中，本模块不直接调 LLM。
 
 用法:
-    from financial_rag.services.conversation import ConversationManager
+    from financial_rag.shared.conversation import ConversationManager
     cm = ConversationManager()
     sid = cm.create_session("news", "茅台新闻分析", initial_analysis, context)
     msgs = cm._build_messages(cm.get_session(sid), "追问内容", llm=llm)

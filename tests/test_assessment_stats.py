@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from financial_rag.llm.caller import LLMCaller
-from financial_rag.services import analysis as svc
+from financial_rag.judge import analysis as svc
 
 
 # ===================== StubLLM =====================

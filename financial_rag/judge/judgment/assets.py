@@ -1,7 +1,7 @@
 """规则资产装载：事件基线表 / 关键词匹配器 / 门槛与权重 / 科创50 元信息。
 
 词表资产（事件关键词 / 行业级措辞 / 未落地与未证实语境等，含公司名、行业名）
-统一收拢在 data/dictionaries/lexicon.json（见 services/lexicon.py），本文件只做 re-export
+统一收拢在 data/dictionaries/lexicon.json（见 shared/lexicon.py），本文件只做 re-export
 与科创50 清单装载；打分见 rules.py，幅度见 magnitude.py，融合见 synthesize.py。
 """
 import os
@@ -18,19 +18,19 @@ STAR50_PATH = os.path.normpath(os.path.join(
     os.path.dirname(__file__), "..", "..", "..", "data", "dictionaries", "star50_members.json"
 ))
 
-# 数值口径统一收拢到 services/calibration.py（2026-12 用户拍板，默认值与收拢前逐字一致）；
+# 数值口径统一收拢到 shared/calibration.py（2026-12 用户拍板，默认值与收拢前逐字一致）；
 # 本文件 re-export 保留既有常量名，旧 import 路径（judgment / rules / magnitude / synthesize）零破坏。
 # 重大性硬门槛：低于此分不出温度、不建档
 # 口径（不做个股映射后重算）：板块级事件裸命中即过（30+15=45）；
 # 其他白名单事件门槛上浮 5 分（45），单个小比例/小额或泛泛行业措辞不再够格。
 # 不能沿用旧的 55：那套分数里成分股命中占 20 分，抽掉后短重大快讯会漏判。
-from financial_rag.services.calibration import (  # noqa: E402
+from financial_rag.shared.calibration import (  # noqa: E402
     MAGNITUDE_CAP, MATERIALITY_THRESHOLD, W_KB, W_RULE_IN_SELF, W_SELF,
 )
 
 # 事件类型 / 板块级事件 / 关键词匹配器统一来自词表资产（data/dictionaries/lexicon.json）：
 # 加公司名、行业名、事件关键词只改 JSON，不改源码；原常量名保留，旧 import 路径零破坏。
-from financial_rag.services.lexicon import (  # noqa: E402
+from financial_rag.shared.lexicon import (  # noqa: E402
     EVENT_PATTERNS as _EVENT_PATTERNS,
     EVENT_TYPES,
     MOOT_RE as _MOOT_RE,

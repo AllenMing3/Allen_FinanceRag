@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from financial_rag.services.calibration import (
+from financial_rag.shared.calibration import (
     BETA_BENCHMARK_INDEX, BETA_FACTOR, REGIME_THRESHOLD_PCT, TURNOVER_TREND_THRESHOLD_PCT,
 )
 

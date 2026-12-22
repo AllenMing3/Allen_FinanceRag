@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from financial_rag.services import analysis as svc
+from financial_rag.judge import analysis as svc
 
 pytestmark = pytest.mark.unit
 

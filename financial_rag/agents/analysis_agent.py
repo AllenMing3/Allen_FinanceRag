@@ -270,7 +270,7 @@ class AnalysisAgent(BaseAgent):
         委托 analysis_context.build_full_analysis_text（唯一真相源），
         与 API 层 Guard 检查的文本保持一致。
         """
-        from financial_rag.services.analysis_context import build_full_analysis_text
+        from financial_rag.evidence.analysis_context import build_full_analysis_text
         return build_full_analysis_text({"structured": structured, "analysis": analysis_text})
 
     # ===================== 抽取 + 报告工具链 =====================

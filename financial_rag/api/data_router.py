@@ -2,7 +2,7 @@
 Data layer endpoints — 数据层可观测（横切关注点，独立于 KB CRUD）+ 行情每日登记
 
 Endpoints:
-- GET  /api/data-layer   → 存储归属清单 + 数据流图 + 实时状态 + 一致性体检（严格只读）
+- GET  /api/data-layer   → 存储归属清单 + 数据流图 + 实时状态 + 元数据覆盖率（严格只读）
 - GET  /api/market/index → 指数日线点位序列 + 交易日历（严格只读，供研判时间线图）
 - POST /api/market-feed  → 登记用户每日指数 OHLCV / 两市成交额（按日期 upsert，唯一写入口）
 - POST /api/market-feed/sync → 自动从腾讯公开日线同步最近交易日（指数 + 两市成交额）
@@ -13,8 +13,8 @@ from datetime import date
 
 from fastapi import APIRouter, Body, HTTPException
 
-from financial_rag.services.data_layer import get_data_layer_map
-from financial_rag.services.market import (
+from financial_rag.shared.data_layer import get_data_layer_map
+from financial_rag.chart.market import (
     DEFAULT_INDEX,
     INDEX_NAMES,
     MARKET_FEED_PATH,
@@ -24,7 +24,7 @@ from financial_rag.services.market import (
     index_volume_state,
     trading_calendar,
 )
-from financial_rag.services.market_sync import sync_market_feed
+from financial_rag.chart.market_sync import sync_market_feed
 
 router = APIRouter()
 

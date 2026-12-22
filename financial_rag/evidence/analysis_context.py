@@ -1,7 +1,7 @@
 """
 Financial RAG — Analysis Context Support
 
-prompt 上下文构造与 grounding 支撑（从 services/analysis.py 拆出）。
+prompt 上下文构造与 grounding 支撑（从 judge/analysis.py 拆出）。
 
 Functions:
     _build_star50_context    — 科创50 重大性判定注入文本
@@ -23,7 +23,7 @@ def _build_star50_context(materiality: dict) -> str:
     2026-12 LLM 主导：重大性以 LLM materiality_view 为准（规则词表/阈值只做缺视图兜底与 trace 对照），
     达门槛时须在 key_terms/key_numbers 里标出从原文挑的关键实体与关键数字及分量理由。
     """
-    from financial_rag.services.judgment import (
+    from financial_rag.judge.judgment import (
         load_star50, MATERIALITY_THRESHOLD, transmission_factor)
 
     meta = load_star50()["meta"]

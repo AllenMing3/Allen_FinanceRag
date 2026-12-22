@@ -10,7 +10,7 @@
   - 错误路径落盘：assistant error 消息入档，档案与 UI 不分叉
 
 对应生产代码：
-  - financial_rag/services/conversation.py（水位线压缩 + 会话锁 + history_info）
+  - financial_rag/shared/conversation.py（水位线压缩 + 会话锁 + history_info）
   - financial_rag/tools/conversation_tools.py（错误落盘 + history_info 透出）
 
 离线约束：tmp_path 隔离会话目录；StubLLM 记录调用（经 LLMCaller 进程级缓存，
@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from financial_rag.services.conversation import ConversationManager
+from financial_rag.shared.conversation import ConversationManager
 from financial_rag.tools.analysis.conversation_tools import (
     answer_followup,
     inject_conversation_deps,

@@ -22,7 +22,7 @@ logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 # 抑制第三方库噪音日志（仅显示 WARNING 及以上）
-for _noisy in ("chromadb", "httpx", "openai"):
+for _noisy in ("httpx", "openai"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 # ---------------------------------------------------------------------------
@@ -49,7 +49,7 @@ def _market_sync_worker():
     服务未运行期间缺的日子下次启动补录。失败只记日志不阻断服务。
     """
     import time
-    from financial_rag.services.market_sync import auto_sync_tick, sync_market_feed
+    from financial_rag.chart.market_sync import auto_sync_tick, sync_market_feed
     try:
         res = sync_market_feed()
         if res.get("ok"):

@@ -3,12 +3,12 @@
 硬口径：±MAGNITUDE_CAP 上限、grade 乘数、方向性区间非对称（近端承诺方向、远端随不确定度放宽）。
 终局口径（2026-12）：规则基线是短期量级，终局累计幅度由调用方传 window_factor 放大。
 """
-from financial_rag.services.calibration import (
+from financial_rag.shared.calibration import (
     DOMESTIC_BULLISH_FACTOR, GRADE_MAG_FACTOR, LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF,
     MARKET_TERM_CAP_PCT, MARKET_TERM_COEF, REGION_MAG_FACTOR,
 )
-from financial_rag.services.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
-from financial_rag.services.judgment.rules import transmission_factor
+from financial_rag.judge.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
+from financial_rag.judge.judgment.rules import transmission_factor
 
 # ---------------------------------------------------------------------------
 # 幅度：规则基线 / KB 校准 / LLM 预期 → 20-80 融合（零命中弃权）

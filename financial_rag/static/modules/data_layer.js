@@ -1,15 +1,15 @@
-// FinRAG — data_layer.js | 数据层面板（金融真相源 · 行情每日登记 · 基建与索引折叠）(Vue)
+// FinRAG — data_layer.js | 数据层面板（金融真相源 · 行情每日登记 · 其他基建折叠）(Vue)
 //
 // 正文只留金融数据：行情 feed / 研判台账 / 拦截观察簿 / 新闻档案与元数据 / 领域词典，以及写它们的操作流。
-// KB 真相源与派生索引、运行状态、输入区、一致性体检、元数据覆盖率、基建数据流与依赖
-// 全部收进默认收起的「基建与索引」折叠（数据一条不丢，体检有问题在折叠头直接报）。
+// KB 真相源、运行状态、输入区、元数据覆盖率、基建数据流与依赖
+// 全部收进默认收起的「其他基建」折叠（数据一条不丢，巡检异常在折叠头直接报）。
 // 后端 /api/data-layer 仍返回全量，本面板只做展示分层；巡检仍严格只读。
 import { api, apiGet } from './api.js';
 import { toast } from './store.js';
 
 const { ref, reactive, computed, onActivated } = Vue;
 
-const LAYER_ICON = { source: '🔒', index: '⚙️', state: '📊', input: '📥' };
+const LAYER_ICON = { source: '🔒', state: '📊', input: '📥' };
 
 // 金融真相源（正文展示，按阅读顺序）：行情 → 研判 → 拦截 → 新闻 → 词典
 const FINANCE_IDS = ['market_feed', 'verdict_ledger', 'intercept_ledger', 'news_archive', 'news_metadata', 'dictionaries'];
@@ -37,7 +37,7 @@ export const DataLayerPanel = {
 
     onActivated(load);
 
-    // ── 展示分层：金融真相源上正文，其余（KB / 索引 / 状态 / 输入区）进折叠 ──
+    // ── 展示分层：金融真相源上正文，其余（KB / 状态 / 输入区）进折叠 ──
     const isFinance = (id) => FINANCE_IDS.includes(id);
     const financeStores = computed(() => {
       const by = {};
@@ -60,15 +60,11 @@ export const DataLayerPanel = {
     const writesFinance = (f) => (f.writes_to || []).some(isFinance);
     const financeFlows = computed(() => ((m.value || {}).flows || []).filter(writesFinance));
     const infraFlows = computed(() => ((m.value || {}).flows || []).filter(f => !writesFinance(f)));
-    // 上游依赖同理：指向金融库的那条留在正文，指向 KB/索引的进折叠
+    // 上游依赖同理：指向金融库的那条留在正文，其余进折叠
     const financeDeps = computed(() => ((m.value || {}).dependencies || []).filter(d => isFinance(d.to)));
     const infraDeps = computed(() => ((m.value || {}).dependencies || []).filter(d => !isFinance(d.to)));
-    // 折叠头把体检异常直接报出来，不让问题藏在收起的区块里
-    const infraDesc = computed(() => {
-      const c = (m.value || {}).consistency || {};
-      const warn = c.ok === false ? `🚨 体检 ${(c.issues || []).length} 个问题 · ` : '';
-      return `${warn}${infraStoreCount.value} 个库 · 一致性体检 · 元数据覆盖率 · ${infraFlows.value.length} 条基建数据流与依赖`;
-    });
+    const infraDesc = computed(() =>
+      `${infraStoreCount.value} 个库 · 元数据覆盖率 · ${infraFlows.value.length} 条基建数据流与依赖`);
     const unitOf = (id) => FINANCE_UNITS[id] || '条';
     const nameOf = computed(() => {
       const out = {};
@@ -83,7 +79,6 @@ export const DataLayerPanel = {
         cls: v.pct >= 80 ? 'ok' : v.pct >= 50 ? 'warn' : 'bad',
       }));
     });
-    const countChips = computed(() => Object.entries(((m.value || {}).consistency || {}).counts || {}));
 
     const liveCount = (live) => live.count === null || live.count === undefined ? '—' : live.count;
 
@@ -154,7 +149,7 @@ export const DataLayerPanel = {
     }
 
     return {
-      m, loading, error, load, nameOf, metaRows, countChips, liveCount, LAYER_ICON,
+      m, loading, error, load, nameOf, metaRows, liveCount, LAYER_ICON,
       financeStores, infraStoresByLayer, infraLayers, infraDesc, financeFlows, infraFlows, unitOf,
       financeDeps, infraDeps,
       feedForm, saving, syncing, marketFeed, submitFeed, syncFeed,
@@ -164,7 +159,7 @@ export const DataLayerPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>数据层 <button class="btn btn-secondary btn-xs" style="margin-left:8px" @click="load">刷新</button></h2>
-      <p>行情 / 研判 / 拦截 / 新闻 / 词典五类金融真相源 · 行情每日登记是本页唯一写入口 · KB 与索引基建收在折叠里（巡检只读，不触发重建）</p>
+      <p>行情 / 研判 / 拦截 / 新闻 / 词典五类金融真相源 · 行情每日登记是本页唯一写入口 · KB 与基建收在折叠里（巡检只读，不触发重建）</p>
     </div>
     <loading-box :show="loading" text="正在巡检数据层..."></loading-box>
     <div v-if="error" class="dl-health dl-health-bad">🚨 数据层加载失败: {{ error }} — 请确认服务已启动后点「刷新」</div>
@@ -234,18 +229,8 @@ export const DataLayerPanel = {
         </div>
       </template>
 
-      <collapse-section title="基建与索引" icon="⚙️" :desc="infraDesc" collapsible default-collapsed>
+      <collapse-section title="其他基建" icon="⚙️" :desc="infraDesc" collapsible default-collapsed>
         <div class="dl-infra">
-          <div class="dl-sub-title">🩺 一致性体检 <span>真相源 vs 派生索引四方计数</span></div>
-          <template v-if="m.consistency.ok">
-            <div class="dl-health dl-health-ok">✅ 三存储一致性体检通过 — 真相源与派生索引计数对齐</div>
-          </template>
-          <template v-else>
-            <div class="dl-health dl-health-bad">🚨 一致性体检发现 {{ m.consistency.issues.length }} 个问题</div>
-            <ul class="dl-issues"><li v-for="(i, idx) in m.consistency.issues" :key="idx">{{ i }}</li></ul>
-          </template>
-          <div class="dl-chips"><span v-for="[id, n] in countChips" :key="id" class="dl-chip">{{ id }} <strong>{{ n === null || n === undefined ? '缺失' : n }}</strong></span></div>
-
           <div class="dl-sub-title">🏷️ 元数据覆盖率 <span>文档 meta 字段非空占比 · 以真相源 kb_docs 为准</span></div>
           <div v-if="!metaRows.length" class="dl-meta-empty">知识库为空，暂无元数据可统计</div>
           <template v-else>
@@ -285,7 +270,7 @@ export const DataLayerPanel = {
             </div>
           </div>
 
-          <div class="dl-sub-title">🔀 基建数据流 <span>KB 导入 / 建索引 / 删文档 / 清空 / 会话</span></div>
+          <div class="dl-sub-title">🔀 基建数据流 <span>非金融库（追问会话等）</span></div>
           <div v-for="(f, i) in infraFlows" :key="i" class="dl-flow">
             <div class="dl-flow-head">
               <strong>{{ f.name }}</strong>

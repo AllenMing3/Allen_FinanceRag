@@ -656,7 +656,7 @@ SLOT_FILLER_SYSTEM = """你是专业金融分析师，负责填充结构化报�
 </edge_cases>"""
 
 
-# ===================== 深度研判（新闻解读，services/analysis.py 调用） =====================
+# ===================== 深度研判（新闻解读，judge/analysis.py 调用） =====================
 # SYSTEM 含 JSON 单花括号，永不 .format()（调用方原样透传）；USER 模板用 {instruction} 尾句占位符
 # 区分主路径（JSON）与降级路径（free-text），避免字符串替换。
 

@@ -22,7 +22,7 @@ from typing import Dict, Any
 import pandas as pd
 
 from financial_rag.tools.core import FunctionDef
-from financial_rag.services import verdict as ledger
+from financial_rag.review import verdict as ledger
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ def record_news_verdict(
         out = {"skipped": True, "reason": reason}
         # 拦截≠正确：记入拦截观察簿，到期用科创50真实行情检验是否误杀
         try:
-            from financial_rag.services import intercept
+            from financial_rag.judge import intercept
             ic = intercept.record(
                 result=result, session_id=session_id, news_text=news_text,
                 topic=topic or result.get("topic") or "",
@@ -326,7 +326,7 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
     行情数据越过截止日才算窗口走完。
     K 线行即交易日，trading_days_covered 是真实覆盖数。
     """
-    from financial_rag.services import market
+    from financial_rag.chart import market
 
     if phase == "fermentation":
         horizon = int((entry.get("fermentation") or {}).get("horizon_days") or 30)

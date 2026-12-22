@@ -30,7 +30,7 @@ import statistics
 import threading
 from datetime import datetime, date, timedelta
 
-from financial_rag.services.persistence import (
+from financial_rag.evidence.persistence import (
     VERDICT_LEDGER_PATH, _atomic_write_json,
 )
 
@@ -188,7 +188,7 @@ def compute_due(created_at: str, verification: dict, calendar: dict = None,
 def _trading_calendar_safe() -> dict:
     """取交易日历（指数 K 线反推）；失败不阻断建档，回落近似公式。"""
     try:
-        from financial_rag.services import market
+        from financial_rag.chart import market
         return market.trading_calendar()
     except Exception as e:
         logger.warning(f"[Verdict] 交易日历不可用，到期日回落近似: {e}")
@@ -1594,7 +1594,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     事件链：chain_relation 指向在途前情，非法关联丢弃不阻断建档。
     黑天鹅（v3）：structured.black_swan.is_black_swan 为真时落 black_swan 标记（source=llm）。
     """
-    from financial_rag.services.analysis_contract import _default_verification, _default_fermentation
+    from financial_rag.judge.analysis_contract import _default_verification, _default_fermentation
 
     structured = structured or {}
     # 新闻来源地域归一：只认 domestic/international，其余（含旧条目空值）归 unlabeled

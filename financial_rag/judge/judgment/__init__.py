@@ -26,19 +26,19 @@ Financial RAG — 自研评判机制（重大新闻 → 科创50 影响量化）
 """
 
 
-from financial_rag.services.judgment.action import build_action_plan
-from financial_rag.services.judgment.assets import (
+from financial_rag.judge.judgment.action import build_action_plan
+from financial_rag.judge.judgment.assets import (
     EVENT_TYPES, MAGNITUDE_CAP, MATERIALITY_THRESHOLD, STAR50_PATH, W_KB, W_RULE_IN_SELF, W_SELF,
     load_star50,
 )
-from financial_rag.services.judgment.magnitude import (
+from financial_rag.judge.judgment.magnitude import (
     kb_magnitude, market_term, normalize_llm_magnitude, region_factor, rule_magnitude,
 )
-from financial_rag.services.judgment.rules import (
+from financial_rag.judge.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
     score_kb_support, score_materiality, score_rule_quality, transmission_factor,
 )
-from financial_rag.services.judgment.synthesize import normalize_materiality_view, synthesize
+from financial_rag.judge.judgment.synthesize import normalize_materiality_view, synthesize
 
 __all__ = [
     "EVENT_TYPES", "MAGNITUDE_CAP", "MATERIALITY_THRESHOLD", "STAR50_PATH",

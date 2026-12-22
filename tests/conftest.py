@@ -26,7 +26,7 @@ _tracing._reset_cache()
 
 # 执行形态 marker：每个用例必须带至少一个（pytest.ini 注册）。
 # critical 是重要性维度（P0 命脉快跑），slow 是耗时辅助标签，均不替代门禁。
-_EXEC_FORM_MARKERS = ("unit", "integration", "regression", "eval")
+_EXEC_FORM_MARKERS = ("unit", "integration", "regression")
 
 
 def find_unmarked(items):
@@ -48,7 +48,7 @@ def pytest_collection_modifyitems(config, items):
         preview = "\n  ".join(bad[:10])
         more = f"\n  …共 {len(bad)} 个" if len(bad) > 10 else ""
         raise pytest.UsageError(
-            f"治理门禁：以下用例缺执行形态 marker（unit/integration/regression/eval）："
+            f"治理门禁：以下用例缺执行形态 marker（unit/integration/regression）："
             f"\n  {preview}{more}\n"
             f"补标后重跑；判定标准见 pytest.ini 注释。"
         )

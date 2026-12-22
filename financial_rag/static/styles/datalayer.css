@@ -1,4 +1,4 @@
-/* FinRAG — datalayer.css | 数据层可观测面板（金融真相源上正文 · 基建与索引收折叠） */
+/* FinRAG — datalayer.css | 数据层可观测面板（金融真相源上正文 · 其他基建收折叠） */
 
 .dl-health { padding: 10px 14px; border-radius: var(--radius-sm); font-size: var(--fs-3); font-weight: 600; margin-bottom: 8px; }
 .dl-health-ok { background: rgba(95,191,127,.1); border: 1px solid rgba(95,191,127,.35); color: var(--ok); }
@@ -73,7 +73,7 @@
 .dl-store-more summary:hover { color: var(--accent); }
 .dl-store-more .dl-store-meta { margin: 6px 0 0; }
 
-/* 基建与索引折叠体：子标题比 section-divider 轻一级，避免折叠里再出现同级大标题 */
+/* 其他基建折叠体：子标题比 section-divider 轻一级，避免折叠里再出现同级大标题 */
 .dl-infra { padding-top: 4px; }
 .dl-sub-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-2); font-weight: 700; color: var(--text2); margin: 14px 0 8px; }
 .dl-sub-title:first-child { margin-top: 0; }

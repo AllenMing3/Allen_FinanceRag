@@ -28,7 +28,7 @@ from financial_rag.api.models import (
     VerdictReviewRequest, VerdictWindowRequest, VerdictChainLinkRequest, VerdictDeprecateRequest,
     VerdictBlackSwanRequest,
 )
-from financial_rag.services import verdict as ledger
+from financial_rag.review import verdict as ledger
 from financial_rag.tools.analysis import verdict_tools
 
 logger = logging.getLogger(__name__)

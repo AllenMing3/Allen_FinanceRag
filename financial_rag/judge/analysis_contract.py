@@ -1,7 +1,7 @@
 """
 Financial RAG — Analysis Output Contract
 
-研判输出的程序化校验与规范化（从 services/analysis.py 拆出）。
+研判输出的程序化校验与规范化（从 judge/analysis.py 拆出）。
 全软错原则：clamp/回落 + 警告，不阻断主链路；硬错（非法枚举）由调用方重试。
 
 Functions:
@@ -80,7 +80,7 @@ def _norm_ws(s: str) -> str:
 
 def _check_star50_impact(data: dict, warns: list) -> None:
     """校验 event_type 与 LLM 幅度区间（全软错：警告不阻断，融合层负责丢弃非法值）。"""
-    from financial_rag.services.judgment import EVENT_TYPES, normalize_llm_magnitude
+    from financial_rag.judge.judgment import EVENT_TYPES, normalize_llm_magnitude
 
     et = (data.get("event_type") or "").strip()
     if et and et not in EVENT_TYPES:
@@ -488,7 +488,7 @@ def _check_verdict_grade(data: dict, warns: list, kind: str = "news",
     """
     unconfirmed = False
     if kind == "news" and source_text:
-        from financial_rag.services.judgment.assets import _UNCONFIRMED_RE
+        from financial_rag.judge.judgment.assets import _UNCONFIRMED_RE
         unconfirmed = bool(_UNCONFIRMED_RE.search(source_text))
     if unconfirmed and (data.get("confidence") or "") == "high":
         warns.append("新闻处于传闻/拟议等未正式落地语境，confidence 应降档（当前 high）")

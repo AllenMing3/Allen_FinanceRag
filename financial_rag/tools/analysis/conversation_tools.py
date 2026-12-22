@@ -46,7 +46,7 @@ def assemble_followup_context(session_context: Dict[str, Any]):
     - 按 text 内容去重
     - 块编号 0-based → 1-based，对齐 L3 引用契约；source_items 顺序不变
     """
-    from financial_rag.retrievers.context_builder import ContextBuilder
+    from financial_rag.evidence.context_builder import ContextBuilder
 
     items: List[Dict[str, Any]] = []
     seen = set()
@@ -160,7 +160,7 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
                 f"guard risk={hallucination.get('risk')}, "
                 f"历史水位 {hinfo['compressed_upto']}/{hinfo['total_messages']}")
 
-    # 6. 助手回答落盘（带诊断摘要 + 完整证据，供 eval/backflow 回流取样）
+    # 6. 助手回答落盘（带诊断摘要 + 完整证据）
     cm.add_message(session_id, "assistant", answer, metadata={
         "elapsed_ms": elapsed_ms,
         "guard_risk": "skipped" if hallucination.get("skipped") else hallucination.get("risk", ""),

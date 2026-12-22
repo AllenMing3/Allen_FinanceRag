@@ -5,45 +5,43 @@ Financial RAG — 数据层可观测层（打开黑盒）
 只读 introspection 回答三个问题：
 1. 每个库归谁管（STORE_REGISTRY：归属模块 / 路径 / 可否再生 / 重建来源）
 2. 每个操作落进哪几个库（FLOW_MAP：基于真实写入调用链 grep 得出）
-3. 各库当下状态（inspect_live_state）+ 三存储一致性体检（consistency_check）
+3. 各库当下状态（inspect_live_state）+ 元数据字段覆盖率（metadata_coverage）
 
 硬约束：
-- 严格只读：SQLite 用 mode=ro URI 打开，不写任何文件、不触发重建，
+- 严格只读：不写任何文件、不触发重建，
   独立于 api/app_state._state（服务启动前也可用）。
 - 路径运行时从 config 派生（monkeypatch kb_dir 后自动跟随，测试隔离不破）。
 """
 import json
 import logging
 import os
-import sqlite3
 from datetime import datetime
 
 from financial_rag.config import config
 # 词典目录单一事实源：复用 registry 的常量（其本身硬编码未走 config，
 # 记录在案的治理缺口）；测试通过 monkeypatch data_layer._DICT_DIR 隔离。
 from financial_rag.retrievers.dictionary_registry import _DEFAULT_DICT_DIR as _DICT_DIR
-# 行情 feed 目录单一事实源：取自 services/market.py 的常量（feed 独立于 KB 三层、
+# 行情 feed 目录单一事实源：取自 chart/market.py 的常量（feed 独立于 KB 分层、
 # 不走 config）；测试通过 monkeypatch data_layer._MARKET_DIR 隔离。
-from financial_rag.services.market import MARKET_FEED_PATH as _MARKET_FEED
+from financial_rag.chart.market import MARKET_FEED_PATH as _MARKET_FEED
 
 _MARKET_DIR = os.path.dirname(_MARKET_FEED)
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# 三层定义（与 data/README.md、config 三个 @property 对齐）
+# 存储分层定义（source/state 与 data/README.md、config 对齐；input 为 data_dir 输入区）
 # ---------------------------------------------------------------------------
 
 LAYERS = [
     {"id": "source", "name": "真相源", "desc": "不可再生 · 务必备份 · 进 git"},
-    {"id": "index", "name": "派生索引", "desc": "可删重建 · 由真相源派生 · gitignore"},
     {"id": "state", "name": "运行状态", "desc": "可删 · 计数/会话/学习记录 · gitignore"},
     {"id": "input", "name": "输入区", "desc": "人工投放待导入文件 · 代码只读不写 · 可删"},
 ]
 
 
 def _layer_dir(layer_id: str) -> str:
-    """层目录运行时派生；input 层用 config.data_dir（其余三层走 @property）。"""
+    """层目录运行时派生；input 层用 config.data_dir（其余两层走 @property）。"""
     if layer_id == "input":
         return config.data_dir
     return getattr(config, f"{layer_id}_dir")
@@ -56,25 +54,25 @@ def _layer_dir(layer_id: str) -> str:
 STORE_REGISTRY = [
     # —— source 真相源（不可再生）——
     {"id": "kb_docs", "name": "KB 文档", "layer": "source", "rel": "kb_docs.json",
-     "kind": "json_list", "owner": "services/persistence.py",
+     "kind": "json_list", "owner": "evidence/persistence.py",
      "writers": ["save_kb"], "regenerable": False, "rebuild_source": None,
-     "desc": "知识库全部文档正文+元数据，检索的唯一真相源"},
+     "desc": "知识库全部文档正文+元数据（KB 仅作研判辅助证据源，零命中弃权）"},
     {"id": "news_metadata", "name": "新闻元数据", "layer": "source", "rel": "news_metadata.json",
-     "kind": "json_list", "owner": "services/persistence.py",
+     "kind": "json_list", "owner": "evidence/persistence.py",
      "writers": ["save_meta"], "regenerable": False, "rebuild_source": None,
-     "desc": "新闻标题/来源/时间，供查询上下文（不进检索索引）"},
+     "desc": "新闻标题/来源/时间，供查询上下文"},
     {"id": "news_archive", "name": "新闻原始档案", "layer": "source", "rel": "news_archive.jsonl",
-     "kind": "jsonl", "owner": "services/persistence.py",
+     "kind": "jsonl", "owner": "evidence/persistence.py",
      "writers": ["append_news_archive"], "regenerable": False, "rebuild_source": None,
      "desc": "JSONL 追加式原始新闻（5000 行轮转；存量历史数据）"},
     {"id": "verdict_ledger", "name": "研判台账", "layer": "source", "rel": "verdict_ledger.json",
-     "kind": "json_entries", "owner": "services/verdict.py",
+     "kind": "json_entries", "owner": "review/verdict.py",
      "writers": ["record", "save_review", "update_window", "save_price_ref"],
      "regenerable": False, "rebuild_source": None,
      "desc": "新闻研判闭环：验证窗口/到期日/行情快照/人工裁决。裁决与快照是不可再生观测事实，"
              "故归 source 而非 state；status 不落盘，读取时派生"},
     {"id": "intercept_ledger", "name": "拦截观察簿", "layer": "source", "rel": "intercept_ledger.json",
-     "kind": "json_entries", "owner": "services/intercept.py",
+     "kind": "json_entries", "owner": "judge/intercept.py",
      "writers": ["record"], "regenerable": False, "rebuild_source": None,
      "desc": "被重大性门槛拦下的新闻留档（拦截分数/原因/重大性决策全貌）+ 拦截日起 30 自然日科创50窗口"
              "观测（读取时派生，只读真实 feed，|涨跌|≥3% 标疑似误杀），为校准门槛积累样本"},
@@ -82,49 +80,29 @@ STORE_REGISTRY = [
      "kind": "dir_json", "owner": "retrievers/dictionary_registry.py",
      "writers": ["save_external", "add_words"], "regenerable": False, "rebuild_source": None,
      "desc": "jieba 外部词典 JSON（内置词表在 dictionaries.py 代码里）；运行时 add_word 注入，"
-             "无独立 jieba 词典文件；写 API 无生产调用方，目前手工维护；改词典须重建 BM25"},
+             "无独立 jieba 词典文件；写 API 无生产调用方，目前手工维护"},
     {"id": "market_feed", "name": "行情每日 feed", "layer": "source", "base": "market_dir",
-     "rel": "market_daily.json", "kind": "json_feed_rows", "owner": "services/market.py",
+     "rel": "market_daily.json", "kind": "json_feed_rows", "owner": "chart/market.py",
      "writers": ["append_index_rows", "append_turnover_rows"], "regenerable": False,
      "rebuild_source": None,
      "desc": "用户每日登记的指数 OHLCV（默认科创50，键为指数代码）与沪深两市成交额（亿元，键 turnover）"
              "合存一个文件，按日期 upsert；指数 K 线 / 交易日历 / 复盘指数验证的真实源，"
              "成交额只有此源才注入研判 prompt 的流动性背景；缺则回落 mock 并显式标 data_source=mock"},
-    # —— index 派生索引（可删重建）——
-    {"id": "kb_index", "name": "索引快照", "layer": "index", "rel": "kb_index.json",
-     "kind": "kb_index", "owner": "retrievers/persistence.py",
-     "writers": ["save_index"], "regenerable": True, "rebuild_source": "kb_docs",
-     "desc": "HybridRetriever 文档快照 v3+SHA256 校验和（权重仅构建快照，加载以代码为准）"},
-    {"id": "bm25", "name": "BM25 全文索引", "layer": "index", "rel": "bm25_index.db",
-     "kind": "sqlite_bm25", "owner": "retrievers/bm25_engine.py",
-     "writers": ["build", "add", "remove", "clear"], "regenerable": True,
-     "rebuild_source": "kb_docs",
-     "desc": "SQLite FTS5 倒排索引（kb_fts 表，按 chunk 计数，WAL 模式）"},
-    {"id": "chroma", "name": "Chroma 向量库", "layer": "index", "rel": "chroma",
-     "kind": "sqlite_chroma", "owner": "retrievers/vector_engine.py",
-     "writers": ["index", "add", "remove", "clear"], "regenerable": True,
-     "rebuild_source": "kb_docs + embedding API",
-     "desc": "chroma.sqlite3 + HNSW 二进制段（1024 维 cosine，按 chunk 计数）"},
-    {"id": "embedding_cache", "name": "Embedding 缓存", "layer": "index", "rel": "embedding_cache.json",
-     "kind": "embedding_cache", "owner": "retrievers/embedding_cache.py",
-     "writers": ["embed_texts", "save"], "regenerable": True,
-     "rebuild_source": "embedding API（重算费钱费时，缓存为省钱而存）",
-     "desc": "文本 MD5 → 向量缓存（LRU 5000 条），避免重复调 embedding API"},
     # —— state 运行状态（可删）——
     {"id": "stats", "name": "KB 统计", "layer": "state", "rel": "stats.json",
-     "kind": "json_dict", "owner": "services/persistence.py",
+     "kind": "json_dict", "owner": "evidence/persistence.py",
      "writers": ["update_stats"], "regenerable": True, "rebuild_source": "kb_docs + learning",
      "desc": "文档数/来源分布/分析计数/失败计数"},
     {"id": "kb_version", "name": "KB 版本号", "layer": "state", "rel": ".kb_version",
-     "kind": "text", "owner": "services/persistence.py",
+     "kind": "text", "owner": "evidence/persistence.py",
      "writers": ["_bump_version"], "regenerable": True, "rebuild_source": None,
      "desc": "每次 save_kb 自增的计数器"},
     {"id": "conversations", "name": "追问会话", "layer": "state", "rel": "conversations",
-     "kind": "dir_json", "owner": "services/conversation.py",
+     "kind": "dir_json", "owner": "shared/conversation.py",
      "writers": ["_save_session"], "regenerable": True, "rebuild_source": None,
      "desc": "每 session 一个 JSON（历史消息+压缩摘要），供开卷追问"},
     {"id": "learning", "name": "学习历史", "layer": "state", "rel": "learning/history.jsonl",
-     "kind": "jsonl", "owner": "services/persistence.py",
+     "kind": "jsonl", "owner": "evidence/persistence.py",
      "writers": ["append_learning_record"], "regenerable": True, "rebuild_source": None,
      "desc": "JSONL 追加式分析结论日志（topic/研判/置信度）"},
     # —— input 输入区（kb_dir 之外，代码只读不写）——
@@ -165,8 +143,6 @@ FLOW_MAP = [
 # ---------------------------------------------------------------------------
 
 DEPENDENCIES = [
-    {"from": "dictionaries", "to": "bm25",
-     "note": "jieba 分词同源约束：建索引与查询必须同一套词表，词典变更后旧索引词表错位，须重建 BM25"},
     {"from": "dictionaries", "to": "verdict_ledger",
      "note": "建档标的解析：verdict.resolve_target 直读 stocks_extended.json + kline_tools.STOCK_MAP 反查 ts_code，查不到不猜代码"},
 ]
@@ -209,16 +185,6 @@ def _fmt_mtime(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _sqlite_count(db_path: str, table: str):
-    """只读打开 SQLite 计数（mode=ro：不建 WAL、不改 mtime、锁库也不阻塞写入）。"""
-    uri = "file:" + db_path.replace("\\", "/") + "?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, timeout=2)
-    try:
-        return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    finally:
-        conn.close()
-
-
 # ---------------------------------------------------------------------------
 # 实时巡检（严格只读）
 # ---------------------------------------------------------------------------
@@ -232,13 +198,6 @@ def _count_store(entry: dict, path: str):
     if kind == "jsonl":
         with open(path, "r", encoding="utf-8") as f:
             return sum(1 for line in f if line.strip())
-    if kind == "kb_index":
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data.get("doc_count", len(data.get("documents", [])))
-    if kind == "embedding_cache":
-        with open(path, "r", encoding="utf-8") as f:
-            return len(json.load(f).get("cache", {}))
     if kind == "json_entries":
         with open(path, "r", encoding="utf-8") as f:
             return len(json.load(f).get("entries", {}))
@@ -246,10 +205,6 @@ def _count_store(entry: dict, path: str):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         return sum(len(v) for v in data.values() if isinstance(v, list))
-    if kind == "sqlite_bm25":
-        return _sqlite_count(path, "kb_fts")
-    if kind == "sqlite_chroma":
-        return _sqlite_count(os.path.join(path, "chroma.sqlite3"), "embeddings")
     if kind == "dir_json":
         return sum(1 for fn in os.listdir(path) if fn.endswith(".json"))
     if kind == "dir_files":
@@ -272,12 +227,6 @@ def inspect_live_state() -> dict:
                 info["exists"] = True
                 info["size_kb"] = _dir_size_kb(path)
                 info["mtime"] = _fmt_mtime(os.path.getmtime(path))
-                if entry["kind"] == "sqlite_chroma":
-                    db = os.path.join(path, "chroma.sqlite3")
-                    if not os.path.exists(db):
-                        info["exists"] = False
-                        result[entry["id"]] = info
-                        continue
                 info["count"] = _count_store(entry, path)
             elif os.path.exists(path):
                 info["exists"] = True
@@ -292,53 +241,13 @@ def inspect_live_state() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 一致性体检（kb_docs / bm25 / chroma / kb_index 四方计数）
-# ---------------------------------------------------------------------------
-
-_CONSISTENCY_IDS = ["kb_docs", "bm25", "chroma", "kb_index"]
-
-
-def consistency_check(live: dict = None) -> dict:
-    """对比四方计数，失配/缺失标红并给原因与操作建议。
-
-    注意：bm25/chroma 按 chunk 计数，长文切分后 > 文档数是正常现象；
-    失配提示里列出全部可能原因，由人判断（体检只报事实，不自动重建）。
-    """
-    live = live if live is not None else inspect_live_state()
-    counts = {sid: live[sid]["count"] for sid in _CONSISTENCY_IDS}
-    exists = {sid: live[sid]["exists"] for sid in _CONSISTENCY_IDS}
-    issues = []
-
-    base = counts["kb_docs"]
-    if not exists["kb_docs"] or not base:
-        # 真相源为空：派生索引也应为空/缺失，否则是陈旧残留
-        for sid in _CONSISTENCY_IDS[1:]:
-            if exists[sid] and counts[sid]:
-                issues.append(
-                    f"{sid} 有 {counts[sid]} 条记录但真相源为空 — 派生索引陈旧，建议清空或重建"
-                )
-    else:
-        for sid in _CONSISTENCY_IDS[1:]:
-            if not exists[sid]:
-                issues.append(f"{sid} 缺失 — 派生索引未构建（可由 kb_docs 重建）")
-            elif counts[sid] != base:
-                issues.append(
-                    f"{sid}={counts[sid]} ≠ kb_docs={base} — 可能原因：长文 chunk 切分"
-                    f"（索引按 chunk 计数）、增量未同步或索引陈旧；建议重建索引后核对"
-                )
-
-    return {"ok": not issues, "counts": counts, "issues": issues}
-
-
-# ---------------------------------------------------------------------------
 # 元数据字段覆盖率（只读 kb_docs，统计各字段非空占比）
 # ---------------------------------------------------------------------------
 
 def metadata_coverage() -> dict:
     """文档元数据（meta 字段）覆盖率：{total, fields: {字段: {filled, pct}}}。
 
-    文档 meta 不是独立存储，随文档存于 kb_docs/kb_index/BM25/Chroma 四份；
-    这里以真相源 kb_docs 为准统计。抽取是纯正则（禁 LLM），漏抽静默，
+    文档 meta 随文档存于 kb_docs；抽取是纯正则（禁 LLM），漏抽静默，
     覆盖率低即提示词典/正则待补，不自动修数据。
     """
     path = os.path.join(config.source_dir, "kb_docs.json")
@@ -363,7 +272,7 @@ def metadata_coverage() -> dict:
 # ---------------------------------------------------------------------------
 
 def get_data_layer_map() -> dict:
-    """组装 {layers, stores(清单+实时), flows, dependencies, consistency, metadata_coverage}。"""
+    """组装 {layers, stores(清单+实时), flows, dependencies, metadata_coverage}。"""
     live = inspect_live_state()
     stores = []
     for entry in STORE_REGISTRY:
@@ -374,6 +283,5 @@ def get_data_layer_map() -> dict:
         "stores": stores,
         "flows": FLOW_MAP,
         "dependencies": DEPENDENCIES,
-        "consistency": consistency_check(live),
         "metadata_coverage": metadata_coverage(),
     }

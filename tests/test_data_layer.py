@@ -1,32 +1,29 @@
 """
 数据层可观测层测试 — 打开黑盒（纯加层，只读 introspection）
 
-对应生产代码：financial_rag/services/data_layer.py + api/data_router.py
+对应生产代码：financial_rag/shared/data_layer.py + api/data_router.py
 
-覆盖四条标准：
-- 清单完整性：12 个存储全覆盖，layer/regenerable 语义正确，路径跟随 config.kb_dir
+覆盖三条标准：
+- 清单完整性：全部存储覆盖，layer/regenerable 语义正确，路径跟随 config.kb_dir
 - 数据流图完整性：writes_to 全部指向清单内 id，关键操作齐全
 - 实时巡检：计数反映磁盘实然，且严格只读（mtime 不变）
-- 一致性体检：四方计数失配/缺失被标红，对齐时放行（critical）
 """
 import json
 import os
-import sqlite3
 
 import pytest
 
 from financial_rag.config import config
-from financial_rag.services import data_layer
+from financial_rag.shared import data_layer
 
 pytestmark = pytest.mark.unit
 
-# 计划中声明的全部存储（source 3 + index 4 + state 4）+ 补录（词典 + 输入区 + 研判台账）
+# 计划中声明的全部存储（source 7 + state 4 + input 1）
 EXPECTED_STORE_IDS = {
     "kb_docs", "news_metadata", "news_archive", "verdict_ledger", "intercept_ledger",
-    "kb_index", "bm25", "chroma", "embedding_cache",
+    "dictionaries", "market_feed",
     "stats", "kb_version", "conversations", "learning",
-    "dictionaries", "financial_input",
-    "market_feed",
+    "financial_input",
 }
 
 REQUIRED_KEYS = {"id", "name", "layer", "owner", "writers", "regenerable", "desc"}
@@ -34,7 +31,7 @@ REQUIRED_KEYS = {"id", "name", "layer", "owner", "writers", "regenerable", "desc
 
 @pytest.fixture
 def kb_tmp(tmp_path, monkeypatch):
-    """把 KB 根目录指到临时目录，三层路径经 @property 自动跟随。
+    """把 KB 根目录指到临时目录，分层路径经 @property 自动跟随。
 
     补录存储同样隔离：data_dir（输入区）与词典目录（data_layer._DICT_DIR，
     源自 dictionary_registry 硬编码常量）都指到 tmp，不碰真实 data/。
@@ -44,7 +41,7 @@ def kb_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "data_dir", str(root / "financial"))
     monkeypatch.setattr(data_layer, "_DICT_DIR", root / "dictionaries")
     monkeypatch.setattr(data_layer, "_MARKET_DIR", root / "market")
-    for d in (config.source_dir, config.index_dir, config.state_dir):
+    for d in (config.source_dir, config.state_dir):
         os.makedirs(d, exist_ok=True)
     return root
 
@@ -62,43 +59,10 @@ def _write_jsonl(path, n):
             f.write(json.dumps({"i": i}, ensure_ascii=False) + "\n")
 
 
-def _make_bm25(db_path, n):
-    """构造与 BM25Engine 同 schema 的 FTS5 库（只测巡检读取，不引引擎）。"""
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "CREATE VIRTUAL TABLE kb_fts USING fts5("
-        "tokenized, doc_json UNINDEXED, doc_key UNINDEXED)"
-    )
-    conn.executemany(
-        "INSERT INTO kb_fts(tokenized, doc_json, doc_key) VALUES (?,?,?)",
-        [(f"tok{i}", "{}", f"d{i}") for i in range(n)],
-    )
-    conn.commit()
-    conn.close()
-
-
-def _make_chroma(chroma_dir, n):
-    """构造含 embeddings 表的 chroma.sqlite3（只测巡检读取）。"""
-    os.makedirs(chroma_dir, exist_ok=True)
-    conn = sqlite3.connect(os.path.join(chroma_dir, "chroma.sqlite3"))
-    conn.execute("CREATE TABLE embeddings (id INTEGER PRIMARY KEY, embedding_id TEXT)")
-    conn.executemany(
-        "INSERT INTO embeddings(embedding_id) VALUES (?)",
-        [(f"e{i}",) for i in range(n)],
-    )
-    conn.commit()
-    conn.close()
-
-
-def _seed_full_kb(root, doc_n=3, bm25_n=3, chroma_n=3):
-    """铺一套四方对齐的完整数据（短文本 1 doc = 1 chunk）。"""
-    src, idx, state = config.source_dir, config.index_dir, config.state_dir
+def _seed_kb(root, doc_n=3):
+    src = config.source_dir
     docs = [{"text": f"文档{i}", "meta": {"source": "test"}} for i in range(doc_n)]
     _write_json(os.path.join(src, "kb_docs.json"), docs)
-    _write_json(os.path.join(idx, "kb_index.json"),
-                {"version": 3, "doc_count": doc_n, "documents": docs, "config": {}})
-    _make_bm25(os.path.join(idx, "bm25_index.db"), bm25_n)
-    _make_chroma(os.path.join(idx, "chroma"), chroma_n)
 
 
 # ===================== 清单完整性 =====================
@@ -112,11 +76,11 @@ class TestStoreRegistry:
 
     def test_layer_and_regenerable_semantics(self):
         for s in data_layer.STORE_REGISTRY:
-            assert s["layer"] in ("source", "index", "state", "input")
+            assert s["layer"] in ("source", "state", "input")
             if s["layer"] in ("source", "input"):
                 assert s["regenerable"] is False, f"真相源/输入 {s['id']} 必须不可再生"
             else:
-                assert s["regenerable"] is True, f"派生/状态 {s['id']} 必须可再生"
+                assert s["regenerable"] is True, f"状态 {s['id']} 必须可再生"
 
     def test_paths_follow_config_kb_dir(self, kb_tmp):
         m = data_layer.get_data_layer_map()
@@ -145,17 +109,13 @@ class TestFlowMap:
 
 
 class TestDependencies:
-    """上游依赖边（读依赖，非写入）：词典 → 分词/元数据抽取。"""
+    """上游依赖边（读依赖，非写入）：词典 → 标的解析。"""
 
     def test_endpoints_reference_valid_stores(self):
         ids = {s["id"] for s in data_layer.STORE_REGISTRY}
         for dep in data_layer.DEPENDENCIES:
             assert dep["from"] in ids and dep["to"] in ids
             assert dep["note"]
-
-    def test_dictionary_bm25_edge_present(self):
-        edges = {(d["from"], d["to"]) for d in data_layer.DEPENDENCIES}
-        assert ("dictionaries", "bm25") in edges, "缺词典→BM25 分词同源依赖边"
 
 
 # ===================== 元数据字段覆盖率 =====================
@@ -189,13 +149,11 @@ class TestMetadataCoverage:
 
 class TestInspectLiveState:
     def test_counts_reflect_disk(self, kb_tmp):
-        src, idx, state = config.source_dir, config.index_dir, config.state_dir
-        _seed_full_kb(kb_tmp, doc_n=3, bm25_n=5, chroma_n=7)
+        src, state = config.source_dir, config.state_dir
+        _seed_kb(kb_tmp, doc_n=3)
         _write_json(os.path.join(src, "news_metadata.json"), [{"t": 1}, {"t": 2}])
         _write_jsonl(os.path.join(src, "news_archive.jsonl"), 4)
         _write_jsonl(os.path.join(state, "learning", "history.jsonl"), 2)
-        _write_json(os.path.join(idx, "embedding_cache.json"),
-                    {"version": 1, "cache": {f"k{i}": [0.0] for i in range(6)}})
         _write_json(os.path.join(state, "stats.json"), {"kb_doc_count": 3})
         with open(os.path.join(state, ".kb_version"), "w") as f:
             f.write("7")
@@ -208,17 +166,12 @@ class TestInspectLiveState:
         assert live["kb_docs"]["count"] == 3
         assert live["news_metadata"]["count"] == 2
         assert live["news_archive"]["count"] == 4
-        assert live["kb_index"]["count"] == 3
-        assert live["bm25"]["count"] == 5
-        assert live["chroma"]["count"] == 7
-        assert live["embedding_cache"]["count"] == 6
         assert live["learning"]["count"] == 2
         assert live["conversations"]["count"] == 2
         assert live["kb_version"]["exists"] is True
         assert live["stats"]["exists"] is True
-        for sid in ("kb_docs", "bm25", "chroma"):
-            assert live[sid]["size_kb"] > 0
-            assert live[sid]["mtime"]
+        assert live["kb_docs"]["size_kb"] > 0
+        assert live["kb_docs"]["mtime"]
 
     def test_extended_stores_counts(self, kb_tmp):
         """补录存储：词典数 *.json，输入区数文件；路径分别跟随各自配置源。"""
@@ -246,51 +199,13 @@ class TestInspectLiveState:
             assert info["count"] is None
 
     def test_inspection_is_readonly(self, kb_tmp):
-        _seed_full_kb(kb_tmp)
-        src, idx = config.source_dir, config.index_dir
-        watched = [
-            os.path.join(src, "kb_docs.json"),
-            os.path.join(idx, "kb_index.json"),
-            os.path.join(idx, "bm25_index.db"),
-            os.path.join(idx, "chroma", "chroma.sqlite3"),
-        ]
+        _seed_kb(kb_tmp)
+        watched = [os.path.join(config.source_dir, "kb_docs.json")]
         before = {p: os.path.getmtime(p) for p in watched}
         data_layer.get_data_layer_map()
         data_layer.inspect_live_state()
         after = {p: os.path.getmtime(p) for p in watched}
         assert before == after, "巡检改写了数据文件（必须严格只读）"
-
-
-# ===================== 一致性体检 =====================
-
-class TestConsistencyCheck:
-    @pytest.mark.critical
-    def test_aligned_counts_pass(self, kb_tmp):
-        _seed_full_kb(kb_tmp, doc_n=3, bm25_n=3, chroma_n=3)
-        result = data_layer.consistency_check()
-        assert result["ok"] is True
-        assert result["issues"] == []
-        assert result["counts"]["kb_docs"] == 3
-
-    @pytest.mark.critical
-    def test_mismatch_flagged(self, kb_tmp):
-        _seed_full_kb(kb_tmp, doc_n=3, bm25_n=5, chroma_n=3)
-        result = data_layer.consistency_check()
-        assert result["ok"] is False
-        assert any("bm25" in issue for issue in result["issues"]), \
-            f"失配未被标红: {result['issues']}"
-
-    @pytest.mark.critical
-    def test_missing_derived_index_flagged(self, kb_tmp):
-        _write_json(os.path.join(config.source_dir, "kb_docs.json"),
-                    [{"text": "x", "meta": {}}])
-        result = data_layer.consistency_check()
-        assert result["ok"] is False
-        assert any("bm25" in issue for issue in result["issues"])
-
-    def test_empty_kb_is_consistent(self, kb_tmp):
-        result = data_layer.consistency_check()
-        assert result["ok"] is True
 
 
 # ===================== API 端点 =====================
@@ -301,15 +216,14 @@ class TestDataLayerEndpoint:
         from fastapi.testclient import TestClient
         from financial_rag.api.data_router import router
 
-        _seed_full_kb(kb_tmp)
+        _seed_kb(kb_tmp)
         app = FastAPI()
         app.include_router(router)
         client = TestClient(app)
         resp = client.get("/api/data-layer")
         assert resp.status_code == 200
         body = resp.json()
-        assert {"layers", "stores", "flows", "consistency",
+        assert {"layers", "stores", "flows",
                 "dependencies", "metadata_coverage"} <= set(body)
         assert {s["id"] for s in body["stores"]} == EXPECTED_STORE_IDS
-        assert body["consistency"]["ok"] is True
         assert body["metadata_coverage"]["total"] == 3

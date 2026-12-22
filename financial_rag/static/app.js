@@ -21,7 +21,6 @@ import { ChatPanel } from './modules/chat.js';
 import { VerdictPanel } from './modules/verdict.js';
 import { GraphPanel } from './modules/graph.js';
 import { DataLayerPanel } from './modules/data_layer.js';
-import { EvalPanel } from './modules/eval_panel.js';
 
 const { createApp, computed, onMounted } = Vue;
 
@@ -31,10 +30,9 @@ const PANELS = {
   verdict: VerdictPanel,
   graph: GraphPanel,
   datalayer: DataLayerPanel,
-  eval: EvalPanel,
 };
 
-// ── 侧栏导航：主研判通路在上，RAG / 支撑工具在下（分组 / 分隔线 / 计数与旧版一致）──
+// ── 侧栏导航：主研判通路在上，支撑工具在下（分组 / 分隔线 / 计数与旧版一致）──
 const NAV = [
   { group: '核心研判' },
   { panel: 'analyze', icon: '🧠', label: '深度分析', sub: '新闻研判 · 科创50 温度 · 追问' },
@@ -45,7 +43,6 @@ const NAV = [
   { panel: 'datalayer', icon: '🗄️', label: '数据层', sub: 'Storage · Flow · Health' },
   { divider: true },
   { group: '支撑工具' },
-  { panel: 'eval', icon: '🩺', label: '质量评估', sub: '离线体检 · AI 预分析' },
   { panel: 'overview', icon: '🤖', label: '系统概览', sub: 'Architecture & Tech' },
 ];
 

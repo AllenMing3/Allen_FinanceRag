@@ -21,7 +21,7 @@
 """
 import pytest
 
-from financial_rag.services import judgment
+from financial_rag.judge import judgment
 from financial_rag.prompts.domain import NEWS_ASSESSMENT_SYSTEM
 
 pytestmark = pytest.mark.unit

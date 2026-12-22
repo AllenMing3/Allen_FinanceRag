@@ -16,7 +16,7 @@
 入口：
 - sync_market_feed(days=10) 手动/启动补录（data_router POST /api/market-feed/sync）
 - auto_sync_tick() 交易收盘后（15:05 起）每进程每日自动同步一次（web.py 后台线程）
-- 命令行：python -m financial_rag.services.market_sync
+- 命令行：python -m financial_rag.chart.market_sync
 """
 import json
 import logging
@@ -28,7 +28,7 @@ from typing import Dict, List, Optional
 
 import httpx
 
-from financial_rag.services import market
+from financial_rag.chart import market
 
 logger = logging.getLogger(__name__)
 

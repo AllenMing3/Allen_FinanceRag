@@ -2,7 +2,7 @@
 测试治理门禁 meta 测试 — 分级体系自身的回归锁。
 
 治理契约（pytest.ini + tests/conftest.py）：
-- 每个用例必须带至少一个执行形态 marker（unit/integration/regression/eval），
+- 每个用例必须带至少一个执行形态 marker（unit/integration/regression），
   缺失 → 收集期 pytest.UsageError 拒绝（防 216/430 无标记失控重演）。
 - critical 是重要性维度（P0 命脉快跑通道），与执行形态正交，不替代门禁。
 
@@ -14,7 +14,7 @@ pytestmark = pytest.mark.unit
 
 pytest_plugins = ["pytester"]
 
-_FORMS = ("unit", "integration", "regression", "eval")
+_FORMS = ("unit", "integration", "regression")
 
 
 class TestFindUnmarked:
@@ -56,7 +56,7 @@ class TestFindUnmarked:
 class TestGateEnforcement:
     _GATE_CONFTEST = """
         import pytest
-        _FORMS = ("unit", "integration", "regression", "eval")
+        _FORMS = ("unit", "integration", "regression")
         def pytest_collection_modifyitems(config, items):
             bad = [i.nodeid for i in items
                    if not any(i.get_closest_marker(m) for m in _FORMS)]

@@ -26,7 +26,7 @@ def create_orchestrator(retriever=None, llm=None) -> AgentOrchestrator:
     Orchestrator 负责执行链中的 Agent 并管理数据流。
 
     Args:
-        retriever: 可选的 HybridRetriever (注入搜索工具)
+        retriever: 可选的知识库检索器 (注入分析工具)
         llm: 可选的 DashScopeLLM (注入抽取工具)
     """
     from financial_rag.agents.ingestion_agent import IngestionAgent

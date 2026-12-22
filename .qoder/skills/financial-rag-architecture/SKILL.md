@@ -21,7 +21,7 @@ This system is purpose-built for the **AI/technology sector**. All prompts, metr
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                        Web Layer (FastAPI)                       │
-│  web.py → services/analysis.py + services/persistence.py        │
+│  web.py → judge/analysis.py + evidence/persistence.py        │
 ├─────────────────────────────────────────────────────────────────┤
 │                     Pipeline Scheduler                           │
 │  Phase1:Fetch → Phase2:Index → Phase3:Process → Phase4:Output  │
@@ -329,15 +329,22 @@ All extraction tools use **LLM-first + regex-fallback**:
 
 ---
 
-## 7. Service Layer (web.py → services/)
+## 7. Domain Pipeline Layer (web.py → pick_news / judge / chart / evidence / review + shared)
 
-web.py is a **thin HTTP layer**. Business logic lives in `services/`:
+web.py is a **thin HTTP layer**. Business logic lives in the product-step packages:
+
+- `pick_news/` — ① 筛选新闻：hot_news（热门四条）+ rss_fetcher（RSS / 门户源）
+- `judge/` — ② 判别涨跌幅：analysis*（研判编排）+ judgment/（重大性 / 幅度 / 融合 / 操作节奏）+ intercept（拦截观察）
+- `chart/` — ③ 出图供数：market（指数序列 / 日历 / 状态）+ market_sync（腾讯日线同步）
+- `evidence/` — ④ 依据：analysis_context / context_builder / persistence
+- `review/` — ⑤ 复盘回流：verdict（台账）
+- `shared/` — 共享支撑：lexicon / calibration / conversation / data_layer
 
 | Service | File | Purpose |
 |---------|------|----------|
-| `analysis` | `services/analysis.py` | `analyze_news_text()`, `analyze_topic_research()` — pure functions |
-| `persistence` | `services/persistence.py` | `load_kb()`, `save_kb()`, `load_meta()`, `save_meta()`, `assign_doc_ids()`, `dedup_docs()`, `make_doc_id()` — disk I/O + KB resilience |
-| `verdict` | `services/verdict.py` | `record()`, `list_entries()`, `save_review()`, `update_window()`, `save_price_ref()`, `resolve_target()`, `compute_due()`, `summarize()` — news verdict ledger (verification window → due date → human review); stored in `source/verdict_ledger.json`, status derived on read |
+| `analysis` | `judge/analysis.py` | `analyze_news_text()`, `analyze_topic_research()` — pure functions |
+| `persistence` | `evidence/persistence.py` | `load_kb()`, `save_kb()`, `load_meta()`, `save_meta()`, `assign_doc_ids()`, `dedup_docs()`, `make_doc_id()` — disk I/O + KB resilience |
+| `verdict` | `review/verdict.py` | `record()`, `list_entries()`, `save_review()`, `update_window()`, `save_price_ref()`, `resolve_target()`, `compute_due()`, `summarize()` — news verdict ledger (verification window → due date → human review); stored in `source/verdict_ledger.json`, status derived on read |
 
 **Pattern**: Services take dependencies as parameters (llm, retriever), never import FastAPI. This enables unit testing without HTTP.
 
@@ -451,7 +458,7 @@ ReAct cycle: Think → Retrieve → Act → Observe → Judge
 | **Retrieval** | `retrievers/hybrid_engine.py` (HybridRetriever), `retrievers/bm25_engine.py`, `retrievers/vector_engine.py`, `retrievers/fusion.py`, `retrievers/filters.py`, `retrievers/chunker.py`, `retrievers/persistence.py`, `retrievers/preprocessor.py`, `retrievers/query_parser.py`, `retrievers/metadata.py`, `retrievers/dictionaries.py` |
 | **Tools** | `tools/core.py` (FunctionRegistry+ToolExecutor+ToolCallSession), `tools/extraction_tools.py`, `tools/document_parse_tools.py`, `tools/news_tools.py`, `tools/kline_tools.py`, `tools/event_impact_tools.py`, `tools/kb_tools.py`, `tools/chunk_tools.py`, `tools/scoring_tools.py`, `tools/report_tools.py`, `tools/analysis_tools.py`, `tools/verdict_tools.py` |
 | **Guard** | `guard/reflector.py` (HallucinationGuard + ReflectionLoop) |
-| **Services** | `services/analysis.py` (pure business logic), `services/persistence.py` (KB/metadata/index I/O + dedup + backup), `services/verdict.py` (verdict ledger + target resolution + hit rate) |
+| **Services** | `judge/analysis.py` (pure business logic), `evidence/persistence.py` (KB/metadata/index I/O + dedup + backup), `review/verdict.py` (verdict ledger + target resolution + hit rate) |
 | **LLM** | `llm/caller.py` (LLMCaller smart layer), `llm/dashscope_client.py`, `llm/model_router.py` |
 | **Data** | `rss_fetcher.py` (news: 10jqka/Sina/EastMoney), `tushare_client.py` (K-line + financials) |
 | **Quality** | `core/scorer.py` (PipelineScoreCard), `guard/reflector.py` (HallucinationGuard) |

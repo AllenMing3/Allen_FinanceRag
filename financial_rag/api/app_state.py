@@ -11,9 +11,9 @@ import threading
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Persistence layer — imported from services
+# Persistence layer — imported from evidence/
 # ---------------------------------------------------------------------------
-from financial_rag.services.persistence import (
+from financial_rag.evidence.persistence import (
     KB_PATH as _KB_PATH,
     load_kb as _load_kb,
     save_kb as _save_kb,
@@ -75,7 +75,7 @@ def _ensure_init():
         _state["meta_store"] = _load_meta()
 
         # Conversation manager
-        from financial_rag.services.conversation import ConversationManager
+        from financial_rag.shared.conversation import ConversationManager
         _state["conversation_manager"] = ConversationManager()
         # 追问工具依赖全量注入（cm 晚于 registry 工厂创建，工厂期的注入缺 cm）
         from financial_rag.tools.analysis.conversation_tools import inject_conversation_deps

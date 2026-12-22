@@ -130,18 +130,13 @@ class AppConfig:
         return os.path.join(self.kb_dir, "source")
 
     @property
-    def index_dir(self) -> str:
-        """派生索引层：可随时删除重建（kb_index / bm25 / chroma / embedding_cache）。"""
-        return os.path.join(self.kb_dir, "index")
-
-    @property
     def state_dir(self) -> str:
         """运行状态层：可删（stats / .kb_version / conversations / learning）。"""
         return os.path.join(self.kb_dir, "state")
 
     def __post_init__(self):
         for d in [self.data_dir, self.kb_dir, self.output_dir,
-                  self.source_dir, self.index_dir, self.state_dir]:
+                  self.source_dir, self.state_dir]:
             os.makedirs(d, exist_ok=True)
 
 

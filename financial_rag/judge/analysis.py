@@ -16,10 +16,10 @@ Functions:
 """
 import logging
 
-from financial_rag.services.assessment import _llm_news_assessment
-from financial_rag.services.assessment_fallback import _heuristic_assessment
-from financial_rag.services.analysis_contract import _fallback_next_node
-from financial_rag.services.analysis_context import (
+from financial_rag.judge.assessment import _llm_news_assessment
+from financial_rag.judge.assessment_fallback import _heuristic_assessment
+from financial_rag.judge.analysis_contract import _fallback_next_node
+from financial_rag.evidence.analysis_context import (
     _build_star50_context, _build_historical_cases, _build_market_context,
     _build_active_events,
 )
@@ -77,7 +77,7 @@ def analyze_news_text(
     # 1a2. 输入侧可靠性（2026-12-14）：原文超研判 prompt 限额时先压缩为已核验事实清单
     #      LLM 抽取式压缩 + 程序逐字核验（幻觉数字/改写引文整条丢弃）；
     #      短文本/无 LLM 不触发，主链路行为不变；压缩失败诚实缺席照旧截断
-    from financial_rag.services.assessment_fallback import _PROMPT_TEXT_LIMIT
+    from financial_rag.judge.assessment_fallback import _PROMPT_TEXT_LIMIT
     news_facts_block = ""
     news_facts_stats = None
     if llm and len(text) > _PROMPT_TEXT_LIMIT:
@@ -92,7 +92,7 @@ def analyze_news_text(
 
     # 1b. 自研评判前置：重大性硬门槛（不做个股映射，只看指数）
     #     门槛决定要不要向 LLM 要幅度（小新闻不追求准确率，不做温度）
-    from financial_rag.services import judgment
+    from financial_rag.judge import judgment
     pre_event, _ = judgment.classify_event(text)
     pre_materiality = judgment.score_materiality(text, metrics_clean, pre_event)
     star50_context = _build_star50_context(pre_materiality)
@@ -103,7 +103,7 @@ def analyze_news_text(
     # 1c. 判断增强：重大事件金融常识框架 + 历史同类研判佐证（台账实证，零编造）
     #     框架告诉 LLM 判断出重大新闻后该从什么维度看；历史佐证用台账真实样本校准幅度
     from financial_rag import prompts
-    from financial_rag.services import verdict as verdict_ledger
+    from financial_rag.review import verdict as verdict_ledger
     event_framework = prompts.render_event_framework(pre_event)
     next_node_playbook = prompts.render_next_node_playbook(pre_event)
     terminal_playbook = prompts.render_terminal_playbook(pre_event)
@@ -126,7 +126,7 @@ def analyze_news_text(
     # 1d. 市场环境：两市成交额流动性背景（输入支撑输出，LLM 判幅度/写 basis 时参考）
     #     + 外部引领市场（纳指ETF）槽位：真实 feed 才给数字，未登记诚实缺席
     #     + 指数自身量能（量价配合背景）：真实 feed 才给数字，最新日未登记诚实缺席
-    from financial_rag.services import market
+    from financial_rag.chart import market
     env_state = market.market_environment()
     turnover_state = env_state["turnover"]
     external_state = env_state["external"]
@@ -277,21 +277,21 @@ def analyze_news_text(
 # Backward-compatible re-exports（拆分前的模块面，既有 import 路径不变）
 # ---------------------------------------------------------------------------
 
-from financial_rag.services.assessment import _llm_news_assessment  # noqa: F401, E402
-from financial_rag.services.assessment_fallback import (  # noqa: F401, E402
+from financial_rag.judge.assessment import _llm_news_assessment  # noqa: F401, E402
+from financial_rag.judge.assessment_fallback import (  # noqa: F401, E402
     _POSITIVE_KW, _NEGATIVE_KW, _POSITIVE_RE, _NEGATIVE_RE,
     _PROMPT_TEXT_LIMIT, _TRUNCATION_MARKER, _truncate_for_prompt,
     _parse_verdict, _parse_verdict_grade, _extract_confidence,
     _text_to_structured_news,
     _heuristic_assessment,
 )
-from financial_rag.services.analysis_contract import (  # noqa: F401, E402
+from financial_rag.judge.analysis_contract import (  # noqa: F401, E402
     _VERDICT_ENUM, _GRADE_ENUM, _CONFIDENCE_ENUM, _HORIZON_TYPE_ENUM, _VERIFICATION_DEFAULT_DAYS,
     _ABS_DATE_RE, _SPIN_NODE_RE,
     _check_star50_impact, _check_materiality_view, _check_verdict_grade, _default_verification, _normalize_verification,
     _fallback_next_node, _normalize_next_node, _validate_assessment,
 )
-from financial_rag.services.analysis_context import (  # noqa: F401, E402
+from financial_rag.evidence.analysis_context import (  # noqa: F401, E402
     _build_star50_context, _build_historical_cases, _build_market_context,
     build_full_analysis_text,
 )

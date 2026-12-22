@@ -1,7 +1,7 @@
 """
 Financial RAG — LLM Assessment Engine
 
-新闻研判的 LLM 评判引擎（从 services/analysis.py 拆出）。
+新闻研判的 LLM 评判引擎（从 judge/analysis.py 拆出）。
 脚手架：call_json 两轮重试（重试禁缓存）→ 输出契约校验
 → free-text 降级 → 消耗诊断 stats。
 
@@ -15,8 +15,8 @@ repair_warnings/repaired)。
 """
 import logging
 
-from financial_rag.services.analysis_contract import _validate_assessment, _repairable_warnings
-from financial_rag.services.assessment_fallback import (
+from financial_rag.judge.analysis_contract import _validate_assessment, _repairable_warnings
+from financial_rag.judge.assessment_fallback import (
     _PROMPT_TEXT_LIMIT, _truncate_for_prompt,
     _parse_verdict, _parse_verdict_grade, _extract_confidence,
     _text_to_structured_news,

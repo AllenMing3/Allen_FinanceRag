@@ -1,7 +1,7 @@
 """
 Financial RAG — Assessment Fallback
 
-LLM 不可用/输出降级时的解析与规则兜底（从 services/analysis.py 拆出）。
+LLM 不可用/输出降级时的解析与规则兜底（从 judge/analysis.py 拆出）。
 诚实降级原则：只填真实解析出的字段，不伪造 impact 四维/severity/套话。
 
 Functions:
@@ -15,12 +15,12 @@ Functions:
 import re
 import logging
 
-from financial_rag.services.analysis_contract import _default_verification
+from financial_rag.judge.analysis_contract import _default_verification
 
 logger = logging.getLogger(__name__)
 
 # 模块级预编译正则 — 情绪关键词来自词表资产（data/dictionaries/lexicon.json），一次扫描替代多次 `kw in text`
-from financial_rag.services.lexicon import (  # noqa: E402
+from financial_rag.shared.lexicon import (  # noqa: E402
     FALLBACK_NEGATIVE_KW as _NEGATIVE_KW,
     FALLBACK_POSITIVE_KW as _POSITIVE_KW,
 )

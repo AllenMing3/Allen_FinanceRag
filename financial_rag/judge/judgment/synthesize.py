@@ -13,19 +13,19 @@ high/medium 保持旧行为（置信度融合公式不变，low 已由 llm_conf=
 import math
 import logging
 
-from financial_rag.services.calibration import (
+from financial_rag.shared.calibration import (
     SHORT_WINDOW_BASE_DAYS, TERMINAL_DEFAULT_DAYS, WINDOW_FACTOR_CAP,
     normalize_materiality_policy,
 )
-from financial_rag.services.judgment.assets import (
+from financial_rag.judge.judgment.assets import (
     EVENT_TYPES, MAGNITUDE_CAP, MATERIALITY_THRESHOLD, W_KB, W_RULE_IN_SELF,
     _SECTOR_LEVEL, load_star50,
 )
-from financial_rag.services.judgment.magnitude import (
+from financial_rag.judge.judgment.magnitude import (
     LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF, _GRADE_MAG_FACTOR, _blend, is_low_confidence,
     kb_magnitude, market_term, normalize_llm_magnitude, region_factor, rule_magnitude,
 )
-from financial_rag.services.judgment.rules import (
+from financial_rag.judge.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
     score_kb_support, score_materiality, score_rule_quality, transmission_factor,
 )

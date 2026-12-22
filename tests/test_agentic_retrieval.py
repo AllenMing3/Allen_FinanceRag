@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from financial_rag.services.analysis import analyze_news_text
+from financial_rag.judge.analysis import analyze_news_text
 from financial_rag.tools.core import (
     FunctionDef, FunctionRegistry, ToolCallSession,
 )
@@ -65,7 +65,7 @@ class FCStubLLM:
 
 
 def _hit(text, score=0.9, source="kb_test"):
-    """检索结果项（与 HybridRetriever 输出同构）"""
+    """检索结果项（text/meta/score 结构）"""
     return {"text": text, "meta": {"source": source}, "score": score}
 
 

@@ -3,7 +3,7 @@
 
 链路位置：新闻解读 → 建会话(案件档案) → 追问 → ContextBuilder组装(只凭档案) → LLM → Guard
 对应生产代码：
-  - financial_rag/services/conversation.py（档案存储 + 历史压缩，LLM 逻辑已迁出）
+  - financial_rag/shared/conversation.py（档案存储 + 历史压缩，LLM 逻辑已迁出）
   - financial_rag/tools/analysis/conversation_tools.py（answer_followup 工具 + 证据组装）
   - financial_rag/prompts.py（FOLLOWUP_ANSWER_SYSTEM）
 
@@ -25,7 +25,7 @@ import os
 import pytest
 
 from financial_rag.config import config
-from financial_rag.services.conversation import ConversationManager
+from financial_rag.shared.conversation import ConversationManager
 from financial_rag.tools.analysis.conversation_tools import (
     assemble_followup_context,
     check_followup_answer,

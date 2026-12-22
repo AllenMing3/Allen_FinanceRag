@@ -16,8 +16,8 @@ import pandas as pd
 import pytest
 
 from financial_rag import prompts
-from financial_rag.services import verdict as ledger
-from financial_rag.services.analysis import _default_verification, _normalize_verification
+from financial_rag.review import verdict as ledger
+from financial_rag.judge.analysis import _default_verification, _normalize_verification
 from financial_rag.tools.analysis import verdict_tools
 
 
@@ -286,7 +286,7 @@ class TestPriceRef:
         def _boom(*a, **kw):
             raise AssertionError("不该拉个股行情")
         monkeypatch.setattr("financial_rag.datasources.tushare_client.fetch_stock_kline", _boom)
-        monkeypatch.setattr("financial_rag.services.market.get_index_kline",
+        monkeypatch.setattr("financial_rag.chart.market.get_index_kline",
                             lambda index_code="000688.SH", days=120, path=None: (self._df(), "mock"))
         entry = {"id": "vd_x", "ts_code": "00020.HK" if market == "HK" else "",
                  "market": market, "target_name": name,
@@ -320,7 +320,7 @@ class TestContracts:
             assert marker in tpl
 
     def test_degraded_paths_do_not_fabricate_criteria(self):
-        from financial_rag.services.analysis import _text_to_structured_news
+        from financial_rag.judge.analysis import _text_to_structured_news
         s = _text_to_structured_news("【判断】利好\n【关键信号】\n- 订单落地", "bullish", "high")
         assert s["degraded"] is True
         assert s["verification"]["criteria"] == "" and s["verification"]["source"] == "default"
@@ -344,10 +344,10 @@ class TestContracts:
             assert (f"/api/verdicts/{{verdict_id}}/{sub}", ("POST",)) in paths
 
     def test_ledger_registered_in_data_layer_as_source(self):
-        from financial_rag.services import data_layer
+        from financial_rag.shared import data_layer
         store = next(s for s in data_layer.STORE_REGISTRY if s["id"] == "verdict_ledger")
         assert store["layer"] == "source" and store["regenerable"] is False
-        assert store["owner"] == "services/verdict.py"
+        assert store["owner"] == "review/verdict.py"
 
 
 # ===================== 终局结算窗 + 过程观察窗（新旧口径分列） =====================
@@ -412,7 +412,7 @@ class TestDualPhaseObservation:
         assert again["original_fermentation"]["horizon_days"] == 30     # 原窗只留第一次的证
 
     def test_normalize_fermentation_clamps_and_forces_calendar(self):
-        from financial_rag.services.analysis_contract import _normalize_fermentation
+        from financial_rag.judge.analysis_contract import _normalize_fermentation
         data = {"fermentation": {"horizon_days": 15, "criteria": "", "horizon_type": "trading"}}
         warns = []
         _normalize_fermentation(data, warns)
@@ -463,7 +463,7 @@ class TestFermentPriceRef:
             "date": pd.to_datetime(["2026-11-20", "2026-11-23", "2026-11-24"]),
             "close": [100.0, 105.0, 110.0],
         })
-        monkeypatch.setattr("financial_rag.services.market.get_index_kline",
+        monkeypatch.setattr("financial_rag.chart.market.get_index_kline",
                             lambda index_code="000688.SH", days=120, path=None: (df, "mock"))
         entry = {"created_at": "2026-11-20", "verdict": "bullish",
                  "verification": {"horizon_days": 5, "horizon_type": "trading"},
@@ -480,7 +480,7 @@ class TestFermentPriceRef:
             "date": pd.to_datetime(["2026-11-20", "2026-11-23", "2026-11-24"]),
             "close": [100.0, 105.0, 110.0],
         })
-        monkeypatch.setattr("financial_rag.services.market.get_index_kline",
+        monkeypatch.setattr("financial_rag.chart.market.get_index_kline",
                             lambda index_code="000688.SH", days=120, path=None: (df, "mock"))
         entry = {"created_at": "2026-11-20", "verdict": "bullish", "caliber": "terminal",
                  "verification": {"horizon_days": 5, "horizon_type": "trading"},

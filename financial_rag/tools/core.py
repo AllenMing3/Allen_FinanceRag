@@ -332,7 +332,7 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     """创建预置金融能力的注册中心
 
     Args:
-        retriever: 可选的 HybridRetriever 实例 (注入分析工具)
+        retriever: 可选的知识库检索器实例 (注入分析工具)
         llm: 可选的 DashScopeLLM 实例 (注入抽取工具)
     """
     registry = FunctionRegistry(name="financial")

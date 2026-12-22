@@ -38,7 +38,7 @@ def _build_full_analysis_text(result: dict) -> str:
     委托 analysis_context.build_full_analysis_text（唯一真相源，与 Agent 链
     ScoringAgent 上下文共用），确保 Guard 检查的文本和用户看到的一致。
     """
-    from financial_rag.services.analysis_context import build_full_analysis_text
+    from financial_rag.evidence.analysis_context import build_full_analysis_text
     return build_full_analysis_text(result)
 
 
@@ -236,7 +236,7 @@ def api_analyze_hot_quad(refresh: int = 0):
     """今日热门四条：国内/国际 × 利好/利空 各挑 1 条（LLM 判方向/地域/情绪，失败回落规则词典）"""
     from financial_rag.config import config as _cfg
     from financial_rag.llm import get_llm
-    from financial_rag.services.hot_news import fetch_hot_quad
+    from financial_rag.pick_news.hot_news import fetch_hot_quad
     llm = _state.get("llm") if _state.get("has_key") else None
     if llm is None and not _state.get("has_key"):
         # 未走过 _ensure_init 也可用 LLM：get_llm 是进程级单例（仅建客户端，不触发 KB 索引加载）
@@ -274,7 +274,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
 
     # --- Fallback: direct service call ---
     if result is None:
-        from financial_rag.services.analysis import analyze_news_text
+        from financial_rag.judge.analysis import analyze_news_text
         result = analyze_news_text(
             text, query=req.query,
             llm=_state["llm"] if _state.get("has_key") else None,
@@ -298,7 +298,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
     # 操作节奏参考：把方向/幅度/双窗/下一节点翻译成条件化的行动参考（纯规则，不含价位）
     # 放在两条路径（agent chain / 直调服务）汇合之后，只接线一处
     try:
-        from financial_rag.services import judgment as _judgment
+        from financial_rag.judge import judgment as _judgment
         result["action_plan"] = _judgment.build_action_plan(
             result.get("structured") or {}, result.get("star50_impact"),
             result.get("market_regime") or "")
@@ -349,5 +349,5 @@ def api_analyze_news(req: AnalyzeNewsRequest):
 @router.get("/api/analyze/intercepts")
 def api_analyze_intercepts(limit: int = 50):
     """重大性拦截观察簿：被拦信号留档 + 到期/观察中科创50 真实行情检验"""
-    from financial_rag.services import intercept
+    from financial_rag.judge import intercept
     return intercept.list_intercepts(limit=limit)
