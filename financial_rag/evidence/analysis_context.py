@@ -125,7 +125,7 @@ def _build_active_events(cases: list) -> str:
     if not cases:
         return "（当前无在途重大事件研判，chain_relation 请输出 null；不要编造前情）"
     verdict_cn = {"bullish": "利好", "bearish": "利空", "neutral": "中性"}
-    grade_cn = {"major": "重大", "moderate": "中等", "minor": "轻微"}
+    grade_cn = {"major": "重大", "moderate": "温和", "minor": "轻微"}
     lines = []
     for c in cases:
         pred = c.get("predicted_pct")

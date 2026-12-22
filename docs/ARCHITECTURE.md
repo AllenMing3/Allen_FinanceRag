@@ -22,7 +22,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 预测的是**到终局结算日的累计结果**，不是事件后几天的市场反馈：
 
 - **主预测** = 到终局结算窗截止日的**累计方向 + 累计幅度区间**；裁决与统计只在终局日做。
-- **终局窗** = `fermentation`（30–180 自然日，缺失补默认 90，固定 calendar），复用到期日 / 行情快照 / 裁决链路。
+- **终局窗** = `fermentation`（固定 30 自然日，缺失补默认 30，固定 calendar），复用到期日 / 行情快照 / 裁决链路。
 - **过程观察窗** = `verification`（trading 3–10 交易日），只看市场是否即时定价，**不计对错、不做幅度对照**。
 - **终局幅度** = 短期规则基线 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`，封顶 3.0 防撞 `MAGNITUDE_CAP`；经验设定、非实测，明示在 `magnitude_basis`。
 - **幅度可归因分解**（2026-12）：事件项 α（上面融合结果）+ 市场项 g（建档时行情分档，`g = clip(0.3 × 近20交易日涨跌%, ±4%)` 动量延续项，加法非乘法，缺省/行情不足时 g=0）；落 `star50_impact.decomposition` 与 `judgment_trace.magnitude`；超额裁决对照取事件项 α（市场项 g 已单列）。经验初值、待 `by_regime` 分桶战绩校准。
@@ -220,7 +220,7 @@ graph TD
    - 覆盖 `structured.star50_impact`；未达门槛则删除该字段（不伪造幅度）；
    - 前后置重大性结论翻转 → `judgment_trace.gate_mismatch` 留痕 + `validation_warnings`。
 8. **next_node 兜底**：LLM 未给或 `dimension=none` → 优先提升 `watch_next` 首条，否则回落验证窗口到期节点（`source=fallback` + `dimension=fallback`）。
-9. **软校验**：`_validate_assessment`（全软错：clamp / 回落 / 告警，不阻断）——`_normalize_verification`（trading 3–10）/ `_normalize_fermentation`（30–180、固定 calendar、basis 截断 200 字）/ `_normalize_next_node`（绝对日期告警、空转节点判无效、`news_stated` 需原文逐字 evidence）/ `_check_star50_impact` / `_check_probabilities`（`p_big_move` 与幅度区间自洽，终局阈值 3%）。
+9. **软校验**：`_validate_assessment`（全软错：clamp / 回落 / 告警，不阻断）——`_normalize_verification`（trading 3–10）/ `_normalize_fermentation`（固定 30、固定 calendar、basis 截断 200 字）/ `_normalize_next_node`（绝对日期告警、空转节点判无效、`news_stated` 需原文逐字 evidence）/ `_check_star50_impact` / `_check_probabilities`（`p_big_move` 与幅度区间自洽，终局阈值 3%）。
 
 ### 3.3 结构化输出契约
 
@@ -267,18 +267,18 @@ graph TD
 | 过程观察窗 | `verification`（不计对错、不做幅度对照） | 即原裁决窗 |
 | `p_big_move` 大波动阈值 | 累计 \|涨跌\| ≥ **3%** | ≥ 1% |
 
-- `record()`：新条目一律 `caliber="terminal"`；`fermentation` 缺失补默认 90 自然日（`source="default"`，criteria 留空不编造兑现判据）；去重只在同口径内复用；建档落 `judgment_trace` / `source_region` / `key_signals` / `impact` 等留证字段。
+- `record()`：新条目一律 `caliber="terminal"`；`fermentation` 缺失补默认 30 自然日（`source="default"`，criteria 留空不编造兑现判据）；去重只在同口径内复用；建档落 `judgment_trace` / `source_region` / `key_signals` / `impact` 等留证字段。
 - `_decorate()` 派生：`caliber` / `status` / `days_left` / `ferment_days_left` / `terminal_due_at` / `terminal_days_left`；未裁决且未废弃条目附 `machine_review`（机器预裁决建议，纯派生不落盘）；`caliber` 缺失的旧条目推导为 `reaction_v1`，不回写历史文件。
 - 废弃（`deprecate` / `restore`）：人工数据治理标记 `entry.deprecated`（时间 + 原因），派生状态 `deprecated`（优先于 reviewed / due / pending）；废弃条目不进 `summarize` 任何统计（仅 `summary.deprecated` 计数）、不自动补行情 / 机器裁断、不进历史佐证 / 在途前情 / 同资料去重，也不可裁决 / 改窗口（需先恢复）；原记录与证据保留，可恢复。
 - 标的：`resolve_target` 反查 `stocks_extended.json` + `STOCK_MAP` → A / HK / UNLISTED / UNKNOWN（不猜代码）。
 
 ### 4.2 到期计算与行情验证
 
-- `compute_due(created_at, window, calendar, max_days)`：`calendar` 精确加天数；`trading` 用交易日历（`market.trading_calendar`，指数 K 线行反推）数真实交易日；`user_feed` 覆盖到期日 → 精确；mock 日历 / 无日历 → `ceil(days*7/5)+1` 近似 + `due_is_estimate` 标记。`max_days` 默认 60（过程观察窗），终局窗传 180。
+- `compute_due(created_at, window, calendar, max_days)`：`calendar` 精确加天数；`trading` 用交易日历（`market.trading_calendar`，指数 K 线行反推）数真实交易日；`user_feed` 覆盖到期日 → 精确；mock 日历 / 无日历 → `ceil(days*7/5)+1` 近似 + `due_is_estimate` 标记。`max_days` 默认 60（过程观察窗），终局窗传 `_TERMINAL_MAX_DAYS`（固定 30）。
 - 行情来源：`chart/market.py` 用户每日 feed → mock 兜底，显式标 `data_source`。feed 文件 `data/market/market_daily.json`（指数 OHLCV + 两市成交额，按日期 upsert）。
 - 自动同步：`chart/market_sync.py` 用腾讯公开日线（`newfqkline`，无需 token）抓指数 OHLCV + 两市成交额（上证指数 + 深证综指成交额之和）→ `append_index_rows` / `append_turnover_rows` 写入同一 feed；`web.py` 后台线程启动补录 + 每 5 分钟轮询（交易日 15:05 后每日同步一次；`MARKET_AUTO_SYNC=0` 可关）；另有 `POST /api/market-feed/sync` 与 `python -m financial_rag.chart.market_sync`。盘中不采今天半截 bar、未变化行不重写。
 - `POST /api/verdicts/{id}/price-ref` → `fetch_verdict_price_ref`（`phase=reaction|fermentation`）补到期行情快照。
-- `POST /api/verdicts/{id}/window` → `update_window(target=observation|terminal)`：缺省按条目口径，终局窗固定自然日、clamp 30–180，留 `original_fermentation` 作证；人工裁决拒改；机器收集裁决改窗即作废待重收。
+- `POST /api/verdicts/{id}/window` → `update_window(target=observation|terminal)`：缺省按条目口径，终局窗固定自然日、固定 30 天，留 `original_fermentation` 作证；人工裁决拒改；机器收集裁决改窗即作废待重收。
 - `POST /api/verdicts/auto-adjudicate` → `auto_adjudicate_verdicts`：到期未裁决自动补当前口径行情 + 自动收集机器裁决（同步 def 进线程池）。
 
 ### 4.3 机器裁决与人工裁决
@@ -401,7 +401,7 @@ graph TD
 - **analysis/**：analysis_tools / event_impact_tools / report_tools / scoring_tools / conversation_tools / verdict_tools
 - **extraction/**：extraction_tools / document_parse_tools
 
-LLM 依赖经 `inject_*` 函数注入；verdict_tools 无 LLM 依赖。
+LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` 启动时 `bind_llm(llm)`，工具内 `bound_llm()` 取实例、`llm_call` / `llm_json` 统一调用（显式 `llm=` 优先，无 LLM 返回 None）；verdict_tools 无 LLM 依赖。
 
 ### 6.5 护栏与质量校验统一入口
 
@@ -469,7 +469,7 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 
 ### 7.8 `llm/` · `prompts/` · `observability/`
 
-- **llm/**：`DashScopeLLM` + `LLMCaller`（重试 / 缓存 / JSON 平衡括号解析）。主模型 `qwen3.8-flash`（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`）。Chat 走 OpenAI 兼容端点（httpx，`enable_thinking` 默认关，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）；Embedding / Rerank / 图片理解仍走原生 SDK 端点。
+- **llm/**：`DashScopeLLM` + `LLMCaller`（重试 / 缓存 / JSON 平衡括号解析）+ `hook.py`（全局单点绑定 `bind_llm` / `bound_llm`，统一调用封装 `llm_call` / `llm_json`，显式 llm 优先、无 LLM 返回 None）。主模型 `qwen3.8-flash`（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`）。Chat 走 OpenAI 兼容端点（httpx，`enable_thinking` 默认关，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）；Embedding / Rerank / 图片理解仍走原生 SDK 端点。
 - **prompts/**：全系统 LLM prompt 唯一来源，内容在 `domain.py`，`__init__.py` 门面保证 `from financial_rag.prompts import X` 不变；占位符与输出 schema 由 `tests/test_prompts_contract.py` 锁定。含 `EVENT_REASONING_FRAMEWORK` / `NEXT_NODE_PLAYBOOK` / `TERMINAL_PLAYBOOK` 三套按事件类型渲染的常识清单（常识候选非事实，禁编造日期）。
 - **observability/**：`tracing.observe_span` 收口 Phoenix/OpenInference 埋点（默认关闭走 no-op，未装 OTLP 导出器不报错）；覆盖 LLM、embedding/rerank；挂载在 `core/factory.setup_environment`；Phoenix 隔离在独立 `.venv-obs`。
 
@@ -562,8 +562,8 @@ pytest -m critical -q                     # P0 命脉快跑（重要性维度，
 
 ### P0 — 影响研判闭环正确性
 1. **真实行情源已接入自动同步，但非实时源**：腾讯公开日线经 `market_sync` 写入 feed；Tushare 全接口无权限，东财公开源连续请求即限流不可依赖。盘中不采今日半截 bar。
-2. **终局口径全是经验初值、无实测校准**：窗口系数 `sqrt(d/7)` 封顶 3.0、`p_big_move` 阈值 3%、12 类事件终局窗口区间、默认 90 天。台账终局样本积累中，样本充足后再实证校准；局限已写进 `magnitude_basis` 与前端卡片。
-3. **操作节奏参考卡口径未同步**（`judge/judgment/action.py`）：关注窗口 / 兑现条件 / 离场条件仍锚短期验证窗，与终局结算口径冲突；且 `star50_impact.horizon_days` 现在是终局天数，`verification` 缺失时会回落成「90 自然日」却标成验证窗。
+2. **终局口径全是经验初值、无实测校准**：窗口系数 `sqrt(d/7)` 封顶 3.0、`p_big_move` 阈值 3%、终局窗固定 30 天。台账终局样本积累中，样本充足后再实证校准；局限已写进 `magnitude_basis` 与前端卡片。
+3. **操作节奏参考卡口径未同步**（`judge/judgment/action.py`）：关注窗口 / 兑现条件 / 离场条件仍锚短期验证窗，与终局结算口径冲突；且 `star50_impact.horizon_days` 现在是终局天数，`verification` 缺失时会回落成终局窗天数（30）却标成验证窗。
 
 ### P1 — 通路跑通后清理
 4. **存储迁移 PostgreSQL**（已拍板·待开工）：KB / news_metadata / stats / verdict 均为 JSON 单文件 + RLock + 原子写，整表重写、无跨进程锁；`pyproject.toml` 尚无 psycopg / SQLAlchemy / Alembic。方向：真相源入 PG，未来如需检索索引则缓为可重建派生层，`persistence.py` 换实现留签名。

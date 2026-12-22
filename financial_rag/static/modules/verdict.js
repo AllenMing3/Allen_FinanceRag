@@ -160,7 +160,7 @@ export const VerdictPanel = {
           const w = term ? (e.fermentation || {}) : (e.verification || {});
           forms[e.id] = {
             note: '',
-            days: w.horizon_days || (term ? 90 : 5),
+            days: w.horizon_days || (term ? 30 : 5),
             type: term ? 'calendar' : (w.horizon_type === 'calendar' ? 'calendar' : 'trading'),
             criteria: w.criteria || '',
           };
@@ -444,7 +444,7 @@ export const VerdictPanel = {
       { key: 'kb', label: 'KB 佐证', buckets: { hit: 'KB 命中', abstain: '零命中弃权', no_trace: '无 trace（旧版）' } },
       { key: 'confidence', label: '置信度档', buckets: { high: '高', medium: '中', low: '低', unknown: '未给' } },
       { key: 'event', label: '事件类型', buckets: { no_trace: '无 trace（旧版）' } },
-      { key: 'grade', label: '强度档', buckets: { major: '重大', moderate: '中等', minor: '轻微', unknown: '未给' } },
+      { key: 'grade', label: '强度档', buckets: { major: '重大', moderate: '温和', minor: '轻微', unknown: '未给' } },
       { key: 'degraded', label: 'LLM 幅度', buckets: { full: '齐全', degraded: '降级（仅规则）' } },
     ];
     const meansRows = (s, dim) => ((s || {}).by_means || {})[dim] || [];
@@ -678,7 +678,7 @@ export const VerdictPanel = {
             <confidence-badge :value="focusEntry.confidence"></confidence-badge>
           </div>
           <div class="vd-focus-topic">{{ eventName(focusEntry) }}</div>
-          <div class="vd-focus-meta">研判于 {{ day(focusEntry.created_at) }} · 标的 {{ focusEntry.target_name || '无明确标的' }} · <template v-if="isTerminal(focusEntry)">终局窗 {{ (focusEntry.fermentation || {}).horizon_days || 90 }} 自然日 · 到期 {{ day(adjDue(focusEntry)) }}</template><template v-else>窗口 {{ (focusEntry.verification || {}).horizon_days || 5 }} {{ (focusEntry.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 {{ day(focusEntry.due_at) }}<template v-if="focusEntry.due_is_estimate">（近似）</template></template></div>
+          <div class="vd-focus-meta">研判于 {{ day(focusEntry.created_at) }} · 标的 {{ focusEntry.target_name || '无明确标的' }} · <template v-if="isTerminal(focusEntry)">终局窗 {{ (focusEntry.fermentation || {}).horizon_days || 30 }} 自然日 · 到期 {{ day(adjDue(focusEntry)) }}</template><template v-else>窗口 {{ (focusEntry.verification || {}).horizon_days || 5 }} {{ (focusEntry.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 {{ day(focusEntry.due_at) }}<template v-if="focusEntry.due_is_estimate">（近似）</template></template></div>
           <div class="vd-focus-criteria">
             <template v-if="isTerminal(focusEntry)">
               <div class="vd-focus-criteria-label">🏁 终局到期看什么（累计兑现 · 主口径）</div>
@@ -1006,7 +1006,7 @@ export const VerdictPanel = {
       </div>
       <div class="vd-meta">
         研判于 {{ day(e.created_at) }} · 标的 {{ e.target_name || '无明确标的' }}<template v-if="e.ts_code"> <code>{{ e.ts_code }}</code></template>
-        · <template v-if="isTerminal(e)">终局窗 {{ (e.fermentation || {}).horizon_days || 90 }} 自然日 · 到期 <code>{{ adjDue(e) || '' }}</code></template><template v-else>窗口 {{ (e.verification || {}).horizon_days || 5 }} {{ (e.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 <code>{{ e.due_at || '' }}</code></template>
+        · <template v-if="isTerminal(e)">终局窗 {{ (e.fermentation || {}).horizon_days || 30 }} 自然日 · 到期 <code>{{ adjDue(e) || '' }}</code></template><template v-else>窗口 {{ (e.verification || {}).horizon_days || 5 }} {{ (e.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 <code>{{ e.due_at || '' }}</code></template>
         <template v-if="!e.review && !isGuarded(e)"> · <span class="vd-due-left">{{ dueText(e) }}</span></template>
         <template v-if="e.materiality && e.materiality.score != null"> · 重大性 <strong>{{ e.materiality.score }}/{{ e.materiality.threshold }}</strong></template>
         <template v-if="e.degraded"> · <span style="color:var(--warn)">降级解析</span></template>

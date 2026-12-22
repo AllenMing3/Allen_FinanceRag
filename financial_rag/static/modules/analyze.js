@@ -432,7 +432,7 @@ export const AnalyzePanel = {
     const POS_GRADE = { major: 1.0, moderate: 0.5, minor: 0.25 };
     const POS_CONF = { high: 1.0, medium: 0.7, low: 0.4 };
     const posTierOf = (n) => n >= 70 ? '全仓' : n >= 50 ? '重仓' : n >= 25 ? '中仓' : '轻仓试探';
-    const GRADE_TEXT = { major: '重大', moderate: '中等', minor: '轻微' };
+    const GRADE_TEXT = { major: '重大', moderate: '温和', minor: '轻微' };
     const CONF_TEXT = { high: '高置信', medium: '中置信', low: '低置信' };
     const posRec = (d) => {
       const imp = (d && d.star50_impact) || {};

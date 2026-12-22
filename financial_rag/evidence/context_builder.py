@@ -29,8 +29,7 @@ _SENT_END = re.compile(r'(?<=[。！？；!?;\n])')
 # 各通路预算预设（chars）——同一算法，只差预算，杜绝 ad-hoc 截断
 BUDGET_PRESETS: Dict[str, int] = {
     "deep_analysis": 6000,   # 深度分析（2026-12 模型升级后 3000→6000，与 _PROMPT_TEXT_LIMIT 同口径）
-    "quick_qa": 4000,        # KB 问答
-    "synthesis": 6000,       # 新闻综合解读
+    "quick_qa": 4000,        # 追问档案组装（conversation followup；KB 问答已下线）
 }
 
 
@@ -168,7 +167,7 @@ class ContextBuilder:
 
     @classmethod
     def for_path(cls, path: str, **overrides) -> "ContextBuilder":
-        """按通路名取预算预设（deep_analysis/quick_qa/synthesis），保证算法一致。"""
+        """按通路名取预算预设（deep_analysis/quick_qa），保证算法一致。"""
         budget = BUDGET_PRESETS.get(path, 3000)
         return cls(budget_chars=budget, **overrides)
 

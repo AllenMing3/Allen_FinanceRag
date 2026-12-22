@@ -11,7 +11,7 @@ import re
 _ACTION_DIR_WORD = {"bullish": "利好", "bearish": "利空"}
 _ACTION_MOVE_WORD = {"bullish": "上涨", "bearish": "下跌"}
 _ACTION_REVERSE_WORD = {"bullish": "下跌", "bearish": "上涨"}
-_ACTION_GRADE_WORD = {"major": "重大", "moderate": "中等", "minor": "轻微"}
+_ACTION_GRADE_WORD = {"major": "重大", "moderate": "温和", "minor": "轻微"}
 _ACTION_UNIT = {"trading": "交易日", "calendar": "自然日"}
 _ACTION_CHAIN_WORD = {"reinforce": "增强", "weaken": "削弱", "override": "覆盖"}
 # 兜底节点常把验证窗口包装成“节点”（prompt 禁止），卡片不得重复叙述

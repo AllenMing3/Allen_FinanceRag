@@ -7,7 +7,7 @@ const { reactive, onActivated } = Vue;
 export const OverviewPanel = {
   setup() {
     // tests 为静态口径（无后端字段，随用例数手动同步）；agents / tools / model 与 KB 状态以 API 实时值为准
-    const stats = reactive({ agents: 3, tools: 26, tests: 341, docs: '-', index: '-', model: '-' });
+    const stats = reactive({ agents: 3, tools: 26, tests: 272, docs: '-', index: '-', model: '-' });
 
     async function load() {
       try {
@@ -64,7 +64,7 @@ export const OverviewPanel = {
         <div class="pv-arrow">→</div>
         <div class="pv-step"><div class="pv-icon">🛡️</div><div class="pv-name">护栏校验</div><div class="pv-desc">L1-L4 确定性规则（来源/数值/引用/结构）<br>零 LLM · 毫秒级 · 全软错不阻断</div></div>
       </div>
-      <div class="pipe-caption">🚦 重大性是硬门槛：达标新闻才给指数幅度区间并建档复盘；小新闻只给方向与简析。<strong>幅度区间与裁决锚定终局结算窗</strong>（30-180 自然日，缺失补默认 90；到终局日的累计方向 + 累计幅度），短期反应窗（3-10 交易日）仅作过程观察、不计对错。每次判断后给<strong>下一个重要节点</strong>（相对窗口 + 事件 + 届时判据，不给绝对日期）。深度分析主路径的 KB 检索段已摘除（2026-12 减负），20% 零命中弃权口径不变。</div>
+      <div class="pipe-caption">🚦 重大性是硬门槛：达标新闻才给指数幅度区间并建档复盘；小新闻只给方向与简析。<strong>幅度区间与裁决锚定终局结算窗</strong>（固定 30 自然日，缺失补默认 30；到终局日的累计方向 + 累计幅度），短期反应窗（3-10 交易日）仅作过程观察、不计对错。每次判断后给<strong>下一个重要节点</strong>（相对窗口 + 事件 + 届时判据，不给绝对日期）。深度分析主路径的 KB 检索段已摘除（2026-12 减负），20% 零命中弃权口径不变。</div>
     </div>
 
     <div class="ov-section">

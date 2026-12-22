@@ -36,7 +36,7 @@ CAPABILITY_MAP = {
         "入口": "financial_rag/tools/analysis/verdict_tools.py",
         "实现": "financial_rag/review/verdict.py  ← 台账状态机/到期计算/命中率",
         "子模块": {
-            "验证窗口 schema": "prompts/domain.py NEWS_ASSESSMENT_SYSTEM → verification（短期反应窗 trading 3-10）+ fermentation（发酵窗 calendar 15-60）+ chain_relation 字段",
+            "验证窗口 schema": "prompts/domain.py NEWS_ASSESSMENT_SYSTEM → verification（过程观察窗 trading 3-10）+ fermentation（终局结算窗 calendar 固定 30 自然日）+ chain_relation 字段",
             "窗口软校验": "judge/analysis_contract.py → _normalize_verification / _normalize_fermentation（越界 clamp，不重试）+ _normalize_chain_relation（非法丢弃）",
             "事件链": "review/verdict.py find_active_related（全量在途注入不预筛，相关性 LLM 判）→ analysis 注入 {active_events} → record 落盘 chain/chain_links（override 不自动关闭旧条目）；link_chain/unlink_chain 人工关联兜底，复盘页链组视图",
             "标的解析": "review/verdict.py resolve_target ← stocks_extended.json + STOCK_MAP",

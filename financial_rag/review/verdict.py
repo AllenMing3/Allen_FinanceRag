@@ -33,6 +33,12 @@ from datetime import datetime, date, timedelta
 from financial_rag.evidence.persistence import (
     VERDICT_LEDGER_PATH, _atomic_write_json,
 )
+# 数值口径单一来源：大波动阈值与终局窗范围直接从 analysis_contract 引用，不再本地复制
+from financial_rag.judge.analysis_contract import (
+    _BIG_MOVE_PCT as _BIG_MOVE_PCT_TERMINAL,
+    _FERMENT_MIN_DAYS as _TERMINAL_MIN_DAYS,
+    _FERMENT_MAX_DAYS as _TERMINAL_MAX_DAYS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +57,9 @@ _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
 CALIBER_TERMINAL = "terminal"
 CALIBER_REACTION_V1 = "reaction_v1"
 _CALIBERS = (CALIBER_TERMINAL, CALIBER_REACTION_V1)
-# p_big_move 的大波动阈值：终局窗累计 ≥3%，旧短期窗 ≥1%
-_BIG_MOVE_PCT_TERMINAL = 3.0
-# 终局结算窗契约范围（与 analysis_contract._FERMENT_MIN/MAX_DAYS 一致，固定 30 自然日）
-_TERMINAL_MIN_DAYS = 30
-_TERMINAL_MAX_DAYS = 30
+# p_big_move 的大波动阈值：终局窗沿用 analysis_contract._BIG_MOVE_PCT（≥3%，见顶部别名），
+# 旧短期窗沿用存量 1%（不再本地复制 3.0，避免两份定义漂移）
+_BIG_MOVE_PCT_REACTION_V1 = 1.0
 # 事件时间起锚（2026-12 反提线木偶）：LLM 核验出事件发生在 N 天前（0<age≤20）时，
 # 观察窗与终局窗从事件日（建档日 - age）起算，旧闻不再享受完整冷静期；
 # 上限 20 保证终局窗至少余 10 天
@@ -1096,7 +1100,8 @@ def calibration(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> dict:
             hit_pairs.append((float(p_hit), 1.0 if hv == "correct" else 0.0))
         p_big = probs.get("p_big_move")
         ref = _price_ref(e)
-        big_move_pct = _BIG_MOVE_PCT_TERMINAL if _caliber(e) == CALIBER_TERMINAL else 1.0
+        big_move_pct = (_BIG_MOVE_PCT_TERMINAL if _caliber(e) == CALIBER_TERMINAL
+                        else _BIG_MOVE_PCT_REACTION_V1)
         if (isinstance(p_big, (int, float)) and not isinstance(p_big, bool)
                 and ref.get("available") and ref.get("window_complete")
                 and ref.get("change_pct") is not None):

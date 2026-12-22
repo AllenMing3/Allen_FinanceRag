@@ -123,23 +123,9 @@ export const ScoreSuggestions = {
     const tips = computed(() => {
       const out = [];
       const hal = props.hal || {};
-      const ctx = props.ctx || {};
-      const info = ctx.kbSearchInfo;
-      const companies = (ctx.entities || {}).companies || [];
-      const firstCompany = companies.length ? (typeof companies[0] === 'string' ? companies[0] : companies[0].name || '') : '';
-      const subject = ctx.topic || firstCompany || '本话题';
-      if (info) {
-        if (!info.kb_built) {
-          out.push('知识库尚未构建，本次分析完全没有背景资料支撑（知识库导入/构建入口已下线）。');
-        } else if ((info.total_results || 0) === 0) {
-          out.push(`知识库检索不到与「${subject}」相关的背景资料，结论只能依赖输入内容本身。建议导入相关公司/行业文档。`);
-        } else if ((info.above_threshold || 0) === 0) {
-          out.push(`检索到 ${info.total_results} 条资料但相关度全部低于阈值 ${info.threshold || 0.4}，未被采纳。可补充与「${subject}」更直接相关的文档。`);
-        }
-      }
       const l2 = (hal.layers || {}).L2_numerical_fidelity;
       if (l2 && l2.unmatched && l2.unmatched.length) {
-        out.push(`以下数字在新闻与知识库中均无法核实：${l2.unmatched.join('、')}。可能是模型推算，补充含这些数据的原始资料可提升可信度。`);
+        out.push(`以下数字在新闻原文中无法核实：${l2.unmatched.join('、')}。可能是模型推算，补充含这些数据的原始资料可提升可信度。`);
       }
       const l1 = (hal.layers || {}).L1_source_grounding;
       if (l1 && l1.unanchored && l1.unanchored.length) {

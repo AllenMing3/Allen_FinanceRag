@@ -22,6 +22,8 @@ import re
 import logging
 from datetime import date
 
+from financial_rag.shared.calibration import TERMINAL_DEFAULT_DAYS
+
 logger = logging.getLogger(__name__)
 
 _VERDICT_ENUM = {"bullish", "bearish", "neutral"}
@@ -31,9 +33,10 @@ _HORIZON_TYPE_ENUM = {"trading", "calendar"}
 _VERIFICATION_DEFAULT_DAYS = 5
 # 终局结算窗（fermentation）：固定 30 自然日（2026-12 用户拍板：90 天窗里市场漂移主导，
 # 对账测的不是新闻影响；缩短到 30 天先保规则准确率），缺失/越界一律回落 30
-_FERMENT_DEFAULT_DAYS = 30
-_FERMENT_MIN_DAYS = 30
-_FERMENT_MAX_DAYS = 30
+# 单一来源：shared.calibration.TERMINAL_DEFAULT_DAYS（不再本地写死 30）
+_FERMENT_DEFAULT_DAYS = TERMINAL_DEFAULT_DAYS
+_FERMENT_MIN_DAYS = TERMINAL_DEFAULT_DAYS
+_FERMENT_MAX_DAYS = TERMINAL_DEFAULT_DAYS
 # p_big_move 的终局阈值：终局窗 |指数涨跌| ≥3% 才算大波动（原短期窗口径为 1%）
 _BIG_MOVE_PCT = 3.0
 _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}

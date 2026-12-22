@@ -1010,8 +1010,8 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
   "risks": ["风险因素1（具体描述）", "风险因素2"],
   "watch_next": ["后续关注点1（具体指标/事件）", "后续关注点2"],
   "verification": {
-    "horizon_days": 1到60的整数,
-    "horizon_type": "trading 或 calendar",
+    "horizon_days": 3到10的整数,
+    "horizon_type": "trading",
     "criteria": "1-2句：过程观察窗内看什么能说明市场已即时定价（具体价格反应/情绪指标）；只作过程观察，不作为对错裁决口径",
     "target": "主要验证标的公司名；无明确标的填空字符串"
   },
