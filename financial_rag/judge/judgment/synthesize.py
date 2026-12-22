@@ -46,10 +46,13 @@ _TERMINAL_DEFAULT_DAYS = TERMINAL_DEFAULT_DAYS
 _MATERIALITY_VIEW_CONF = {"high", "medium", "low"}
 
 # 信息时效/来源信号折扣（2026-12 反提线木偶）：传播强度不等于事实强度——
-# 旧闻重炒/传闻/匿名信源对事件项 α 与置信度打折，折扣显式写进 basis 与 trace（可观测可调）
+# 旧闻重炒/传闻/匿名信源对事件项 α 与置信度打折，折扣显式写进 basis 与 trace（可观测可调）；
+# 2026-12 存货择时投放式对冲（用户澄清语义）：把早已掌握的利好存货压在重大利空时放出对冲、
+# 或市场长期低迷时放出托市（hedge_level）→ 单条利好信号同样打折，不翻转方向
 _FRESHNESS_DISCOUNT = {"recycled": (0.6, "旧闻重炒"), "rumor": (0.5, "传闻未证实")}
 _SOURCE_DISCOUNT = {"anonymous": (0.6, "匿名/未具名信源")}
 _CLAIM_DISCOUNT = {"rumor": (0.6, "待证实传闻")}
+_HEDGE_DISCOUNT = {"mild": (0.85, "疑似对冲式投放"), "strong": (0.6, "明显对冲式投放")}
 _SIGNAL_DISCOUNT_FLOOR = 0.3
 
 
@@ -60,7 +63,8 @@ def _signal_discount(news_meta) -> tuple:
     raw, parts = 1.0, []
     for val, table in ((news_meta.get("freshness"), _FRESHNESS_DISCOUNT),
                        (news_meta.get("source_grade"), _SOURCE_DISCOUNT),
-                       (news_meta.get("claim_type"), _CLAIM_DISCOUNT)):
+                       (news_meta.get("claim_type"), _CLAIM_DISCOUNT),
+                       (news_meta.get("hedge_level"), _HEDGE_DISCOUNT)):
         hit = table.get(val) if isinstance(val, str) else None
         if hit:
             k, label = hit

@@ -240,6 +240,9 @@ FULL_POSITION_PCT = 70
 DOWN_REGIME_POSITION_CAP = 25
 _POS_GRADE_FACTOR = {"major": 1.0, "moderate": 0.5, "minor": 0.25}
 _POS_CONF_FACTOR = {"high": 1.0, "medium": 0.7, "low": 0.4}
+# 买卖点止损线（2026-12 P1，TODO 第3项默认取值，经验初值待校准）：
+# 按收盘价逐日先到先判——先于目标触发止损即判 stopped，给「只有止盈没有止损」一个最大回撤出口。
+TRADE_STOP_PCT = 5.0
 
 
 def _position_pct(entry: dict) -> int:
@@ -258,9 +261,13 @@ def _trade_check(entry: dict, base_close: float, within, window_complete: bool) 
     """买卖点推荐对账（2026-12 用户拍板：推荐错了也是样本，先统计才能算胜率）。
 
     纯规则推导零 LLM：买点 = 建档锚点收盘（利好）/ 卖点 = 锚点收盘（利空），
-    对手价 = 锚点 × (1 ± 区间远端%)（止盈/回补目标）。中性/无合法幅度 → None。
-    三态：hit = 窗内收盘触及目标价；miss = 窗走完未触及；pending = 进行中。
-    胜率 = hit/(hit+miss)，pending 不进分母；用收盘价不用盘中最高最低（与 feed 同口径）。
+    对手价 = 锚点 × (1 ± 区间远端%)（止盈/回补目标），止损价 = 锚点 × (1 ∓ 5%)
+    （固定经验初值 TRADE_STOP_PCT，待校准）。中性/无合法幅度 → None。
+    四态（按收盘价逐日先到先判）：hit = 先触及目标价；stopped = 先触发止损（最大回撤出口）；
+    miss = 窗走完都未触及；pending = 进行中。胜率 = hit/(hit+stopped+miss)，pending 不进分母。
+    第二口径 hold（窗末守住目标）：hold = 窗末收盘仍达目标，fade = 窗末未达（冲高回落），
+    与「窗内首触及」分列，挤掉首触及水分；max_adverse_pct = 窗内最差收盘不利偏移（正数），
+    只落数据不作判定，供后续校准止损线。用收盘价不用盘中最高最低（与 feed 同口径）。
     附带建议仓位 position_pct（70% 全仓上限 × grade × confidence），供按仓位分层统计。
     """
     imp = entry.get("star50_impact") or {}
@@ -282,40 +289,78 @@ def _trade_check(entry: dict, base_close: float, within, window_complete: bool) 
         return None
     s = 1.0 if direction == "bullish" else -1.0
     target = round(base * (1 + s * far / 100.0), 2)
-    hit_date, outcome = None, "pending"
+    stop = round(base * (1 - s * TRADE_STOP_PCT / 100.0), 2)
+    hit_date = stop_date = None
+    outcome = "pending"
+    end_close = max_adverse_pct = hold = None
     if within is not None and len(within):
         closes = within["close"].astype(float)
-        crossed = closes >= target if s > 0 else closes <= target
-        if bool(crossed.any()):
-            outcome = "hit"
-            hit_date = within.loc[crossed.idxmax(), "date"].strftime("%Y-%m-%d")
-        elif window_complete:
+        hit_fn = (lambda x: x >= target) if s > 0 else (lambda x: x <= target)
+        stop_fn = (lambda x: x <= stop) if s > 0 else (lambda x: x >= stop)
+        cs = [float(x) for x in closes.tolist()]
+        ds = within["date"].tolist()
+        for c, d in zip(cs, ds):
+            if hit_fn(c):
+                outcome, hit_date = "hit", d.strftime("%Y-%m-%d")
+                break
+            if stop_fn(c):
+                outcome, stop_date = "stopped", d.strftime("%Y-%m-%d")
+                break
+        if outcome == "pending" and window_complete:
             outcome = "miss"
+        end_close = round(cs[-1], 2)
+        worst = min(cs) if s > 0 else max(cs)
+        mae = (base - worst) / base * 100 if s > 0 else (worst - base) / base * 100
+        max_adverse_pct = round(max(0.0, mae), 2)
+        hold = "hold" if hit_fn(end_close) else "fade"
+        if not window_complete:
+            hold = "pending"
     return {"side": "buy" if s > 0 else "sell", "entry_price": round(base, 2),
             "target_price": target, "target_pct": round(s * far, 2),
+            "stop_price": stop, "stop_pct": TRADE_STOP_PCT,
             "position_pct": _position_pct(entry),
-            "outcome": outcome, "hit_date": hit_date}
+            "outcome": outcome, "hit_date": hit_date, "stop_date": stop_date,
+            "hold": hold, "end_close": end_close, "max_adverse_pct": max_adverse_pct}
 
 
-def _trend_view_check(entry: dict, change_pct: float, window_complete: bool) -> dict:
+# trend_view 判别的中性带（2026-12 P1）：窗末累计 |涨跌| < 1% 视作方向不明
+# （噪声量级），记 uncertain 不进胜负分母，避免 ±0.01% 的端点符号决定对错。
+TREND_VIEW_FLAT_PCT = 1.0
+
+
+def _trend_view_check(entry: dict, change_pct: float, window_complete: bool,
+                      win_rows=None, base_close: float = None) -> dict:
     """trend_view 判别对账（2026-12-14，单边上涨市）：窗末累计涨跌验证回调vs反转。
 
-    pullback（回调·二次启动）correct = 窗末累计上涨（上涨趋势延续）；
-    reversal（趋势反转）correct = 窗末累计下跌；uncertain 不进胜率分母。
+    pullback（回调·二次启动）correct = 窗末累计上涨且超出中性带；
+    reversal（趋势反转）correct = 窗末累计下跌且超出中性带；
+    窗末涨跌落中性带 ±1% 内（方向不明）或 uncertain → outcome=uncertain，不进分母（不误导）。
+    窗内路径极值（path_min_pct / path_max_pct，相对锚点）一并落盘供复核，不参与判定。
     窗未走完 → pending；无 trend_view/非法 stance → None。
     """
     tv = entry.get("trend_view") or {}
     stance = tv.get("stance") if isinstance(tv, dict) else None
     if stance not in ("pullback", "reversal", "uncertain"):
         return None
+    out = {"stance": stance, "window_change_pct": change_pct,
+           "flat_band_pct": TREND_VIEW_FLAT_PCT}
+    if win_rows is not None and len(win_rows) and base_close:
+        try:
+            cs = win_rows["close"].astype(float)
+            out["path_min_pct"] = round((float(cs.min()) - float(base_close)) / float(base_close) * 100, 2)
+            out["path_max_pct"] = round((float(cs.max()) - float(base_close)) / float(base_close) * 100, 2)
+        except (TypeError, ValueError):
+            pass
     if not window_complete:
-        return {"stance": stance, "outcome": "pending", "window_change_pct": change_pct}
+        return {**out, "outcome": "pending"}
     if stance == "uncertain":
-        return {"stance": stance, "outcome": "uncertain",
-                "window_change_pct": change_pct, "correct": None}
+        return {**out, "outcome": "uncertain", "correct": None}
+    if abs(float(change_pct)) < TREND_VIEW_FLAT_PCT:
+        return {**out, "outcome": "uncertain", "correct": None,
+                "reason": (f"窗末累计 {change_pct:+.2f}% 落中性带 ±{TREND_VIEW_FLAT_PCT}% 内，"
+                           f"方向不明不计胜负")}
     correct = (change_pct > 0) if stance == "pullback" else (change_pct < 0)
-    return {"stance": stance, "outcome": "correct" if correct else "wrong",
-            "window_change_pct": change_pct, "correct": correct}
+    return {**out, "outcome": "correct" if correct else "wrong", "correct": correct}
 
 
 def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "reaction") -> dict:
@@ -404,7 +449,8 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         note += "；中性研判不做区间对账：无方向≠指数不动，指数全量涨跌含市场 beta，对照会结构性出界"
     trade_check = _trade_check(entry, base_close, win_rows, window_complete) if do_mag_check else None
     if trade_check:
-        note += "；买卖点为规则推导的指数点位参考（建档锚点进、区间远端出），仓位按 70% 全仓上限折算，可能错，落盘供胜率统计"
+        note += (f"；买卖点为规则推导的指数点位参考（建档锚点进、区间远端出、锚点 {TRADE_STOP_PCT:g}% 止损——"
+                 f"经验初值待校准），仓位按 70% 全仓上限折算，可能错，落盘供胜率统计")
         if entry.get("market_regime") == "down":
             note += "；单边下跌行情建议仓位封顶 25%（低仓位试探）"
     # beta 剥离（2026-12-14）：超额 = 指数涨跌 − β×基准同窗漂移（沪深300，β=2.8 经验初值）。
@@ -464,7 +510,9 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         "direction_match_excess": dir_excess,
         "trade_check": trade_check,
         # 回调vs反转判别对账（仅上涨市建档条目有 trend_view）：与幅度同窗同纪律
-        "trend_view_check": _trend_view_check(entry, change_pct, window_complete) if do_mag_check else None,
+        "trend_view_check": (_trend_view_check(entry, change_pct, window_complete,
+                                               win_rows=win_rows, base_close=base_close)
+                             if do_mag_check else None),
         # 窗末行情分档快照（仅终局窗走完时有）：统计窗内 regime 迁移，不被建档时快照误导
         "regime_end": regime_end,
         "fetched_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),

@@ -446,6 +446,8 @@ export const VerdictPanel = {
       { key: 'event', label: '事件类型', buckets: { no_trace: '无 trace（旧版）' } },
       { key: 'grade', label: '强度档', buckets: { major: '重大', moderate: '温和', minor: '轻微', unknown: '未给' } },
       { key: 'degraded', label: 'LLM 幅度', buckets: { full: '齐全', degraded: '降级（仅规则）' } },
+      { key: 'news_lag', label: '新闻时效', buckets: { d0: '当日发生', d1_3: '滞后 1-3 天', d4_20: '滞后 4-20 天', gt20: '超 20 天（旧闻）', unknown: '未给线索（旧版）' } },
+      { key: 'news_hedge', label: '对冲式投放', buckets: { none: '常规披露', mild: '疑似对冲/托市', strong: '明显对冲/托市', unknown: '未评估（旧版）' } },
     ];
     const meansRows = (s, dim) => ((s || {}).by_means || {})[dim] || [];
     const bucketLabel = (dim, key) => {

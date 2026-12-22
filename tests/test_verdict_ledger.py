@@ -604,3 +604,253 @@ class TestManualChainLink:
         assert ledger.get_entry(a["id"], path=p)["chain_links"][0]["id"] == b["id"]
         s = ledger.summarize(ledger.list_entries(path=p))
         assert s["by_caliber"]["terminal"]["hit_rate"] == 1.0 and s["correct"] == 1
+
+
+# ===================== P1 验证口径：止损 / 窗末守住 / 中性带 / 超界 =====================
+
+def _bars(closes, start="2026-11-23"):
+    dates = pd.bdate_range(start=start, periods=len(closes))
+    return pd.DataFrame({"date": dates, "close": [float(c) for c in closes]})
+
+
+@pytest.mark.unit
+class TestValidationCaliber:
+    def test_trade_stop_first_touch_wins(self):
+        """逐日先到先判：目标 105 / 止损 95；先触止损 → stopped，不再算 miss/pending。"""
+        entry = {"verdict": "bullish", "verdict_grade": "major", "confidence": "high",
+                 "star50_impact": {"direction": "bullish", "magnitude_pct": [2.0, 5.0]}}
+        tc = verdict_tools._trade_check(entry, 100.0, _bars([98, 94, 106]), True)
+        assert tc["stop_price"] == 95.0 and tc["stop_pct"] == 5.0
+        assert tc["outcome"] == "stopped" and tc["stop_date"] == "2026-11-24"
+        assert tc["max_adverse_pct"] == 6.0
+        assert tc["hold"] == "hold"          # 窗末 106 仍达目标（与首触及分开）
+
+        tc2 = verdict_tools._trade_check(entry, 100.0, _bars([101, 106, 102]), True)
+        assert tc2["outcome"] == "hit" and tc2["hold"] == "fade"   # 首触及后窗末回落
+
+        tc3 = verdict_tools._trade_check(entry, 100.0, _bars([101, 102]), True)
+        assert tc3["outcome"] == "miss" and tc3["hold"] == "fade"
+
+        tc4 = verdict_tools._trade_check(entry, 100.0, _bars([101]), False)
+        assert tc4["outcome"] == "pending" and tc4["hold"] == "pending"
+
+    def test_trend_view_flat_band_not_counted(self):
+        """窗末涨跌落 ±1% 中性带 → uncertain 不进胜负分母；窗内路径极值落盘供复核。"""
+        entry = {"trend_view": {"stance": "pullback"}}
+        flat = verdict_tools._trend_view_check(entry, 0.4, True)
+        assert flat["outcome"] == "uncertain" and flat["correct"] is None
+        ok = verdict_tools._trend_view_check(entry, 2.5, True,
+                                             win_rows=_bars([96, 103]), base_close=100.0)
+        assert ok["outcome"] == "correct" and ok["correct"] is True
+        assert ok["path_min_pct"] == -4.0 and ok["path_max_pct"] == 3.0
+        rev = verdict_tools._trend_view_check({"trend_view": {"stance": "reversal"}}, 2.5, True)
+        assert rev["outcome"] == "wrong" and rev["correct"] is False
+        pending = verdict_tools._trend_view_check(entry, 2.5, False)
+        assert pending["outcome"] == "pending"
+
+    def test_machine_suggest_overshoot(self):
+        """超界 ≤2× 远端仍 correct（标 overshoot_ratio）；>2× → inconclusive 交人工。"""
+        ref = {"available": True, "data_source": "user_feed", "window_complete": True,
+               "change_pct": 12.0, "horizon_days": 30, "trading_days_covered": 20,
+               "base_date": "2026-11-20", "last_date": "2026-12-20"}
+        entry = {"caliber": "terminal", "ferment_due_at": "2026-12-01", "verdict": "bullish",
+                 "ferment_price_ref": {**ref, "change_pct": 12.0,
+                                       "magnitude_check": {"expected": [2.0, 4.0],
+                                                           "actual": 12.0, "in_range": False}}}
+        sug = ledger.machine_suggest(entry)
+        assert sug["verdict"] == "inconclusive" and sug["basis"]["overshoot_ratio"] == 3.0
+
+        entry["ferment_price_ref"] = {**entry["ferment_price_ref"], "change_pct": 6.0,
+                                      "magnitude_check": {"expected": [2.0, 4.0],
+                                                          "actual": 6.0, "in_range": False}}
+        sug2 = ledger.machine_suggest(entry)
+        assert sug2["verdict"] == "correct" and sug2["basis"]["overshoot_ratio"] == 1.5
+
+    def test_trade_stats_stop_and_hold_split(self):
+        """首触及胜率分母含 stopped；守住率分母只含 hold/fade（旧快照无 hold 不计）。"""
+        entries = [
+            {"price_ref": {"trade_check": {"outcome": "hit", "hold": "hold"}}},
+            {"price_ref": {"trade_check": {"outcome": "hit", "hold": "fade"}}},
+            {"price_ref": {"trade_check": {"outcome": "stopped", "hold": "fade"}}},
+            {"price_ref": {"trade_check": {"outcome": "miss", "hold": "fade"}}},
+            {"price_ref": {"trade_check": {"outcome": "pending", "hold": "pending"}}},
+            {"price_ref": {"trade_check": {"outcome": "miss"}}},
+        ]
+        s = ledger.trade_stats(entries)
+        assert s["n_hit"] == 2 and s["n_stopped"] == 1 and s["n_miss"] == 2 and s["n_pending"] == 1
+        assert s["win_rate"] == round(2 / 5, 4)
+        assert s["n_hold"] == 1 and s["n_fade"] == 3 and s["hold_rate"] == 0.25
+
+
+# ===================== 新闻时效 / 存货对冲式投放干扰（2026-12 P0+P1） =====================
+# 对冲语义（用户澄清）：媒体/公司早已掌握的利好“存货”不按常规节奏发布，重大利空时放出对冲、
+# 或市场长期低迷时放出托市；它不是“同一篇稿子里正反两面”。
+
+@pytest.mark.unit
+class TestNewsMetaInterference:
+    def test_news_meta_stale_forced_recycled_and_hedge_normalized(self):
+        """超 20 天旧闻标 new → 强制回落 recycled；hedge 枚举/依据截断；缺失不误罚；语义守门。"""
+        from financial_rag.judge.analysis_contract import _check_news_meta
+        data = {"verdict": "bullish", "news_meta": {
+            "event_time": "2025-01-01", "freshness": "new", "source_grade": "media",
+            "claim_type": "fact", "hedge_level": "STRONG",
+            "hedge_type": "Counter_Negative",
+            "hedge_evidence": "背" * 300, "basis": "原文称…"}}
+        warns = []
+        _check_news_meta(data, warns)
+        nm = data["news_meta"]
+        assert nm["freshness"] == "recycled" and any("recycled" in w for w in warns)
+        assert nm["hedge_level"] == "strong" and nm["hedge_type"] == "counter_negative"
+        assert len(nm["hedge_evidence"]) == 120
+
+        # 旧输出无 hedge_* → 归 none/空串，不警告不误罚
+        data2 = {"verdict": "bullish", "news_meta": {
+            "freshness": "new", "source_grade": "media",
+            "claim_type": "fact", "event_time": "刚刚"}}
+        warns2 = []
+        _check_news_meta(data2, warns2)
+        assert data2["news_meta"]["hedge_level"] == "none"
+        assert data2["news_meta"]["hedge_type"] == "none"
+        assert data2["news_meta"]["hedge_evidence"] == ""
+        assert not any("hedge_level" in w or "hedge_type" in w for w in warns2)
+
+        # 非法枚举 → 回落 none + 警告
+        data3 = {"verdict": "bullish", "news_meta": {
+            "freshness": "new", "source_grade": "media", "claim_type": "fact",
+            "hedge_level": "weird", "hedge_type": "weird", "hedge_evidence": "x"}}
+        warns3 = []
+        _check_news_meta(data3, warns3)
+        assert data3["news_meta"]["hedge_level"] == "none"
+        assert data3["news_meta"]["hedge_type"] == "none"
+        assert any("hedge_level" in w for w in warns3) and any("hedge_type" in w for w in warns3)
+
+        # 语义守门：无依据（hedge_evidence 空）不折扣；利空不标存货对冲；有类型无等级不折扣
+        data4 = {"verdict": "bullish", "news_meta": {
+            "freshness": "new", "source_grade": "media", "claim_type": "fact",
+            "hedge_level": "strong", "hedge_type": "market_stimulus", "hedge_evidence": "  "}}
+        warns4 = []
+        _check_news_meta(data4, warns4)
+        assert data4["news_meta"]["hedge_level"] == "none"
+        assert any("hedge_evidence" in w for w in warns4)
+
+        data5 = {"verdict": "bearish", "news_meta": {
+            "freshness": "new", "source_grade": "media", "claim_type": "fact",
+            "hedge_level": "strong", "hedge_type": "counter_negative", "hedge_evidence": "恰逢利空"}}
+        warns5 = []
+        _check_news_meta(data5, warns5)
+        assert data5["news_meta"]["hedge_level"] == "none" and data5["news_meta"]["hedge_type"] == "none"
+        assert any("利好" in w for w in warns5)
+
+        data6 = {"verdict": "bullish", "news_meta": {
+            "freshness": "new", "source_grade": "media", "claim_type": "fact",
+            "hedge_level": "none", "hedge_type": "market_stimulus", "hedge_evidence": "市场低迷"}}
+        warns6 = []
+        _check_news_meta(data6, warns6)
+        assert data6["news_meta"]["hedge_type"] == "none"
+        assert any("hedge_level=none" in w for w in warns6)
+
+    def test_hedge_discount_only_scales_never_flips(self):
+        """存货对冲式投放折扣：mild×0.85 / strong×0.6，与旧闻等叠乘下底 0.3；none 不折扣。"""
+        from financial_rag.judge.judgment.synthesize import _signal_discount
+        assert _signal_discount({"hedge_level": "none"}) == (1.0, [])
+        f_mild, parts_m = _signal_discount({"hedge_level": "mild"})
+        assert f_mild == 0.85 and any("对冲" in lb for lb, _ in parts_m)
+        f_strong, _ = _signal_discount({"hedge_level": "strong"})
+        assert f_strong == 0.6
+        # 叠乘：recycled 0.6 × strong 0.6 = 0.36；再叠一个 0.6 下底 0.3
+        assert _signal_discount({"freshness": "recycled", "hedge_level": "strong"})[0] == 0.36
+        assert _signal_discount({"freshness": "recycled", "source_grade": "anonymous",
+                                 "hedge_level": "strong"})[0] == 0.3
+
+    def test_machine_suggest_hedge_strong_inconclusive(self):
+        """明显存货对冲式投放（strong）→ 机器不判方向对错，交人工；常规披露同数据仍判 correct。"""
+        ref = {"available": True, "data_source": "user_feed", "window_complete": True,
+               "change_pct": 5.0, "horizon_days": 30, "trading_days_covered": 20,
+               "base_date": "2026-11-20", "last_date": "2026-12-20",
+               "magnitude_check": {"expected": [2.0, 4.0], "actual": 5.0, "in_range": False}}
+        entry = {"caliber": "terminal", "ferment_due_at": "2026-12-01", "verdict": "bullish",
+                 "ferment_price_ref": ref, "news_meta": {"hedge_level": "strong"}}
+        sug = ledger.machine_suggest(entry)
+        assert sug["verdict"] == "inconclusive" and "对冲" in sug["reason"]
+        assert sug["basis"]["hedge_level"] == "strong"
+        entry["news_meta"] = {"hedge_level": "none"}
+        assert ledger.machine_suggest(entry)["verdict"] == "correct"
+
+    def test_repeat_news_inherits_event_anchor(self, tmp_path):
+        """同事件旧闻重炒（已裁决条目已在台账）：新条目沿用最早事件锚，不重启冷静期。"""
+        p = str(tmp_path / "ledger.json")
+        nm = {"event_time": "5天前", "freshness": "new", "source_grade": "media",
+              "claim_type": "fact", "event_age_days": 5, "basis": "原文称5天前"}
+        first = _record(p, news_text="寒武纪获大额订单公告", structured=_structured(news_meta=nm))
+        today = date.today().strftime("%Y-%m-%d")
+        assert first["window_anchor_date"] < today
+        ledger.save_review(first["id"], "correct", path=p)
+
+        second = _record(p, news_text="寒武纪获大额订单公告", structured=_structured(news_meta={
+            "event_time": "刚刚", "freshness": "new", "source_grade": "media",
+            "claim_type": "fact", "event_age_days": 0, "basis": "重新传播"}))
+        assert second["id"] != first["id"]
+        assert second["window_anchor_date"] == first["window_anchor_date"]
+        assert second["anchor_inherited_from"] == first["id"]
+        assert second["ferment_due_at"] == first["ferment_due_at"]
+
+    def test_means_stats_news_lag_and_hedge_buckets(self):
+        """新闻时效 / 存货对冲式投放进手段 breakdown 分桶，旧条目缺字段归 unknown 单列。"""
+        entries = [
+            {"news_meta": {"event_age_days": 0, "hedge_level": "none"}},
+            {"news_meta": {"event_age_days": 2, "hedge_level": "strong"}},
+            {"news_meta": {"event_age_days": 25, "hedge_level": "mild"}},
+            {},
+        ]
+        s = ledger.means_stats(entries)
+        lag = {r["key"]: r["n"] for r in s["news_lag"]}
+        assert lag == {"d0": 1, "d1_3": 1, "gt20": 1, "unknown": 1}
+        hg = {r["key"]: r["n"] for r in s["news_hedge"]}
+        assert hg == {"none": 1, "strong": 1, "mild": 1, "unknown": 1}
+
+    def test_recent_major_negatives_and_system_hedge_mark(self, tmp_path):
+        """大利空后短期大利好：台账近 7 天有重大利空 + 本条大利好 → 系统强制标对冲。"""
+        p = str(tmp_path / "ledger.json")
+        today = date.today()
+        fmt = lambda d: d.strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
+        entries = {
+            "vd_old": {"id": "vd_old", "created_at": fmt(today - timedelta(days=10)),
+                       "verdict": "bearish", "verdict_grade": "major", "topic": "旧利空",
+                       "news_excerpt": "旧利空", "news_fingerprint": "", "news_shingles": []},
+            "vd_mild": {"id": "vd_mild", "created_at": fmt(today - timedelta(days=2)),
+                        "verdict": "bearish", "verdict_grade": "moderate", "topic": "温和利空",
+                        "news_excerpt": "温和利空", "news_fingerprint": "", "news_shingles": []},
+            "vd_bull": {"id": "vd_bull", "created_at": fmt(today - timedelta(days=1)),
+                        "verdict": "bullish", "verdict_grade": "major", "topic": "大利好",
+                        "news_excerpt": "大利好", "news_fingerprint": "", "news_shingles": []},
+            "vd_neg": {"id": "vd_neg", "created_at": fmt(today - timedelta(days=2)),
+                       "verdict": "bearish", "verdict_grade": "major", "topic": "重大出口管制",
+                       "news_excerpt": "重大出口管制", "news_fingerprint": "", "news_shingles": []},
+            "vd_dep": {"id": "vd_dep", "created_at": fmt(today - timedelta(days=1)),
+                       "verdict": "bearish", "verdict_grade": "major", "topic": "废弃利空",
+                       "news_excerpt": "废弃利空", "news_fingerprint": "", "news_shingles": [],
+                       "deprecated": {"at": fmt(today), "reason": "test"}},
+        }
+        ledger._save_ledger({"entries": entries}, p)
+        negs = ledger.recent_major_negatives(news_text="某公司发布重大技术突破", path=p)
+        assert [n["id"] for n in negs] == ["vd_neg"]
+
+        # 大利好 + 近期重大利空 → 强制 strong/counter_negative + 系统依据；保留 LLM 原依据与托市类型
+        st = {"verdict": "bullish", "verdict_grade": "major",
+              "news_meta": {"hedge_level": "none", "hedge_type": "market_stimulus",
+                            "hedge_evidence": "市场长期低迷"}}
+        assert ledger.apply_recent_negative_hedge(st, negs) is True
+        nm = st["news_meta"]
+        assert nm["hedge_level"] == "strong" and nm["hedge_type"] == "both"
+        assert "系统检测" in nm["hedge_evidence"] and "市场长期低迷" in nm["hedge_evidence"]
+        assert "vd_neg" in nm["hedge_evidence"]
+
+        # 非大利好/非利好不命中；无近期重大利空不改结构
+        st2 = {"verdict": "bullish", "verdict_grade": "moderate", "news_meta": {}}
+        assert ledger.apply_recent_negative_hedge(st2, negs) is False
+        st3 = {"verdict": "bearish", "verdict_grade": "major", "news_meta": {}}
+        assert ledger.apply_recent_negative_hedge(st3, negs) is False
+        st4 = {"verdict": "bullish", "verdict_grade": "major",
+               "news_meta": {"hedge_level": "none"}}
+        assert ledger.apply_recent_negative_hedge(st4, []) is False
+        assert st4["news_meta"]["hedge_level"] == "none"

@@ -156,6 +156,17 @@ def analyze_news_text(
             "validation_warnings": [], "input_truncated": False,
         }
 
+    # 3b. 大利空后短期大利好：系统侧确定性对冲防备（2026-12 用户追加）
+    #     不靠 LLM 自觉：台账近 N 天内有重大利空 + 本条为大利好 → 强制标存货对冲式投放
+    #     （hedge_level=strong / hedge_type=counter_negative），幅度折扣与机器裁断自动生效
+    recent_negatives = verdict_ledger.recent_major_negatives(news_text=text)
+    if verdict_ledger.apply_recent_negative_hedge(structured, recent_negatives):
+        _top = recent_negatives[0]
+        assessment_stats.setdefault("validation_warnings", []).append(
+            f"系统检测：近 {verdict_ledger.RECENT_NEGATIVE_HEDGE_DAYS} 天内有重大利空"
+            f"「{(_top.get('topic') or '')[:30]}」（id={_top.get('id', '')}），本条大利好紧随其后，"
+            f"已标记存货对冲式投放（hedge_level=strong，幅度与置信度自动折扣）")
+
     # Extract plain-text analysis from structured dict
     analysis_text = structured.get("analysis", "") if isinstance(structured, dict) else str(structured)
 

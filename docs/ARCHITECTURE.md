@@ -268,6 +268,7 @@ graph TD
 | `p_big_move` 大波动阈值 | 累计 \|涨跌\| ≥ **3%** | ≥ 1% |
 
 - `record()`：新条目一律 `caliber="terminal"`；`fermentation` 缺失补默认 30 自然日（`source="default"`，criteria 留空不编造兑现判据）；去重只在同口径内复用；建档落 `judgment_trace` / `source_region` / `key_signals` / `impact` 等留证字段。
+- **新闻时效 / 存货对冲式投放干扰（`news_meta`，2026-12）**：语义按用户澄清——媒体/公司早已掌握的利好“存货”不按常规节奏发布，重大利空时放出对冲、或市场长期低迷时放出托市（不是同一篇稿子里正反两面）。LLM 核验 `event_time` / `freshness` / `source_grade` / `claim_type` / `hedge_level`（none/mild/strong）/ `hedge_type`（none/counter_negative 对冲利空/market_stimulus 低迷托市/both）/ `hedge_evidence`（原文或系统背景依据摘录）；`_check_news_meta` 全软错规范化，超 20 天且标 `new` 强制回落 `recycled`；语义守门：仅 `verdict=bullish` 可标对冲，`hedge_level` 非 none 必须有 `hedge_evidence`（无依据不折扣），`hedge_type` 非 none 必须有 `hedge_level`。折扣：`recycled×0.6 / rumor×0.5 / anonymous×0.6 / hedge mild×0.85・strong×0.6`（下底 0.3，只打事件项 α 与置信度，不翻转方向）；事件时间回拨起窗（上限 20 天）；**同事件旧闻重炒**（台账已有同事件建档、含已裁决）沿用最早 `window_anchor_date`（`anchor_inherited_from` 记来源，回拨仍在年龄上限内才继承），不重启冷静期。**大利空后短期大利好（系统交叉核验，经验初值待校准）**：`recent_major_negatives` 找近 7 自然日内重大利空建档（含已裁决，排除废弃/同资料），`apply_recent_negative_hedge` 在本条为大利好（bullish+major）时强制 `hedge_level=strong` / `hedge_type=counter_negative`（原托市则 `both`）并在 `hedge_evidence` 追加系统检测依据——折扣×0.6 / `machine_suggest` inconclusive / `news_hedge` 分桶自动生效，不靠 LLM 自觉。
 - `_decorate()` 派生：`caliber` / `status` / `days_left` / `ferment_days_left` / `terminal_due_at` / `terminal_days_left`；未裁决且未废弃条目附 `machine_review`（机器预裁决建议，纯派生不落盘）；`caliber` 缺失的旧条目推导为 `reaction_v1`，不回写历史文件。
 - 废弃（`deprecate` / `restore`）：人工数据治理标记 `entry.deprecated`（时间 + 原因），派生状态 `deprecated`（优先于 reviewed / due / pending）；废弃条目不进 `summarize` 任何统计（仅 `summary.deprecated` 计数）、不自动补行情 / 机器裁断、不进历史佐证 / 在途前情 / 同资料去重，也不可裁决 / 改窗口（需先恢复）；原记录与证据保留，可恢复。
 - 标的：`resolve_target` 反查 `stocks_extended.json` + `STOCK_MAP` → A / HK / UNLISTED / UNKNOWN（不猜代码）。
@@ -283,7 +284,7 @@ graph TD
 
 ### 4.3 机器裁决与人工裁决
 
-- `machine_suggest(entry)`（派生建议 `machine_review`）：仅对已到期未裁决条目给建议——方向相反 → `wrong`；方向一致且落在预期区间 → `correct`；幅度低于预期近端 → `unfermented`；中性 → `inconclusive`；同链 override → `superseded`；行情不可用 / mock / 窗口未走完 → `verdict=None` + 诚实原因。
+- `machine_suggest(entry)`（派生建议 `machine_review`）：仅对已到期未裁决条目给建议——方向相反 → `wrong`；方向一致且落在预期区间 → `correct`；幅度低于预期近端 → `unfermented`；超出预期远端 ≤2× 远端仍 `correct`（basis 记 `overshoot_ratio`）、>2× 远端 → `inconclusive`（可能含市场 beta，机器不判对，交人工）；`hedge_level=strong`（明显存货对冲式投放：重大利空时放存货对冲/低迷市放存货托市）→ `inconclusive`（信号被削弱，机器不判方向对错，交人工）；中性 → `inconclusive`；同链 override → `superseded`；行情不可用 / mock / 窗口未走完 → `verdict=None` + 诚实原因。
 - `collect_machine_reviews()`（挂 `auto-adjudicate`，前端打开台账静默触发）：到期 + 窗口走完 + 真实行情 → 用 `machine_suggest` 落盘 `review`（`source="machine"`，`note`=裁断理由，`machine_basis`=证据快照）；mock / 窗口未走完 / 证据不足诚实跳过，不硬判。
 - 人工裁决 `save_review`（`POST /api/verdicts/{id}/review`）：`correct` / `wrong` / `inconclusive` / `unfermented` / `superseded`；落 `source="human"`（优先级最高，可覆盖机器裁决并留 `overrode_machine`）；`confirm_machine` 留痕机器预裁确认。
 
@@ -305,7 +306,9 @@ graph TD
 - **概率校准**：Brier + 可靠性分箱，只用已兑现样本；`p_big_move` 阈值按口径取（终局 3% / 旧 1%）；样本为空 `brier=None`。
 - **幅度对账**（`magnitude_stats`）：只统计裁决窗走完且有 `magnitude_check` 的样本；`bias_pct` = 「实际 − 预期区间中值」按判断方向归一后的中位数；mock 样本计入但由 `data_source` 标记。
 - **里程碑对账**（`milestone_stats`，挂 `by_caliber.<cal>.milestones`）：按观察窗显式取快照（reaction → `price_ref` / terminal → `ferment_price_ref`，仅终局口径出 terminal 窗）；`reached` = 该窗到期已过的条目数，`n` / `in_range_rate` / `bias_pct` / `n_mock` 只统计窗口走完样本；过程窗区间命中率即数据化胜率，无样本全 `null`。
-- **手段 breakdown**（`means_stats`，挂 `by_caliber.<cal>.by_means`）：五维分桶（KB 命中 / 零命中弃权 / 无 trace、置信度档、事件类型、强度档、是否降级），每桶 `n` / `reviewed` / `hit_rate` / `mag_n` / `in_range_rate`；依赖建档落盘的 `judgment_trace`，旧条目无 trace 归 `no_trace` 单列。
+- **买卖点对账**（`trade_stats`，挂 `by_caliber.<cal>.trades`）：建档锚点进、区间远端止盈、锚点 ∓5% 止损（经验初值待校准）；按收盘价逐日先到先判：`hit` 先触目标 / `stopped` 先触止损 / `miss` 到窗未触 / `pending` 进行中，首触及胜率 = `hit/(hit+stopped+miss)`；第二口径窗末守住 `hold` / `fade` 另算 `hold_rate = hold/(hold+fade)`（旧快照无 `hold` 不进分母）；`max_adverse_pct` 落窗内最差收盘不利偏移供校准止损。
+- **行情分档 × 回调判别**（`regime_stats`，挂 `by_caliber.<cal>.by_regime`）：窗末累计涨跌落 ±1% 中性带或 `uncertain` → `uncertain`（不进 `tv_hit_rate` 胜负分母），`trend_view_check` 另记 `path_min_pct` / `path_max_pct` 供复核。
+- **手段 breakdown**（`means_stats`，挂 `by_caliber.<cal>.by_means`）：七维分桶（KB 命中 / 零命中弃权 / 无 trace、置信度档、事件类型、强度档、是否降级、新闻时效 `news_lag` d0/d1_3/d4_20/gt20/unknown、存货对冲式投放 `news_hedge` none/mild/strong/unknown），每桶 `n` / `reviewed` / `hit_rate` / `mag_n` / `in_range_rate`；依赖建档落盘的 `judgment_trace` 与 `news_meta`，旧条目无字段归 `no_trace` / `unknown` 单列。
 - **地域对比**（`region_stats`，挂 `by_caliber.<cal>.by_region`）：按 `source_region`（domestic / international / unlabeled）分桶，每桶 `n` / `bullish_ratio` / `reviewed` / `hit_rate` / `mag_n` / `in_range_rate`；旧条目无标记归 unlabeled 单列不回填。
 - **注入 prompt 的同类基率**（`base_rate` / `find_similar_verdicts`）：按口径分列渲染，优先终局口径，终局无样本时回落旧口径并显式标注「幅度勿与终局累计直接对比」。
 

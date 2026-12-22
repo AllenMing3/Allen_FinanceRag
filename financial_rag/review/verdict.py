@@ -64,6 +64,12 @@ _BIG_MOVE_PCT_REACTION_V1 = 1.0
 # 观察窗与终局窗从事件日（建档日 - age）起算，旧闻不再享受完整冷静期；
 # 上限 20 保证终局窗至少余 10 天
 _EVENT_ANCHOR_MAX_AGE_DAYS = 20
+# machine_suggest 超界容差（2026-12 P1 拍板）：方向一致但幅度超出预期远端 ≤2× 远端
+# 仍记 correct；超过 2× 远端无法区分事件驱动与市场 beta → inconclusive 交人工，不把 beta 记成判对。
+_OVERSHOOT_TOLERANCE = 2.0
+# 大利空后短期大利好的对冲防备（2026-12 用户追加）：近 N 自然日内台账有重大利空而本条为大利好 →
+# 系统侧确定性标记存货对冲式投放（经验初值待校准）
+RECENT_NEGATIVE_HEDGE_DAYS = 7
 
 
 # ---------------------------------------------------------------------------
@@ -446,6 +452,18 @@ def machine_suggest(entry: dict) -> dict:
                 "basis": basis}
     if direction == 0:
         return {"verdict": None, "reason": f"预测方向缺失（verdict={verdict!r}），无法机械裁断", "basis": basis}
+    # 存货择时投放式对冲（2026-12 用户澄清语义）：明显对冲/托市投放（hedge_level=strong）
+    # 的单条利好信号被削弱，机器不判方向对错，交人工（不让被对冲样本污染机器命中率）
+    nm = entry.get("news_meta") if isinstance(entry.get("news_meta"), dict) else {}
+    hedge_level = nm.get("hedge_level")
+    if hedge_level in ("none", "mild", "strong"):
+        basis["hedge_level"] = hedge_level
+    if hedge_level == "strong":
+        return {"verdict": "inconclusive",
+                "reason": (f"本条利好属存货择时投放式对冲（hedge_level=strong，"
+                           f"疑似在重大利空/低迷市况下放出存货对冲或托市），单条方向信号被削弱；"
+                           f"窗口累计 {actual:+.2f}%，机器不判方向对错，请人工确认"),
+                "basis": basis}
     if signed == 0:
         return {"verdict": "inconclusive",
                 "reason": f"窗口累计涨跌 0.00%（{basis['base_date']} → {basis['last_date']}），方向无变化，请人工确认",
@@ -472,8 +490,16 @@ def machine_suggest(entry: dict) -> dict:
                 "reason": f"方向一致但幅度 {actual:+.2f}% 低于预期区间 [{rng[0]}, {rng[1]}]%，影响未充分兑现（被降温）",
                 "basis": basis}
     if abs(actual) > far:
-        return {"verdict": "correct",
-                "reason": f"方向一致且幅度 {actual:+.2f}% 超出预期区间 [{rng[0]}, {rng[1]}]%（幅度对账另记偏差）",
+        ratio = (abs(actual) / far) if far > 0 else float("inf")
+        basis["overshoot_ratio"] = round(ratio, 2) if far > 0 else None
+        if ratio <= _OVERSHOOT_TOLERANCE:
+            return {"verdict": "correct",
+                    "reason": (f"方向一致且幅度 {actual:+.2f}% 超出预期区间 [{rng[0]}, {rng[1]}]%"
+                               f"（{ratio:.2f}× 远端，幅度对账另记偏差）"),
+                    "basis": basis}
+        return {"verdict": "inconclusive",
+                "reason": (f"方向一致但幅度 {actual:+.2f}% 显著超出预期区间 [{rng[0]}, {rng[1]}]%"
+                           f"（{ratio:.2f}× 远端，可能含市场 beta），机器不判对，请人工确认"),
                 "basis": basis}
     return {"verdict": "correct",
             "reason": f"方向一致（实际 {actual:+.2f}%，预期区间 [{rng[0]}, {rng[1]}]%）",
@@ -750,14 +776,19 @@ def magnitude_stats(entries: list = None, path: str = VERDICT_LEDGER_PATH) -> di
 
 
 def trade_stats(entries: list) -> dict:
-    """买卖点推荐胜率（2026-12）：建档锚点进、区间远端出，窗内收盘触及目标 = hit。
+    """买卖点推荐胜率（2026-12）：建档锚点进、区间远端出，窗内收盘先触目标 = hit。
 
-    只统计快照里有 trade_check 的样本（拉行情才生成，旧快照重拉才有）；
-    胜率 = hit/(hit+miss)，pending 不进分母；无样本全 None，零编造。
-    推荐可能错——落盘就是为了统计胜率，不是投资建议。
+    只统计快照里有 trade_check 的样本（拉行情才生成，旧快照重拉才有）。
+    P1 补止损与第二口径：
+    - 首触及：hit = 先触目标 / stopped = 先触止损（锚点 ∓5%，经验初值待校准）/
+      miss = 到窗未触 / pending = 进行中；胜率 = hit/(hit+stopped+miss)，pending 不进分母。
+    - 窗末守住（hit_hold）：hold = 窗末收盘仍达目标 / fade = 窗末未达（冲高回落）；
+      守住率 = hold/(hold+fade)；旧快照无 hold 字段 → 不进守住率分母。
+    无样本全 None，零编造；推荐可能错——落盘就是为了统计胜率，不是投资建议。
     """
     entries = _active_entries(entries)
-    n_hit = n_miss = n_pending = 0
+    n_hit = n_stopped = n_miss = n_pending = 0
+    n_hold = n_fade = 0
     for e in entries:
         tc = _price_ref(e).get("trade_check")
         if not isinstance(tc, dict):
@@ -765,17 +796,31 @@ def trade_stats(entries: list) -> dict:
         oc = tc.get("outcome")
         if oc == "hit":
             n_hit += 1
+        elif oc == "stopped":
+            n_stopped += 1
         elif oc == "miss":
             n_miss += 1
         elif oc == "pending":
             n_pending += 1
-    settled = n_hit + n_miss
+        hd = tc.get("hold")
+        if hd == "hold":
+            n_hold += 1
+        elif hd == "fade":
+            n_fade += 1
+    settled = n_hit + n_stopped + n_miss
+    hold_settled = n_hold + n_fade
     return {
         "n_hit": n_hit,
+        "n_stopped": n_stopped,
         "n_miss": n_miss,
         "n_pending": n_pending,
         "win_rate": round(n_hit / settled, 4) if settled else None,
-        "note": "买卖点推荐：建档锚点进、区间远端出；胜率=触及目标/(触及+到窗未触及)，进行中不计；无样本为 None",
+        "n_hold": n_hold,
+        "n_fade": n_fade,
+        "hold_rate": round(n_hold / hold_settled, 4) if hold_settled else None,
+        "note": ("买卖点推荐：建档锚点进、区间远端出、止损 5%（经验初值待校准）；"
+                 "首触及胜率=触及/(触及+止损+未触)；守住率=窗末仍达目标/(守住+回落)，"
+                 "进行中与无 hold 字段的旧快照不计；无样本为 None"),
     }
 
 
@@ -861,12 +906,38 @@ def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
 
 
 # 手段分桶维度（前端表头顺序）：KB 佐证 / 置信度档 / 事件类型 / 强度档 / 是否降级
-_MEANS_DIMS = ("kb", "confidence", "event", "grade", "degraded")
+# + 新闻时效分档 / 存货对冲式投放档（2026-12 干扰可观测：发布滞后与存货择时投放进战绩统计）
+_MEANS_DIMS = ("kb", "confidence", "event", "grade", "degraded", "news_lag", "news_hedge")
+
+
+def _news_lag_bucket(news_meta) -> str:
+    """事件发生距建档天数分档：d0 / d1_3 / d4_20 / gt20 / unknown（旧条目无字段归 unknown）。"""
+    if not isinstance(news_meta, dict):
+        return "unknown"
+    age = news_meta.get("event_age_days")
+    if not isinstance(age, int) or isinstance(age, bool) or age < 0:
+        return "unknown"
+    if age == 0:
+        return "d0"
+    if age <= 3:
+        return "d1_3"
+    if age <= 20:
+        return "d4_20"
+    return "gt20"
+
+
+def _news_hedge_bucket(news_meta) -> str:
+    """存货择时投放式对冲档：none / mild / strong / unknown。"""
+    if not isinstance(news_meta, dict):
+        return "unknown"
+    hl = news_meta.get("hedge_level")
+    return hl if hl in ("none", "mild", "strong") else "unknown"
 
 
 def _means_buckets(entry: dict) -> dict:
     """单条目的手段桶归属。confidence/grade/degraded 旧条目也有 → 可回溯；
-    kb/event 依赖 judgment_trace，无 trace 的旧条目归 no_trace 桶单列，不静默丢弃。"""
+    kb/event 依赖 judgment_trace，无 trace 的旧条目归 no_trace 桶单列，不静默丢弃。
+    新闻时效/存货对冲来自 news_meta（缺失归 unknown 单列）。"""
     trace = entry.get("judgment_trace") or {}
     weights = trace.get("weights") or {}
     if not trace:
@@ -876,12 +947,15 @@ def _means_buckets(entry: dict) -> dict:
     else:
         kb = "hit"
     event = (trace.get("event") or {}).get("label") or ("no_trace" if not trace else "未知")
+    nm = entry.get("news_meta")
     return {
         "kb": kb,
         "confidence": (entry.get("confidence") or "").lower() or "unknown",
         "event": event,
         "grade": entry.get("verdict_grade") or "unknown",
         "degraded": "degraded" if entry.get("degraded") else "full",
+        "news_lag": _news_lag_bucket(nm),
+        "news_hedge": _news_hedge_bucket(nm),
     }
 
 
@@ -1397,6 +1471,80 @@ def find_active_related(news_text: str = "",
     return matched[:limit] if limit else matched
 
 
+def recent_major_negatives(news_text: str = "", days: int = None, limit: int = 3,
+                          path: str = VERDICT_LEDGER_PATH) -> list:
+    """找近 days 自然日内的重大利空建档（含已裁决），供大利好后系统侧对冲防备。
+
+    大利空后没多久出现的大利好，疑似把存货利好放出对冲利空（2026-12 用户追加）；
+    不靠 LLM 自觉，由台账交叉核验。排除：已废弃、同一份资料（去重已处理）；
+    按建档时间倒序，返回摘要列表。
+    """
+    days = RECENT_NEGATIVE_HEDGE_DAYS if days is None else days
+    fingerprint = _news_fingerprint(news_text)
+    shingles = _news_shingles(news_text)
+    excerpt = (news_text or "")[:300]
+    cutoff = (date.today() - timedelta(days=days)).strftime("%Y-%m-%d")
+    with _lock:
+        entries = list(load_ledger(path)["entries"].values())
+    matched = []
+    for e in entries:
+        if e.get("deprecated"):
+            continue
+        if e.get("verdict") != "bearish" or e.get("verdict_grade") != "major":
+            continue
+        created = (e.get("created_at") or "")[:10]
+        if not created or created < cutoff:
+            continue
+        if _same_material(e, fingerprint, shingles, excerpt):
+            continue
+        matched.append({
+            "id": e.get("id", ""),
+            "created_at": created,
+            "topic": e.get("topic", ""),
+            "news_excerpt": (e.get("news_excerpt", "") or "")[:60],
+            "verdict_grade": e.get("verdict_grade", ""),
+            "predicted_pct": (e.get("star50_impact") or {}).get("magnitude_pct"),
+        })
+    matched.sort(key=lambda c: (c["created_at"], c["id"]), reverse=True)
+    return matched[:limit] if limit else matched
+
+
+def apply_recent_negative_hedge(structured: dict, negatives: list) -> bool:
+    """大利空后短期大利好：系统侧确定性对冲标记（原地写 structured["news_meta"]）。
+
+    仅当本条为大利好（verdict=bullish 且 verdict_grade=major）且近 days 内有重大利空时生效：
+    强制 hedge_level=strong、hedge_type=counter_negative（原为托市/both 则 both），
+    hedge_evidence 追加系统检测依据（保留 LLM 原有依据）；系统交叉核验不靠 LLM 自觉。
+    返回是否命中；只降权（折扣×0.6）/机器不判方向对错，不翻转方向。
+    """
+    if not isinstance(structured, dict) or not negatives:
+        return False
+    if structured.get("verdict") != "bullish" or structured.get("verdict_grade") != "major":
+        return False
+    top = negatives[0]
+    nm = structured.get("news_meta")
+    if not isinstance(nm, dict):
+        nm = {}
+        structured["news_meta"] = nm
+    try:
+        d0 = date.fromisoformat((top.get("created_at") or "")[:10])
+        age = max(0, (date.today() - d0).days)
+    except ValueError:
+        age = None
+    age_s = f"前 {age} 天" if isinstance(age, int) else "近期"
+    topic = (top.get("topic") or top.get("news_excerpt") or "").strip()[:30]
+    ev = (f"系统检测：台账{'「' + topic + '」' if topic else ''}（id={top.get('id', '')}）"
+          f"{age_s}内为重大利空，本条大利好紧随其后，疑似存货利好对冲利空")
+    prev_ev = nm.get("hedge_evidence") if isinstance(nm.get("hedge_evidence"), str) else ""
+    if prev_ev.strip():
+        nm["hedge_evidence"] = (prev_ev.strip()[:80] + "；" + ev)[:160] if ev not in prev_ev else prev_ev.strip()[:160]
+    else:
+        nm["hedge_evidence"] = ev[:160]
+    nm["hedge_level"] = "strong"
+    nm["hedge_type"] = "both" if nm.get("hedge_type") in ("market_stimulus", "both") else "counter_negative"
+    return True
+
+
 # ---------------------------------------------------------------------------
 # v3 单事件链模型（2026-12）：不再跨事件合成链级目标带
 # ---------------------------------------------------------------------------
@@ -1731,6 +1879,29 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                           and _same_material(e, fingerprint, shingles, excerpt)]
             if candidates:
                 dup = max(candidates, key=lambda e: e.get("created_at", ""))
+        if dup is None and (fingerprint or shingles):
+            # 同事件旧闻重炒（2026-12 防“新闻顺序被控制”）：台账已有同事件建档（含已裁决）→
+            # 沿用最早事件锚，不重启冷静期；回拨天数在事件年龄上限内才继承，否则维持建档日起锚
+            same = [e for e in data["entries"].values()
+                    if not e.get("deprecated") and _caliber(e) == CALIBER_TERMINAL
+                    and _same_material(e, fingerprint, shingles, excerpt)]
+            anchors = [(str(e.get("window_anchor_date") or "")[:10], e.get("id", "")) for e in same]
+            anchors = [(a, eid) for a, eid in anchors if a and a < anchor_date]
+            if anchors:
+                first, first_id = min(anchors, key=lambda x: x[0])
+                try:
+                    age_days = (_parse_dt(created_at).date() - _parse_dt(first).date()).days
+                except Exception:
+                    age_days = None
+                if age_days is not None and 0 < age_days <= _EVENT_ANCHOR_MAX_AGE_DAYS:
+                    entry["window_anchor_date"] = first
+                    entry["anchor_inherited_from"] = first_id
+                    due_at, is_estimate = compute_due(first, verification, calendar=calendar)
+                    ferment_due_at, ferment_is_estimate = compute_due(
+                        first, fermentation, calendar=calendar, max_days=_TERMINAL_MAX_DAYS)
+                    entry.update({"due_at": due_at, "due_is_estimate": is_estimate,
+                                  "ferment_due_at": ferment_due_at,
+                                  "ferment_due_is_estimate": ferment_is_estimate})
         if dup is not None:
             dup.update({
                 "session_id": session_id or dup.get("session_id", ""),

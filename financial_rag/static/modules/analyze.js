@@ -44,6 +44,19 @@ const CLAIM_META = {
   expectation: ['🗓 计划/预期', 'var(--text3)'],
   rumor: ['⚠️ 待证实传闻', 'var(--warn)'],
 };
+// 存货择时投放式对冲（2026-12 用户澄清语义）：把早已掌握的利好存货压在重大利空时放出对冲、
+// 或市场长期低迷时放出托市 → 系统自动折扣幅度与置信度（不翻转方向）
+const HEDGE_META = {
+  none: ['🎯 常规披露', 'var(--text3)'],
+  mild: ['⚖️ 疑似对冲式投放', 'var(--warn)'],
+  strong: ['🚨 明显对冲式投放', 'var(--danger)'],
+};
+const HEDGE_TYPE_META = {
+  none: '',
+  counter_negative: '对冲利空',
+  market_stimulus: '低迷托市',
+  both: '对冲利空 + 低迷托市',
+};
 
 // 阶段提示用用户语言（定时推进的软进度，不宣称与后端实际步骤一一对应）；内部机制（检索/融合/护栏）不暴露
 const NEWS_STEPS = ['正在读懂新闻，找出关键信息...', '正在核对历史同类研判与市场环境...', '正在形成影响研判...', '正在整理结论与验证窗口...'];
@@ -557,7 +570,7 @@ export const AnalyzePanel = {
       hot, hotPickKey, hotFill, hotFillDraft, loadHot, pickHot,
       history, historyError, loadHistory, market, board, eventSteps, nextNodeDate,
       IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS,
-      FRESHNESS_META, SOURCE_META, CLAIM_META, metaOf,
+      FRESHNESS_META, SOURCE_META, CLAIM_META, HEDGE_META, HEDGE_TYPE_META, metaOf,
       sOf, magOf, decompOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
       chainRelOf, chainMeta, chainPrior,
       icMeta, icObs, dirLabel, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
@@ -657,7 +670,8 @@ export const AnalyzePanel = {
           <div v-if="metaOf(newsResult)" class="az-meta-strip" style="margin:0 0 10px">
             <span v-if="FRESHNESS_META[metaOf(newsResult).freshness]" class="az-chip" :style="{ color: FRESHNESS_META[metaOf(newsResult).freshness][1], borderColor: FRESHNESS_META[metaOf(newsResult).freshness][1] }" title="信息新鲜度：旧闻重炒/传闻会被系统自动折扣幅度与置信度">{{ FRESHNESS_META[metaOf(newsResult).freshness][0] }}</span>
             <span v-if="SOURCE_META[metaOf(newsResult).source_grade]" class="az-chip" :style="{ color: SOURCE_META[metaOf(newsResult).source_grade][1] }" title="消息来源层级：匿名信源会被系统自动折扣幅度与置信度">{{ SOURCE_META[metaOf(newsResult).source_grade][0] }}</span>
-            <span v-if="CLAIM_META[metaOf(newsResult).claim_type]" class="az-chip" :style="{ color: CLAIM_META[metaOf(newsResult).claim_type][1] }">{{ CLAIM_META[metaOf(newsResult).claim_type][0] }}</span>
+            <span v-if="CLAIM_META[metaOf(newsResult).claim_type]" class="az-chip" :style="{ color: CLAIM_META[metaOf(newsResult).claim_type][1] }" title="事实类型：已发生事实/计划预期/待证实传闻">{{ CLAIM_META[metaOf(newsResult).claim_type][0] }}</span>
+            <span v-if="metaOf(newsResult).hedge_level && metaOf(newsResult).hedge_level !== 'none' && HEDGE_META[metaOf(newsResult).hedge_level]" class="az-chip" :style="{ color: HEDGE_META[metaOf(newsResult).hedge_level][1], borderColor: HEDGE_META[metaOf(newsResult).hedge_level][1] }" title="存货择时投放式对冲：媒体/公司把早掌握的利好存货压在重大利空时放出对冲、或市场长期低迷时放出托市，会被系统自动折扣幅度与置信度（不翻转方向）">{{ HEDGE_META[metaOf(newsResult).hedge_level][0] }}</span>
             <span v-if="metaOf(newsResult).event_time" class="az-chip" style="color:var(--text2)" title="原文时间线索（逐字摘录）；窗口从事件发生日起锚">🕰 {{ metaOf(newsResult).event_time }}<template v-if="metaOf(newsResult).event_age_days != null"> · 约 {{ metaOf(newsResult).event_age_days }} 天前</template></span>
             <span v-else-if="metaOf(newsResult).event_age_days != null" class="az-chip" style="color:var(--text2)" title="窗口从事件发生日起锚">🕰 事件约 {{ metaOf(newsResult).event_age_days }} 天前</span>
           </div>
@@ -809,8 +823,9 @@ export const AnalyzePanel = {
           <div v-if="metaOf(newsResult)" class="az-block">
             <div class="az-block-title">🕰 信息时效与来源</div>
             <div v-if="metaOf(newsResult).basis" class="az-watch-item">• 判定依据：{{ metaOf(newsResult).basis }}</div>
+            <div v-if="metaOf(newsResult).hedge_level" class="az-watch-item">• 对冲式投放：{{ HEDGE_META[metaOf(newsResult).hedge_level] ? HEDGE_META[metaOf(newsResult).hedge_level][0] : metaOf(newsResult).hedge_level }}<template v-if="HEDGE_TYPE_META[metaOf(newsResult).hedge_type]">（{{ HEDGE_TYPE_META[metaOf(newsResult).hedge_type] }}）</template><template v-if="metaOf(newsResult).hedge_evidence"> — 依据：{{ metaOf(newsResult).hedge_evidence }}</template></div>
             <div class="az-watch-item">• 判定：{{ FRESHNESS_META[metaOf(newsResult).freshness] ? FRESHNESS_META[metaOf(newsResult).freshness][0] : metaOf(newsResult).freshness }} · {{ SOURCE_META[metaOf(newsResult).source_grade] ? SOURCE_META[metaOf(newsResult).source_grade][0] : metaOf(newsResult).source_grade }} · {{ CLAIM_META[metaOf(newsResult).claim_type] ? CLAIM_META[metaOf(newsResult).claim_type][0] : metaOf(newsResult).claim_type }}<template v-if="metaOf(newsResult).event_time">（原文时间线索：{{ metaOf(newsResult).event_time }}）</template></div>
-            <div class="az-watch-item" style="color:var(--text3)">旧闻重炒/传闻/匿名信源 → 系统自动折扣事件项幅度与置信度（折扣已并入「幅度依据」）；复盘窗口从事件发生日起锚</div>
+            <div class="az-watch-item" style="color:var(--text3)">旧闻重炒/传闻/匿名信源/对冲式投放（存货利好被用于对冲利空或托市）→ 系统自动折扣事件项幅度与置信度（折扣已并入「幅度依据」）；复盘窗口从事件发生日起锚</div>
           </div>
           <div v-if="(sOf(newsResult).key_signals || []).length" class="az-block">
             <div class="az-block-title">🔔 关键信号 · 原文依据</div>

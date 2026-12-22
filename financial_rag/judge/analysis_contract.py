@@ -12,7 +12,7 @@ Functions:
     _normalize_next_node   — 下一个重要节点规范化（含空转节点识别与依据维度校验）
     _check_star50_impact   — 科创50 幅度区间校验
     _check_probabilities   — 概率输出层校验（p_hit / p_big_move，全软错 clamp + 警告）
-    _check_news_meta       — 信息时效/来源核验规范化（event_time/freshness/source_grade/claim_type）
+    _check_news_meta       — 信息时效/来源/对冲核验规范化（event_time/freshness/source_grade/claim_type/hedge_level/hedge_type/hedge_evidence）
     _repairable_warnings   — 筛出值得重跑一轮修复的软错（其余软错只警告）
     _default_verification  — 诚实默认验证窗口
     _default_fermentation  — 诚实默认终局结算窗
@@ -45,6 +45,8 @@ _CHAIN_RELATION_ENUM = {"reinforce", "weaken", "override", "independent"}
 _NEWS_META_FRESHNESS_ENUM = {"new", "update", "recycled", "rumor"}
 _NEWS_META_SOURCE_ENUM = {"primary", "media", "anonymous"}
 _NEWS_META_CLAIM_ENUM = {"fact", "expectation", "rumor"}
+_NEWS_META_HEDGE_LEVEL_ENUM = {"none", "mild", "strong"}
+_NEWS_META_HEDGE_TYPE_ENUM = {"none", "counter_negative", "market_stimulus", "both"}
 _NEWS_META_STALE_DAYS = 20
 # 事件年龄解析（只认原文明确时间线索；解析不出返回 None，绝不猜）
 _AGE_DAYS_AGO_RE = re.compile(r"(\d{1,3})\s*(?:天|日)\s*前")
@@ -640,12 +642,16 @@ def _estimate_event_age_days(event_time: str, now: date = None) -> int:
 
 
 def _check_news_meta(data: dict, warns: list) -> None:
-    """校验 news_meta 信息时效/来源核验（2026-12，additive 可选字段，全软错不重试）。
+    """校验 news_meta 信息时效/来源/对冲核验（2026-12，additive 可选字段，全软错不重试）。
 
     缺失 → 保持 None 不警告（旧输出/降级路径无此字段，下游折扣默认 1.0、窗口不动）；
     非对象/空 → 警告 + 置 None；枚举非法 → 警告 + 回落 unknown（不折扣，不误罚）；
     event_age_days 由 event_time 保守解析（解析不出 None）；
-    解析出 >20 天却标 new → 警告（疑似旧闻当新事件，应标 recycled）。
+    解析出 >20 天却标 new → 强制回落 recycled（疑似旧闻当新事件，超上限旧闻不吃新事件窗口）；
+    对冲语义（用户澄清）：存货利好择时投放式对冲（重大利空时放存货对冲 / 低迷市放存货托市），
+    hedge_level 缺失/非法 → none 不误罚，hedge_evidence 截断到 120 字；
+    语义守门：仅 verdict=bullish 可标对冲，hedge_level 非 none 必须有 hedge_evidence（无依据不折扣），
+    hedge_type 非 none 必须有 hedge_level（无等级不折扣）。
     """
     nm = data.get("news_meta")
     if nm is None:
@@ -669,17 +675,53 @@ def _check_news_meta(data: dict, warns: list) -> None:
     freshness = _enum("freshness", _NEWS_META_FRESHNESS_ENUM)
     source_grade = _enum("source_grade", _NEWS_META_SOURCE_ENUM)
     claim_type = _enum("claim_type", _NEWS_META_CLAIM_ENUM)
+    raw_hl = nm.get("hedge_level")
+    hedge_level = raw_hl.strip().lower() if isinstance(raw_hl, str) else ""
+    if not hedge_level:
+        hedge_level = "none"                  # 旧输出/缺失：按无对冲处理，不误罚不警告
+    elif hedge_level not in _NEWS_META_HEDGE_LEVEL_ENUM:
+        warns.append(f"news_meta.hedge_level 非法枚举: {raw_hl!r}"
+                     f"（契约 none/mild/strong），已回落 none（不折扣）")
+        hedge_level = "none"
+    raw_ht = nm.get("hedge_type")
+    hedge_type = raw_ht.strip().lower() if isinstance(raw_ht, str) else ""
+    if not hedge_type:
+        hedge_type = "none"
+    elif hedge_type not in _NEWS_META_HEDGE_TYPE_ENUM:
+        warns.append(f"news_meta.hedge_type 非法枚举: {raw_ht!r}"
+                     f"（契约 none/counter_negative/market_stimulus/both），已回落 none")
+        hedge_type = "none"
+    raw_he = nm.get("hedge_evidence")
+    hedge_evidence = raw_he.strip()[:120] if isinstance(raw_he, str) else ""
+    # 语义守门：存货对冲只针对利好；无依据（evidence 空）不折扣；有类型无等级不折扣
+    verdict = str(data.get("verdict") or "").strip().lower()
+    if hedge_level != "none" and verdict and verdict != "bullish":
+        warns.append(f"news_meta.hedge_level={hedge_level!r} 但 verdict={verdict!r}："
+                     "存货对冲式投放只适用于利好，已回落 none（不折扣）")
+        hedge_level, hedge_type = "none", "none"
+    elif hedge_level != "none" and not hedge_evidence:
+        warns.append(f"news_meta.hedge_level={hedge_level!r} 但 hedge_evidence 为空："
+                     "无依据不标对冲，已回落 none（不折扣）")
+        hedge_level, hedge_type = "none", "none"
+    elif hedge_type != "none" and hedge_level == "none":
+        warns.append(f"news_meta.hedge_type={hedge_type!r} 但 hedge_level=none："
+                     "未给对冲等级，已回落 none（不折扣）")
+        hedge_type = "none"
     basis = nm.get("basis")
     basis = basis.strip()[:200] if isinstance(basis, str) else ""
     age = _estimate_event_age_days(event_time)
     if age is not None and age > _NEWS_META_STALE_DAYS and freshness == "new":
         warns.append(f"news_meta.event_time 显示事件约 {age} 天前发生，"
-                     "freshness=new 疑似旧闻当新事件（应标 recycled）")
+                     f"freshness=new 疑似旧闻当新事件，已强制回落 recycled（超 {_NEWS_META_STALE_DAYS} 天旧闻不吃新事件窗口）")
+        freshness = "recycled"
     data["news_meta"] = {
         "event_time": event_time,
         "freshness": freshness,
         "source_grade": source_grade,
         "claim_type": claim_type,
+        "hedge_level": hedge_level,
+        "hedge_type": hedge_type,
+        "hedge_evidence": hedge_evidence,
         "event_age_days": age,
         "basis": basis,
     }
