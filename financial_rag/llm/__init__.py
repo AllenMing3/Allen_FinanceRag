@@ -8,6 +8,7 @@
 
 调用保护层:
 - LLMCaller: 重试 + 缓存 + 结构化 JSON + 输入校验 + 防幻觉约束
+- hook: 全局单点绑定 + 统一调用封装（bind_llm / bound_llm / llm_call / llm_json）
 """
 from .dashscope_client import (
     DashScopeLLM,
@@ -25,6 +26,12 @@ from .caller import (
     parse_json_list_from_text,
     DEFAULT_SYSTEM_CONSTRAINTS,
 )
+from .hook import (
+    bind_llm,
+    bound_llm,
+    llm_call,
+    llm_json,
+)
 
 __all__ = [
     "DashScopeLLM",
@@ -39,4 +46,8 @@ __all__ = [
     "parse_json_from_text",
     "parse_json_list_from_text",
     "DEFAULT_SYSTEM_CONSTRAINTS",
+    "bind_llm",
+    "bound_llm",
+    "llm_call",
+    "llm_json",
 ]

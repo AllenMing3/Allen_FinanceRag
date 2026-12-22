@@ -133,7 +133,8 @@ class TestTruncationMarker:
         stub_caller.json_results = [_valid_data()]
         svc.analyze_news_text("长" * (svc._PROMPT_TEXT_LIMIT + 1000) + _NEWS_TEXT, llm=object(),
                               retriever=None, kb_built=False)
-        assert "截断" in stub_caller.prompts[0]
+        # 长文先触发事实压缩（prompts[0]），研判 prompt 是最后一次调用
+        assert "截断" in stub_caller.prompts[-1]
 
     def test_news_stats_input_truncated(self, stub_caller):
         stub_caller.json_results = [_valid_data()]

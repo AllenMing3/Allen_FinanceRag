@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from financial_rag.tools.core import FunctionDef
-from financial_rag.llm.caller import LLMCaller
+from financial_rag.llm.hook import bound_llm, llm_json
 
 logger = logging.getLogger(__name__)
 
@@ -217,14 +217,6 @@ def fetch_kline_context(
 
 # ===================== 工具 3: LLM 事件影响评估 =====================
 
-_llm_ref = {"llm": None}
-
-
-def inject_event_llm(llm):
-    """注入 LLM 实例给事件影响评估工具"""
-    _llm_ref["llm"] = llm
-
-
 def assess_event_impact(
     events: List[Dict],
     kline_context: Dict = None,
@@ -243,7 +235,7 @@ def assess_event_impact(
     if not events:
         return {"error": "无事件可评估", "assessments": []}
 
-    llm = _llm_ref["llm"]
+    llm = bound_llm()
     if llm is None:
         return _fallback_assess(events)
 
@@ -294,9 +286,9 @@ def assess_event_impact(
 }}"""
 
     try:
-        caller = LLMCaller(llm)
-        parsed = caller.call_json(
+        parsed = llm_json(
             prompt,
+            llm=llm,
             system=_EVENT_IMPACT_SYSTEM,
             max_tokens=800,
             temperature=0.1,

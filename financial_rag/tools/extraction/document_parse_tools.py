@@ -5,7 +5,7 @@ Document Parse Tools — 非文本文档解析能力池
 供 IngestionAgent 通过 call_tool() 调用。
 
 设计原则:
-    1. 与 extraction_tools.py 对齐 — 闭包注入 LLM，FunctionDef 注册
+    1. 与 extraction_tools.py 对齐 — LLM 经 llm.hook 全局绑定，FunctionDef 注册
     2. LLM-first (图片) — 用多模态模型做结构化理解，而非传统 OCR
     3. 纯本地 (PDF) — PyMuPDF 解析，无需 LLM
     4. Confidence signaling — 每个结果标注 parse_type + _confidence
@@ -19,22 +19,9 @@ import os
 from typing import Dict, Any, List
 
 from financial_rag.tools.core import FunctionDef
+from financial_rag.llm.hook import bound_llm
 
 logger = logging.getLogger(__name__)
-
-
-# ===================== LLM 注入 (闭包模式) =====================
-
-_llm_ref = {"llm": None}
-
-
-def inject_document_parse_llm(llm):
-    """注入 LLM 实例 — 由 create_financial_registry() 调用"""
-    _llm_ref["llm"] = llm
-
-
-def _get_llm():
-    return _llm_ref["llm"]
 
 
 # ===================== Tool 1: 图片多模态理解 =====================
@@ -50,7 +37,7 @@ def describe_image_file(image_path: str) -> Dict[str, Any]:
     if not image_path or not os.path.isfile(image_path):
         return {"_confidence": "none", "_error": f"文件不存在: {image_path}"}
 
-    llm = _get_llm()
+    llm = bound_llm()
     if not llm:
         logger.warning("[describe_image_file] LLM 未注入，无法解析图片")
         return {"_confidence": "none", "_error": "LLM 未注入，图片解析不可用"}

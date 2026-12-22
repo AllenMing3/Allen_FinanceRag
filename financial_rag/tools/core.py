@@ -333,16 +333,15 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
 
     Args:
         retriever: 可选的知识库检索器实例 (注入分析工具)
-        llm: 可选的 DashScopeLLM 实例 (注入抽取工具)
+        llm: 可选的 DashScopeLLM 实例 (单点绑定到 llm.hook，供各工具统一取用)
     """
+    from financial_rag.llm.hook import bind_llm
+    bind_llm(llm)
+
     registry = FunctionRegistry(name="financial")
 
-    # 注入抽取工具的 LLM
-    from financial_rag.tools.extraction.extraction_tools import inject_extraction_llm, EXTRACTION_TOOLS
-    if llm:
-        inject_extraction_llm(llm)
-
     # ---- 抽取类 (ExtractionAgent / IngestionAgent 调用) ----
+    from financial_rag.tools.extraction.extraction_tools import EXTRACTION_TOOLS
     for tool_def in EXTRACTION_TOOLS:
         registry.add(tool_def)
 
@@ -351,16 +350,12 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     registry.add(KLINE_REPORT_TOOL)
 
     # ---- 事件影响分析工具（日期事件 → 利好/利空 + 影响因子）----
-    from financial_rag.tools.analysis.event_impact_tools import EVENT_IMPACT_TOOLS, inject_event_llm
-    if llm:
-        inject_event_llm(llm)
+    from financial_rag.tools.analysis.event_impact_tools import EVENT_IMPACT_TOOLS
     for tool_def in EVENT_IMPACT_TOOLS:
         registry.add(tool_def)
 
     # ---- K线技术分析工具 (供 KLineAgent 调用) ----
-    from financial_rag.tools.data.kline_tools import KLINE_ANALYSIS_TOOLS, inject_kline_llm
-    if llm:
-        inject_kline_llm(llm)
+    from financial_rag.tools.data.kline_tools import KLINE_ANALYSIS_TOOLS
     for tool_def in KLINE_ANALYSIS_TOOLS:
         registry.add(tool_def)
 
@@ -370,9 +365,7 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
         registry.add(tool_def)
 
     # ---- 报告合成工具 (供 ReportAgent 调用) ----
-    from financial_rag.tools.analysis.report_tools import REPORT_TOOLS, inject_report_llm
-    if llm:
-        inject_report_llm(llm)
+    from financial_rag.tools.analysis.report_tools import REPORT_TOOLS
     for tool_def in REPORT_TOOLS:
         registry.add(tool_def)
 
@@ -383,16 +376,13 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
         registry.add(tool_def)
 
     # ---- 追问问答工具（新闻解读后的持续对话）----
-    # cm 在 app_state 中晚于本工厂创建，届时需二次全量注入
-    from financial_rag.tools.analysis.conversation_tools import CONVERSATION_TOOLS, inject_conversation_deps
-    inject_conversation_deps(llm=llm)
+    # cm 在 app_state 中晚于本工厂创建，届时二次注入 conversation_manager
+    from financial_rag.tools.analysis.conversation_tools import CONVERSATION_TOOLS
     for tool_def in CONVERSATION_TOOLS:
         registry.add(tool_def)
 
     # ---- 文档解析工具（PDF + 图片多模态）----
-    from financial_rag.tools.extraction.document_parse_tools import DOCUMENT_PARSE_TOOLS, inject_document_parse_llm
-    if llm:
-        inject_document_parse_llm(llm)
+    from financial_rag.tools.extraction.document_parse_tools import DOCUMENT_PARSE_TOOLS
     for tool_def in DOCUMENT_PARSE_TOOLS:
         registry.add(tool_def)
 

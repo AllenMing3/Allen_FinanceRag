@@ -54,7 +54,7 @@ def _run_llm_assessment(
     要么是软错修复轮（带违规清单）；修复轮结果"可修复项减少且总警告不增加"才采纳，
     否则保留首轮——修复不该让结果变差。诊断字段随采纳的那一轮走（不取最后一次调用）。
     """
-    from financial_rag.llm.caller import LLMCaller
+    from financial_rag.llm.hook import llm_call, llm_json
 
     import time as _time
     t0 = _time.time()
@@ -74,14 +74,13 @@ def _run_llm_assessment(
 
     # --- 主路径: call_json 结构化输出（硬错重试一次 / 高价值软错修复一轮）---
     try:
-        caller = LLMCaller(llm)
         data, hard_errors = None, []
         candidate = None      # (data, warns, repairable, meta)：首个通过硬校验的结果（修复轮回落基线）
         repair_hint = ""
         for round_idx in range(2):
             try:
-                data, meta = caller.call_json(
-                    user + repair_hint, system=system, max_tokens=json_max_tokens,
+                data, meta = llm_json(
+                    user + repair_hint, llm=llm, system=system, max_tokens=json_max_tokens,
                     temperature=0.0, return_meta=True,
                     use_cache=(round_idx == 0),  # 重试/修复禁缓存：避免命中同一错误响应
                 )
@@ -138,9 +137,8 @@ def _run_llm_assessment(
 
     # --- 降级路径: free-text 解析 ---
     try:
-        caller = LLMCaller(llm)
         fallback_user = user_template.format(instruction=fallback_instruction, **user_kwargs)
-        resp = caller.call(fallback_user, system=fallback_system, max_tokens=fallback_max_tokens)
+        resp = llm_call(fallback_user, llm=llm, system=fallback_system, max_tokens=fallback_max_tokens)
         usage = getattr(resp, "usage", None) or {}
         stats["attempts"] += 1
         for k in ("input_tokens", "output_tokens", "total_tokens"):
@@ -178,7 +176,7 @@ def _llm_news_assessment(llm, text: str, doc_type: str, metrics: dict, entities:
         star50_context=star50_context or "（无映射信息）",
         event_framework=event_framework or "（无专项框架，按通用维度分析）",
         next_node_playbook=next_node_playbook or "（无候选清单：先看新闻原文有无后续事件，无则 next_node 输出 null）",
-        terminal_playbook=terminal_playbook or "（无候选清单：按事件类型惯例给 30-180 自然日的终局结算窗）",
+        terminal_playbook=terminal_playbook or "（无候选清单：终局结算窗固定 30 自然日）",
         historical_cases=historical_cases or "（暂无历史同类样本）",
         active_events=active_events or "（当前无在途重大事件研判）",
         market_context=market_context or "（两市成交额数据暂缺）",

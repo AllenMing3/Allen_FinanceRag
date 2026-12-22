@@ -328,10 +328,11 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
     if not llm or not batch:
         return {}
     try:
-        from financial_rag.llm.caller import LLMCaller
+        from financial_rag.llm.hook import llm_json
         from financial_rag.prompts import HOT_NEWS_CLASSIFY_SYSTEM, HOT_NEWS_CLASSIFY_USER
-        data = LLMCaller(llm).call_json(
+        data = llm_json(
             HOT_NEWS_CLASSIFY_USER.format(items=json.dumps(batch, ensure_ascii=False)),
+            llm=llm,
             system=HOT_NEWS_CLASSIFY_SYSTEM,
             temperature=0.0, max_tokens=3200, use_cache=False,
             max_json_retries=_LLM_JSON_RETRIES,

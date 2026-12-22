@@ -11,18 +11,9 @@ import logging
 from typing import Dict, Any, List, Optional
 
 from financial_rag.tools.core import FunctionDef
-from financial_rag.llm.caller import LLMCaller
+from financial_rag.llm.hook import bound_llm, llm_call, llm_json
 
 logger = logging.getLogger(__name__)
-
-
-# LLM 注入引用
-_report_llm_ref = {"llm": None}
-
-
-def inject_report_llm(llm):
-    """注入 LLM 实例供报告工具使用"""
-    _report_llm_ref["llm"] = llm
 
 
 def synthesize_report(
@@ -54,7 +45,7 @@ def synthesize_report(
         logger.info(f"[synthesize_report] entities 归一化: dict→list ({len(entities)} keys)")
         entities = [{"type": k, "data": v} for k, v in entities.items() if not str(k).startswith("_")]
 
-    llm = _report_llm_ref["llm"]
+    llm = bound_llm()
 
     if not sources and not metrics:
         return {"error": "无可用数据生成报告", "report": {}, "method": "none"}
@@ -80,9 +71,9 @@ def synthesize_report(
     )
 
     try:
-        caller = LLMCaller(llm)
-        report_json = caller.call_json(
+        report_json = llm_json(
             prompt,
+            llm=llm,
             system=NEWS_SYNTHESIS_SYSTEM,
             max_tokens=4096,
             temperature=0.1,
@@ -93,8 +84,9 @@ def synthesize_report(
             report_json = None
         if not report_json:
             # JSON 解析失败，用纯文本内容兜底
-            response = caller.call(
+            response = llm_call(
                 prompt,
+                llm=llm,
                 system=NEWS_SYNTHESIS_SYSTEM,
                 max_tokens=4096,
                 temperature=0.1,

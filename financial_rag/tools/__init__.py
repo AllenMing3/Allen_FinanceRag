@@ -39,7 +39,6 @@ from financial_rag.tools.extraction.extraction_tools import (
     detect_document_type,
     generate_search_queries,
     EXTRACTION_TOOLS,
-    inject_extraction_llm,
 )
 
 # 业务工具模块
@@ -51,7 +50,6 @@ from financial_rag.tools.analysis.event_impact_tools import (
     fetch_date_events,
     fetch_kline_context,
     assess_event_impact,
-    inject_event_llm,
     EVENT_IMPACT_TOOLS,
 )
 from financial_rag.tools.analysis.scoring_tools import (
@@ -64,7 +62,6 @@ from financial_rag.tools.analysis.scoring_tools import (
 from financial_rag.tools.data.kline_tools import (
     analyze_kline,
     generate_kline_analysis,
-    inject_kline_llm,
     KLINE_ANALYSIS_TOOLS,
     STOCK_MAP,
     KLINE_ANALYSIS_SYSTEM,
@@ -74,7 +71,6 @@ from financial_rag.tools.analysis.report_tools import (
     synthesize_report,
     render_analysis_markdown,
     build_fallback_report,
-    inject_report_llm,
     REPORT_TOOLS,
 )
 from financial_rag.tools.analysis.analysis_tools import (
@@ -101,13 +97,11 @@ __all__ = [
     "detect_document_type",
     "generate_search_queries",
     "EXTRACTION_TOOLS",
-    "inject_extraction_llm",
     # kline_tools
     "fetch_etf_kline_report",
     "KLINE_REPORT_TOOL",
     "analyze_kline",
     "generate_kline_analysis",
-    "inject_kline_llm",
     "KLINE_ANALYSIS_TOOLS",
     "STOCK_MAP",
     "KLINE_ANALYSIS_SYSTEM",
@@ -116,7 +110,6 @@ __all__ = [
     "synthesize_report",
     "render_analysis_markdown",
     "build_fallback_report",
-    "inject_report_llm",
     "REPORT_TOOLS",
     # scoring_tools
     "evaluate_pipeline_quality",

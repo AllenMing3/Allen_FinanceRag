@@ -8,16 +8,18 @@ import logging
 from typing import Dict, Any, Optional
 
 from financial_rag.tools.core import FunctionDef
+from financial_rag.llm.hook import bind_llm, bound_llm
 
 logger = logging.getLogger(__name__)
 
-# 依赖注入引用
-_analysis_refs = {"llm": None, "retriever": None, "kb_built": False}
+# 依赖注入引用（llm 走 llm.hook 全局绑定）
+_analysis_refs = {"retriever": None, "kb_built": False}
 
 
 def inject_analysis_deps(llm=None, retriever=None, kb_built: bool = False):
-    """注入 LLM 和 Retriever 供深度分析工具使用"""
-    _analysis_refs["llm"] = llm
+    """注入 Retriever 供深度分析工具使用；LLM 经 llm.hook 全局绑定（llm 参数保留兼容）"""
+    if llm is not None:
+        bind_llm(llm)
     _analysis_refs["retriever"] = retriever
     _analysis_refs["kb_built"] = kb_built
 
@@ -43,7 +45,7 @@ def analyze_news_deep(
         result = analyze_news_text(
             text,
             query=query,
-            llm=_analysis_refs.get("llm"),
+            llm=bound_llm(),
             retriever=_analysis_refs.get("retriever"),
             kb_built=_analysis_refs.get("kb_built", False),
             source_region=source_region,

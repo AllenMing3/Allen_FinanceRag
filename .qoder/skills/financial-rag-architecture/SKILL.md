@@ -316,7 +316,7 @@ All extraction tools use **LLM-first + regex-fallback**:
 
 ### Document Parse Tools (非文本文档解析)
 
-`tools/document_parse_tools.py` 提供两类非文本文件的解析能力，遵循与 extraction_tools 相同的闭包注入 + FunctionDef 注册模式：
+`tools/document_parse_tools.py` 提供两类非文本文件的解析能力，遵循与 extraction_tools 相同的 FunctionDef 注册 + `llm.hook` 取 LLM 模式：
 
 | Tool | 输入 | 策略 | 输出 |
 |------|------|------|------|
@@ -459,7 +459,7 @@ ReAct cycle: Think → Retrieve → Act → Observe → Judge
 | **Tools** | `tools/core.py` (FunctionRegistry+ToolExecutor+ToolCallSession), `tools/extraction_tools.py`, `tools/document_parse_tools.py`, `tools/news_tools.py`, `tools/kline_tools.py`, `tools/event_impact_tools.py`, `tools/kb_tools.py`, `tools/chunk_tools.py`, `tools/scoring_tools.py`, `tools/report_tools.py`, `tools/analysis_tools.py`, `tools/verdict_tools.py` |
 | **Guard** | `guard/reflector.py` (HallucinationGuard + ReflectionLoop) |
 | **Services** | `judge/analysis.py` (pure business logic), `evidence/persistence.py` (KB/metadata/index I/O + dedup + backup), `review/verdict.py` (verdict ledger + target resolution + hit rate) |
-| **LLM** | `llm/caller.py` (LLMCaller smart layer), `llm/dashscope_client.py`, `llm/model_router.py` |
+| **LLM** | `llm/caller.py` (LLMCaller smart layer), `llm/hook.py` (bind_llm / bound_llm + llm_call / llm_json), `llm/dashscope_client.py`, `llm/model_router.py` |
 | **Data** | `rss_fetcher.py` (news: 10jqka/Sina/EastMoney), `tushare_client.py` (K-line + financials) |
 | **Quality** | `core/scorer.py` (PipelineScoreCard), `guard/reflector.py` (HallucinationGuard) |
 | **Web** | `web.py` (FastAPI endpoints), `static/` (HTML/CSS/JS frontend) |
@@ -481,7 +481,7 @@ ReAct cycle: Think → Retrieve → Act → Observe → Judge
 
 6. **Pipeline data flow must be unidirectional**: Phase 1→2→3→4→5. Each phase reads from `PipelineResult` fields set by previous phases, never reaches back.
 
-7. **Tool callbacks must be pure functions** — no side effects on global state. Dependencies (retriever, llm) are injected via closures or `inject_*()` functions.
+7. **Tool callbacks must be pure functions** — no side effects on global state. LLM comes from the global hook (`create_financial_registry()` calls `bind_llm(llm)` once; tools read via `bound_llm()` / `llm_call` / `llm_json`, explicit `llm=` wins); retriever is injected via `inject_analysis_deps()`.
 
 8. **BM25 dl/avg_dl must be in token units** — precomputed in `_doc_token_lens`, not character count.
 

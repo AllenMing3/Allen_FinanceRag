@@ -120,6 +120,15 @@ def _force_local_retrieval(monkeypatch):
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _reset_llm_hook():
+    """每个用例前后解绑全局 LLM（llm.hook），避免跨用例污染。"""
+    from financial_rag.llm.hook import bind_llm
+    bind_llm(None)
+    yield
+    bind_llm(None)
+
+
 @pytest.fixture
 def registry():
     """Create a financial registry without LLM (regex fallback mode)"""

@@ -22,10 +22,10 @@ from typing import Dict, Any, List, Optional
 
 from financial_rag.tools.core import FunctionDef
 from financial_rag.llm.caller import (
-    LLMCaller,
     parse_json_from_text as _parse_json_from_text,
     parse_json_list_from_text as _parse_json_list_from_text,
 )
+from financial_rag.llm.hook import bound_llm, llm_json
 from financial_rag.prompts import (
     FINANCIAL_METRICS_EXTRACTION_SYSTEM,
     FINANCIAL_METRICS_EXTRACTION_PROMPT,
@@ -39,20 +39,6 @@ from financial_rag.prompts import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-# ===================== LLM 注入 (闭包模式) =====================
-
-_llm_ref = {"llm": None}
-
-
-def inject_extraction_llm(llm):
-    """注入 LLM 实例 — 由 create_financial_registry() 调用"""
-    _llm_ref["llm"] = llm
-
-
-def _get_llm():
-    return _llm_ref["llm"]
 
 
 # ===================== 通用 JSON 解析 =====================
@@ -70,10 +56,9 @@ def extract_financial_metrics(text: str) -> Dict[str, Any]:
     if not text or not text.strip():
         return {"_confidence": "none", "_error": "empty input"}
 
-    logger.info(f"[extract_financial_metrics] 入口: text={len(text)}字, llm={'yes' if _get_llm() else 'no'}")
-
     prompt_text = text[:8000]
-    llm = _get_llm()
+    llm = bound_llm()
+    logger.info(f"[extract_financial_metrics] 入口: text={len(text)}字, llm={'yes' if llm else 'no'}")
 
     # --- 主路径: LLM structured output ---
     if llm:
@@ -87,9 +72,9 @@ def extract_financial_metrics(text: str) -> Dict[str, Any]:
                 system_prompt += f"\n\n以下是错误示范，请避免：\n{few_shot_bad}"
 
             user_prompt = FINANCIAL_METRICS_EXTRACTION_PROMPT.format(text=prompt_text)
-            caller = LLMCaller(llm)
-            result = caller.call_json(
+            result = llm_json(
                 user_prompt,
+                llm=llm,
                 system=system_prompt,
                 max_tokens=1024,
                 temperature=0.0,
@@ -230,10 +215,9 @@ def extract_entities(text: str) -> Dict[str, Any]:
     if not text or not text.strip():
         return {"_confidence": "none", "_error": "empty input"}
 
-    logger.info(f"[extract_entities] 入口: text={len(text)}字, llm={'yes' if _get_llm() else 'no'}")
-
     prompt_text = text[:8000]
-    llm = _get_llm()
+    llm = bound_llm()
+    logger.info(f"[extract_entities] 入口: text={len(text)}字, llm={'yes' if llm else 'no'}")
 
     # --- 主路径: LLM ---
     if llm:
@@ -247,9 +231,9 @@ def extract_entities(text: str) -> Dict[str, Any]:
                 system_prompt += f"\n\n以下是错误示范，请避免：\n{few_shot_bad}"
 
             user_prompt = ENTITY_EXTRACTION_PROMPT.format(text=prompt_text)
-            caller = LLMCaller(llm)
-            result = caller.call_json(
+            result = llm_json(
                 user_prompt,
+                llm=llm,
                 system=system_prompt,
                 max_tokens=1024,
                 temperature=0.0,
@@ -312,7 +296,7 @@ def extract_document_metadata(text: str) -> Dict[str, str]:
         return {"_confidence": "none", "_error": "empty input"}
 
     prompt_text = text[:8000]
-    llm = _get_llm()
+    llm = bound_llm()
 
     # --- 主路径: LLM ---
     if llm:
@@ -326,9 +310,9 @@ def extract_document_metadata(text: str) -> Dict[str, str]:
                 system_prompt += f"\n\n以下是错误示范，请避免：\n{few_shot_bad}"
 
             user_prompt = METADATA_EXTRACTION_PROMPT.format(text=prompt_text)
-            caller = LLMCaller(llm)
-            result = caller.call_json(
+            result = llm_json(
                 user_prompt,
+                llm=llm,
                 system=system_prompt,
                 max_tokens=512,
                 temperature=0.0,
@@ -618,15 +602,15 @@ def compress_news_facts(text: str, llm=None) -> Dict[str, Any]:
             "dropped_reasons": [], "input_chars": len(text or ""), "input_truncated": False}
     if not text or not text.strip():
         return {**base, "_error": "empty input"}
-    llm = llm or _get_llm()
+    llm = llm or bound_llm()
     if not llm:
         return {**base, "_error": "no llm"}
     prompt_text = text[:_FACTS_INPUT_LIMIT]
     logger.info(f"[compress_news_facts] 入口: text={len(text)}字, 压缩输入={len(prompt_text)}字")
     try:
-        caller = LLMCaller(llm)
-        data = caller.call_json(
+        data = llm_json(
             NEWS_FACTS_COMPRESS_PROMPT.format(text=prompt_text),
+            llm=llm,
             system=NEWS_FACTS_COMPRESS_SYSTEM,
             max_tokens=1800, temperature=0.0,
         )

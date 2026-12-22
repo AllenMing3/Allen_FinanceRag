@@ -304,16 +304,16 @@ class ConversationManager:
         # 尝试 LLM 压缩（仅使用注入实例，不另起全局 get_llm，避免 mock/测试行为分裂）
         if llm is not None:
             try:
-                from financial_rag.llm.caller import LLMCaller
-                caller = LLMCaller(llm)
+                from financial_rag.llm.hook import llm_call
                 pair_text = "\n".join(
                     f"Q: {p['q']}\nA: {p['a'][:300]}" for p in pairs
                 )
                 if existing_summary:
                     pair_text = f"[已有摘要]\n{existing_summary}\n\n[新增轮次]\n{pair_text}"
 
-                resp = caller.call(
-                    messages=[{"role": "user", "content": pair_text}],
+                resp = llm_call(
+                    [{"role": "user", "content": pair_text}],
+                    llm=llm,
                     system=(
                         "将以下对话历史压缩为一段简洁的摘要（200字以内）。"
                         "保留关键结论、数据和用户关注点，去掉寒暄和重复内容。"

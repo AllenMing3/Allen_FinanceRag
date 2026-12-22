@@ -16,22 +16,24 @@ import time
 from typing import Any, Dict, List
 
 from financial_rag.tools.core import FunctionDef
+from financial_rag.llm.hook import bind_llm, bound_llm, llm_call
 
 logger = logging.getLogger(__name__)
 
-# 依赖注入引用（cm 在 app_state 中晚于 registry 工厂创建，需二次全量注入）
-_conv_refs: Dict[str, Any] = {"llm": None, "cm": None}
+# 依赖注入引用（cm 在 app_state 中晚于 registry 工厂创建，需二次注入）
+_conv_refs: Dict[str, Any] = {"cm": None}
 
 
 def inject_conversation_deps(llm=None, conversation_manager=None):
-    """注入 LLM / ConversationManager 供追问工具使用
+    """注入 ConversationManager 供追问工具使用；LLM 由 llm.hook 全局绑定。
 
+    llm 参数保留兼容：非 None 时同步全局绑定。
     None 不清空既有注入：create_financial_registry 每次请求重建都会调
-    inject_conversation_deps(llm=llm)，若清 cm 会把 app_state 注入的
+    inject_conversation_deps，若清 cm 会把 app_state 注入的
     ConversationManager 冲成 None，追问必报「未初始化」。
     """
     if llm is not None:
-        _conv_refs["llm"] = llm
+        bind_llm(llm)
     if conversation_manager is not None:
         _conv_refs["cm"] = conversation_manager
 
@@ -113,7 +115,6 @@ def answer_followup(session_id: str, message: str) -> Dict[str, Any]:
 
 
 def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]:
-    from financial_rag.llm.caller import LLMCaller
     from financial_rag.prompts import FOLLOWUP_ANSWER_SYSTEM
 
     t0 = time.time()
@@ -121,7 +122,7 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
     # 1. 用户消息先落盘
     cm.add_message(session_id, "user", message)
 
-    llm = _conv_refs.get("llm")
+    llm = bound_llm()
     if llm is None:
         err = "追问需要 LLM（未配置 DASHSCOPE_API_KEY）"
         # 错误也落盘：档案与 UI 一致，不留悬空 user 问句
@@ -143,8 +144,8 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
     )
     messages = cm._build_messages(session, message, llm=llm)
     try:
-        resp = LLMCaller(llm).call(messages=messages, system=system,
-                                   max_tokens=1024, temperature=0.3)
+        resp = llm_call(messages, llm=llm, system=system,
+                        max_tokens=1024, temperature=0.3)
         answer = resp.content
     except Exception as e:
         logger.error(f"[followup] LLM 失败: {e}")

@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 import pandas as pd
 
 from financial_rag.tools.core import FunctionDef
-from financial_rag.llm.caller import LLMCaller
+from financial_rag.llm.hook import bound_llm, llm_call, llm_json
 
 logger = logging.getLogger(__name__)
 
@@ -285,12 +285,12 @@ def _extract_kline_params(llm, query: str, default_days: int = 30) -> tuple:
         return keyword, lookback_days
 
     try:
-        caller = LLMCaller(llm)
-        parsed = caller.call_json(
+        parsed = llm_json(
             f"从用户查询中提取两个信息：\n"
             f"1. keyword: ETF主题关键词（如 人工智能、芯片、半导体、新能源，只输出一个词）\n"
             f"2. days: 回溯天数数字（如 30、60、90，没有则默认30）\n\n"
             f"用户查询: {query}",
+            llm=llm,
             system=(
                 "你是参数提取助手。只输出合法 JSON，格式为 "
                 '{"keyword":"xx","days":30}。不要添加任何其他文字。'
@@ -332,10 +332,10 @@ def _generate_analysis(llm, data: Dict) -> str:
             f"MA5: {stats.get('ma5')}, MA10: {stats.get('ma10')}\n"
             f"上涨天数: {stats.get('up_days')}, 下跌天数: {stats.get('down_days')}"
         )
-        caller = LLMCaller(llm)
-        resp = caller.call(
+        resp = llm_call(
             f"以下是该标的近期的 K 线数据统计，请用200字以内做简要技术分析，"
             f"包括趋势判断、支撑/压力位、短期展望：\n\n{stats_str}",
+            llm=llm,
             system=(
                 "你是专业的金融技术分析师。基于提供的K线数据做客观技术分析，"
                 "不要编造数据，只做基于现有数据的判断。"
@@ -510,13 +510,8 @@ def analyze_kline(ts_code: str, days: int = 60, period: str = "daily") -> Dict:
     }
 
 
-# LLM 注入引用
-_kline_llm_ref = {"llm": None}
+# LLM 由 llm.hook 全局绑定
 
-
-def inject_kline_llm(llm):
-    """注入 LLM 实例供 K 线分析工具使用"""
-    _kline_llm_ref["llm"] = llm
 
 
 def generate_kline_analysis(
@@ -533,7 +528,7 @@ def generate_kline_analysis(
         stats: 基础统计数据 (来自 analyze_kline)
         indicators: 技术指标数据 (来自 analyze_kline)
     """
-    llm = _kline_llm_ref["llm"]
+    llm = bound_llm()
     stats = stats or {}
     indicators = indicators or {}
 
@@ -589,9 +584,9 @@ def generate_kline_analysis(
     )
 
     try:
-        caller = LLMCaller(llm)
-        response = caller.call(
-            messages=prompt,
+        response = llm_call(
+            prompt,
+            llm=llm,
             system=KLINE_ANALYSIS_SYSTEM,
             max_tokens=800,
             temperature=0.3,
