@@ -218,3 +218,10 @@ class TestHotNewsClassifyPrompt:
         for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason"):
             assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
         assert "逐字" in tpl
+
+    def test_region_cross_border_rule(self):
+        """跨境事件按更直接被冲击方归地域：对华出口管制直接冲击国内产业链 → domestic。"""
+        tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
+        assert "对华出口管制" in tpl
+        assert "更直接受影响的一方" in tpl
+        assert "出口管制现代化法案" in tpl

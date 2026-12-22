@@ -1256,7 +1256,7 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 对每条候选输出（字段名必须一致）：
 - id: 原样返回输入 id
 - is_ai: bool，是否属于 AI/芯片/算力/半导体/大模型产业链方向的产业事件（见 <scope>）；泛宏观、消费、传统行业且不涉及该产业链，或仅当日市场表现/交易行为 → false
-- region: domestic（国内主体/国内政策/国内公司）或 international（海外主体/海外政策/海外公司）；跨境的判更直接受影响的一方，难以区分时归 international
+- region: domestic（国内主体/国内政策/国内公司；或直接冲击国内产业链/国内公司的跨境事件——对华出口管制、实体清单、制裁、加征关税、外国政府限制中国公司）或 international（海外主体/海外政策/海外公司；或影响海外公司/全球行业总量的事件——投行调查、海外监管、海外公司裁员或流量变化）；跨境的判更直接受影响的一方，难以区分时归 international
 - sentiment: bullish（利好）/ bearish（利空）/ neutral（多空真正对冲或方向确实不可判）；方向明确就要敢判，不要用 neutral 逃避
 - strength: 1-5 的整数（5=板块级重大冲击，3=行业级明确方向，1=轻微单公司消息）
 - terms: 1-3 个决定本条方向与强度的关键主体/要素词，必须逐字出现在给定的标题或摘要里，不改写不概括
@@ -1274,6 +1274,7 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 错误示范3：漏掉输入里某个 id → 不及格。items 必须覆盖每一个 id
 错误示范4：「美股开盘：美股三大指数涨跌不一，纳指涨1.05%，英伟达涨2.47%，超威半导体涨6.45%」→ 判 is_ai=true/bullish → 不及格。纯盘面播报无产业事件，is_ai 必须 false
 错误示范5：「昔日6连板华为算力概念股，遭两大游资同时抛售，今日跌停」→ 判 is_ai=true/bearish → 不及格。个股交易行为/市场表现无产业事件，is_ai 必须 false
+错误示范6：「中国半导体行业协会就美国《出口管制现代化法案》发表声明，呼吁业界同仁不要再抱有任何幻想」→ 判 region=international → 不及格。对华出口管制直接冲击国内半导体产业链，更直接受影响的一方在国内，region 必须 domestic
 </negative_examples>
 
 输出 JSON：{"items": [{"id": 1, "is_ai": true, "region": "domestic", "sentiment": "bullish", "strength": 4, "terms": ["原文逐字词"], "reason": "一句话依据"}]}"""
