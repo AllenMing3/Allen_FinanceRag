@@ -83,7 +83,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 │ services/lexicon · calibration  词表与数值口径配置                │
 │ services/data_layer 数据层清单 / 数据流 / 一致性巡检（只读）       │
 │ guard/ L1-L4 护栏 · llm/ DashScope · prompts/ · observability/   │
-│ retrievers/ 检索资产（保留） · eval/ 离线尺子 · datasources/       │
+│ retrievers/ 词典 + 证据组装 · datasources/                  │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -100,8 +100,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `guard/` | `service.py`（ReliabilityService 统一入口）· `reflector.py`（引擎）· `rule_layers.py`（L1-L4）· `serializer.py` |
 | `llm/` | `dashscope_client.py` · `caller.py`（重试 / 缓存 / JSON 解析） |
 | `prompts/` | 全系统 prompt 唯一来源（`domain.py` + 门面） |
-| `retrievers/` | 混合检索资产（BM25 + Chroma + RRF + Rerank + 词典 / 预处理），当前无 Web 入口 |
-| `eval/` | 离线质量尺子（output_runner / ai_analysis / backflow / golden） |
+| `retrievers/` | 词典注册（dictionaries / dictionary_registry）+ grounding 组装（context_builder）；混合检索主链路已移除 |
 | `datasources/` | 外部数据源封装：rss_fetcher（热闻来源）、tushare_client（K 线）、mock_data（兜底） |
 
 ### 2.3 业务通路图
@@ -445,26 +444,17 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 
 纯加层、零侵入只读巡检：`STORE_REGISTRY`（存储归属 / 路径 / 可否再生 / 重建来源）+ `FLOW_MAP`（基于真实写入调用链的「操作 → 落库」数据流）+ `inspect_live_state` + `consistency_check`。硬约束：严格只读（SQLite 用 `mode=ro` 打开）不写任何文件、不触发重建，独立于 `app_state._state`，服务启动前也可用；路径运行时从 config 派生。`GET /api/data-layer` 返回全量，前端正文只展示金融真相源与行情登记，其余收进「基建与索引」折叠。
 
-### 7.7 `retrievers/`（辅助检索资产）
+### 7.7 `retrievers/`（词典与证据组装，混合检索已移除）
 
-HybridRetriever = BM25（SQLite FTS5 增量）+ Chroma 向量 + RRF 融合（bm25 / vector 权重各 0.5，不从磁盘索引恢复）+ qwen3-rerank + 查询扩展（`synonym_lookup` 205 词条 / `concept_map` 35 概念映射）+ 质量门控（rerank 分低于阈值拦截）。
-`TextChunker` 按 doc_type 选策略（news 500 无重叠 / 财报研报 1500+100 / 概念 1000+80）；`metadata.py` 定义 DocMetadata schema + Chroma 白名单；`context_builder.py` 统一 grounding 组装（同一份同时供 LLM 与 Guard 打分，产出 ContextAssemblyTrace）；`embedding_cache.py` 按全文 MD5 做键。
-**当前定位**：Web 不再实例化 retriever，无 Web 入口；资产保留备用，零命中弃权逻辑不变。
+2026-12 移除混合检索主链路（BM25 / Chroma 向量 / RRF 融合 / Rerank / 切分 / 预处理 / 索引持久化）。目录仅保留现役通路仍在消费的 3 个模块：`dictionaries.py` + `dictionary_registry.py`（领域词典注册中心：Guard 分词、研判标的解析、数据层巡检在用，加载时合并 `data/dictionaries/*.json`）、`context_builder.py`（证据 grounding 统一组装，同一份同时供 LLM 与 Guard 打分，产出 ContextAssemblyTrace；追问通路在用）。
 
 ### 7.8 `llm/` · `prompts/` · `observability/`
 
 - **llm/**：`DashScopeLLM` + `LLMCaller`（重试 / 缓存 / JSON 平衡括号解析）。主模型 `qwen3.8-flash`（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`）。Chat 走 OpenAI 兼容端点（httpx，`enable_thinking` 默认关，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）；Embedding / Rerank / 图片理解仍走原生 SDK 端点。
 - **prompts/**：全系统 LLM prompt 唯一来源，内容在 `domain.py`，`__init__.py` 门面保证 `from financial_rag.prompts import X` 不变；占位符与输出 schema 由 `tests/test_prompts_contract.py` 锁定。含 `EVENT_REASONING_FRAMEWORK` / `NEXT_NODE_PLAYBOOK` / `TERMINAL_PLAYBOOK` 三套按事件类型渲染的常识清单（常识候选非事实，禁编造日期）。
-- **observability/**：`tracing.observe_span` 收口 Phoenix/OpenInference 埋点（默认关闭走 no-op，未装 OTLP 导出器不报错）；覆盖 LLM、检索、embedding/rerank；挂载在 `core/factory.setup_environment`；Phoenix 隔离在独立 `.venv-obs`。
+- **observability/**：`tracing.observe_span` 收口 Phoenix/OpenInference 埋点（默认关闭走 no-op，未装 OTLP 导出器不报错）；覆盖 LLM、embedding/rerank；挂载在 `core/factory.setup_environment`；Phoenix 隔离在独立 `.venv-obs`。
 
-### 7.9 `eval/`（离线质量尺子，不进运行时路径）
-
-- L2 输出规则指标（`output_runner.py`：多模板 golden + 区分度 + per-case 关键用例锁）
-- AI 预分析（`ai_analysis.py`：`--ai-analysis` 后 digest 压缩报告喂 LLM 产出结论 / 根因 / 下一步，失败仅告警不改退出码）
-- bad-case 回流（`backflow.py`）
-- Web「质量评估」页签当前为示例数据（mock），渲染器与数据源解耦。
-
-### 7.10 `datasources/`
+### 7.9 `datasources/`
 
 `rss_fetcher`（AI/科技媒体 RSS 热门源 + 同花顺 / 新浪 / 东财新闻供事件检索）+ `tushare_client`（K 线 / 技术指标 / 标的搜索）+ `mock_data`（无 Key / 无权限兜底，显式标 `data_source`）。
 
@@ -532,13 +522,12 @@ python -m financial_rag.main web          # http://127.0.0.1:8000（默认命令
 ### 10.3 测试与评估
 
 ```cmd
-pytest -q                                 # 341 用例 / 20 个测试文件，离线
+pytest -q                                 # 277 用例 / 16 个测试文件，离线
 pytest -m critical -q                     # P0 命脉快跑（重要性维度，与执行形态正交）
-python -m financial_rag.eval.output_runner [--ai-analysis]   # L2 输出评估 + 基线锁
 ```
 
 - **用例分级**（`pytest.ini`）：执行形态 `unit` / `integration` / `regression` / `eval` / `slow`，重要性 `critical`；`--strict-markers` + `tests/conftest.py` 收集期门禁（每个用例必须带至少一个执行形态 marker）。
-- **Mock 约定**：只 mock 数据源 API（Tushare / RSS / 指数行情）；conftest autouse fixture `_force_local_retrieval` 删除 `DASHSCOPE_API_KEY`，强制检索走本地（BM25 + Jaccard），保证确定性、离线、可复现。LLM / Embedding / Rerank 仅在测试显式调用时才真实。
+- **Mock 约定**：只 mock 数据源 API（Tushare / RSS / 指数行情）；conftest autouse fixture `_force_local_retrieval` 删除 `DASHSCOPE_API_KEY`，避免误触真实 API，保证确定性、离线、可复现。LLM / Embedding / Rerank 仅在测试显式调用时才真实。
 - **契约锁**：prompt 占位符与输出 schema 由 `tests/test_prompts_contract.py` 钉死；台账口径由 `tests/test_verdict_ledger.py` 钉死；幅度语义由 `tests/test_judgment_magnitude.py` 钉死。
 - **迭代期约定**：不把全量 `pytest` 当改动门禁；需要验证时对正在改的通路做轻量探针（导入 / 冒烟 + 一次性端到端探针）。
 
@@ -563,5 +552,5 @@ python -m financial_rag.eval.output_runner [--ai-analysis]   # L2 输出评估 +
 
 ### P2 — 历史债（明确降级，不阻塞业务）
 7. `orchestrator.history` 无界增长；tool call ID 秒级时间戳会撞。
-8. **测试端到端对齐**：当前 341 用例按模块组织，仍待按业务通路对齐端到端。
+8. **测试端到端对齐**：当前 277 用例按模块组织，仍待按业务通路对齐端到端。
 9. **已清理项（2026-12 留档）**：死代码模块与 20 个僵尸注册工具（46→26）已删除；旧「数据管理」「智能查询」页签、5 阶段 Pipeline 与旧 CLI 子命令已下线（见 §1.3）。

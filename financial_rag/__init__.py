@@ -30,7 +30,6 @@ from financial_rag.core import (
 from financial_rag.agents import (
     IngestionAgent, AnalysisAgent, ScoringAgent,
 )
-from financial_rag.retrievers import HybridRetriever, jieba_tokenizer
 from financial_rag.tools import (
     FunctionRegistry, FunctionDef, ToolExecutor, ToolCallSession,
     ToolCallStats, ToolCallResult, ToolCallRequest,
@@ -58,8 +57,6 @@ __all__ = [
     "PipelineScoreCard", "StageScore", "ScoreGrade", "create_scorecard",
     # Agents
     "IngestionAgent", "AnalysisAgent", "ScoringAgent",
-    # Retrievers
-    "HybridRetriever", "jieba_tokenizer",
     # Function Registry & Tool Calling
     "FunctionRegistry", "FunctionDef", "ToolExecutor", "ToolCallSession",
     "ToolCallStats", "ToolCallResult", "ToolCallRequest",

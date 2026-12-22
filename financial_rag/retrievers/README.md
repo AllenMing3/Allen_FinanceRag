@@ -1,48 +1,10 @@
-# 检索模块 — 文件职责说明
+# retrievers — 保留文件职责说明
 
-## 两条主链路
+混合检索主链路（BM25 / Chroma / 切分 / 融合 / 过滤 / 索引持久化 / 预处理）已于 2026-12 随旧检索通路整体移除。
+本目录仅保留现役通路仍在消费的 3 个模块：
 
-**入库**：文档 → 清洗 → 切分 → Embedding → 存储
-**检索**：Query → 解析 → BM25+Vector → 融合 → 精排 → 过滤 → 门控
-
----
-
-## 文件清单
-
-| 文件 | 干什么 |
-|------|--------|
-| `factory.py` | **装配入口**。所有零件在这组装，改配置看这里 |
-| `hybrid_engine.py` | **调度中心**。编排入库和检索两条链路的执行顺序 |
-| `preprocessor.py` | 入库第1步：文本清洗、相关性门控、文档类型分类 |
-| `metadata.py` | 入库第2步：正则抽取 company/publish_date/sector |
-| `chunker.py` | 入库第3步：按 doc_type 切分（<500字不切，长文按段落） |
-| `embedding_cache.py` | 入库第4步：调 Embedding API，带本地缓存避免重复调用 |
-| `vector_engine.py` | 入库第5步：向量写入 ChromaDB |
-| `bm25_engine.py` | 关键词检索引擎（入库时建索引，检索时查询） |
-| `query_parser.py` | 检索第1步：解析 query（关键词/日期/同义词扩展） |
-| `fusion.py` | 检索第2步：BM25 + Vector 结果 RRF 融合 |
-| `filters.py` | 检索第3步：按 metadata 过滤（日期/类型等） |
-| `context_builder.py` | 检索第4步：召回结果 → grounding 统一组装（同一份供 LLM + Guard，保真率可观测） |
-| `dictionaries.py` | 词典数据（股票/金融术语/行业/停用词） |
-| `dictionary_registry.py` | 词典注册中心，统一管理多词典加载 |
-| `persistence.py` | 索引持久化（save/load 到磁盘） |
-
----
-
-## 调度顺序（在 hybrid_engine.py 里）
-
-```
-入库: index() / add()
-  → chunker.split_documents()
-  → bm25.build()
-  → embedding_cache.embed_documents()
-  → vector_engine.add()
-
-检索: search()
-  → query_parser.parse()
-  → bm25.search() + vector_engine.search()  (并发)
-  → fusion.rrf_fusion()
-  → reranker.rerank()
-  → filters.apply_filters()
-  → 质量门控 (rerank_score < 0.15 → 拦截)
-```
+| 文件 | 干什么 | 消费方 |
+|------|--------|--------|
+| `dictionaries.py` | 领域词典数据（股票映射 / 金融术语 / 行业词 / 同义词 / 概念关联），加载时合并 `data/dictionaries/*.json` | ingestion_scorer、dictionary_registry |
+| `dictionary_registry.py` | 词典注册中心（内置 + 外部 JSON 热扩展，向 jieba 注入领域词） | guard/rule_layers、services/judgment/assets、services/data_layer |
+| `context_builder.py` | 证据 grounding 统一组装（同一份同时供 LLM 与 Guard 打分，产出 ContextAssemblyTrace） | tools/analysis/conversation_tools |

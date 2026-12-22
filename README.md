@@ -6,10 +6,10 @@
 历史同类研判回流为下一次判断的实证佐证。
 
 ![Python](https://img.shields.io/badge/python-3.11-blue)
-![Tests](https://img.shields.io/badge/tests-341%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-277%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-gray)
 
-> 不是知识库问答工具。研判主体是**自研评判规则 + LLM**（80%），知识库只作**辅助证据源**（20% 权重，零命中弃权；当前无 Web 入口，检索引擎资产保留备用）。只有通过**重大性硬门槛**（40 分）的新闻才给指数幅度并建档；小新闻只给方向与简析，但会记入「拦截观察」，到期用真实行情检验拦截是否精准。
+> 不是知识库问答工具。研判主体是**自研评判规则 + LLM**（80%），知识库只作**辅助证据源**（20% 权重，零命中弃权；当前无 Web 入口）。只有通过**重大性硬门槛**（40 分）的新闻才给指数幅度并建档；小新闻只给方向与简析，但会记入「拦截观察」，到期用真实行情检验拦截是否精准。
 
 ---
 
@@ -36,7 +36,7 @@
 | 核心研判 | **研判复盘** | 台账列表 + 到期提醒 + 机器自动裁决 / 人工裁决与改判 + 改窗口 + 事件链补链 + 废弃恢复 + 统计面板（命中率 / 幅度 / 里程碑 / 手段 / 地域） |
 | 核心研判 | **时间线** | 已建档研判的科创50 点位走势、锚点收盘 × 预期幅度换算的目标点位带、里程碑旗标、事件链合成、成交量副图；滚轮缩放、拖拽平移、悬停读值、导出/复制 SVG；不画当日涨跌幅 |
 | 数据 | **数据层** | 行情 / 研判 / 拦截 / 新闻 / 词典五类金融真相源与数据流；行情每日登记（唯一写入口）与「自动同步最新」；基建与索引收进折叠（只读巡检） |
-| 支撑工具 | **质量评估** | 离线体检 + AI 预分析（Web 页签当前为示例数据，真实评估走 eval CLI） |
+| 支撑工具 | **质量评估** | 离线体检 + AI 预分析（Web 页签当前为示例数据） |
 | 支撑工具 | **系统概览** | 架构与当前能力一页总览：动态统计、核心研判通路、Agent-Tool 映射、研判实证闭环 |
 
 ## 口径与诚实边界
@@ -137,7 +137,6 @@ services：judgment 评判 · verdict 台账 · intercept 拦截观察 · analys
 | 后端 | FastAPI + uvicorn；重端点同步 def 进线程池，orchestrator 每请求新建 |
 | 前端 | Vue 3 CDN + 原生 JS ES Modules（14 个模块，含 chain.js / az_trend.js，无构建步骤）+ 暗色主题 |
 | LLM | DashScope Qwen（默认 `qwen3.8-flash`，`LLM_MODEL` 可覆盖）· text-embedding-v3 · qwen3-rerank |
-| 检索（保留资产，当前无 Web 入口） | BM25（SQLite FTS5）+ ChromaDB 向量 + RRF 融合 + qwen3-rerank + 查询扩展 + 质量门控 |
 | 行情与新闻源 | 腾讯公开日线（自动同步，非实时）· 量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News（热门四选 RSS）· Tushare（无权限自动回落） |
 | 可观测性（可选，默认关闭） | Arize Phoenix（OpenInference / OTel，独立 `.venv-obs` + OTLP 外推） |
 | 依赖管理 | uv + `pyproject.toml`（单一真相源）+ `uv.lock`（可复现） |
@@ -147,22 +146,20 @@ services：judgment 评判 · verdict 台账 · intercept 拦截观察 · analys
 **V1.0 · 活跃开发中**：功能与体验优先，测试作为质量保障安全网。
 
 - 主链路是「新闻 → 终局研判 → 到期裁决 → 复盘迭代」闭环。
-- 质量用测试度量：**341 个离线测试 / 20 个测试文件**（无需 API key）钉住已修复的回归。
+- 质量用测试度量：**277 个离线测试 / 16 个测试文件**（无需 API key）钉住已修复的回归。
 - CI 门禁当前手动触发（`workflow_dispatch`）。
-- 2026-12 已下线旧「数据管理」「智能查询」页签及其后端、5 阶段 Pipeline 与旧 CLI 子命令（仅保留 `web` 入口）；检索引擎资产保留备用。
+- 2026-12 已下线旧「数据管理」「智能查询」页签及其后端、5 阶段 Pipeline 与旧 CLI 子命令（仅保留 `web` 入口）；混合检索引擎（BM25/Chroma/RRF）与离线评估（`eval/`）同期移除。
 
 ## 开发与测试
 
 ```bash
-python -m pytest tests/ -q          # 341 passed，离线，无需 API key
-python -m pytest -m critical -q     # P0 命脉快跑：静默正确性 / 防幻觉 / 主链 / 评估尺子 / 回归锁
-python -m financial_rag.eval.output_runner          # L2 输出评估：质量指标 + 区分度 + 基线锁
-# 评估 CLI 可加 --ai-analysis：LLM 预分析报告（结论 / 证据 / 根因 / 下一步，需 API key，不改退出码）
+python -m pytest tests/ -q          # 277 passed，离线，无需 API key
+python -m pytest -m critical -q     # P0 命脉快跑：静默正确性 / 防幻觉 / 主链 / 回归锁
 ```
 
 用例双维分级：**重要性**（critical 命脉 / 普通）× **执行形态**（unit / integration / regression / eval），收集期门禁强制每个用例带执行形态标记（见 `pytest.ini`）。
 
-测试按能力模块组织；只 mock 数据源 API，检索被强制离线（BM25 + Jaccard）保证确定性；LLM / embedding / rerank 仅在测试显式调用时才真实。
+测试按能力模块组织；只 mock 数据源 API，conftest 删除 `DASHSCOPE_API_KEY` 避免误触真实 API；LLM / embedding / rerank 仅在测试显式调用时才真实。
 
 依赖用 [uv](https://docs.astral.sh/uv/) 管理，`pyproject.toml` 是单一真相源：
 

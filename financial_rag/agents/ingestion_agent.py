@@ -238,35 +238,15 @@ class IngestionAgent(BaseAgent):
         从纯文本摄取。
 
         处理流程：
-        1. 清洗文本 (TextPreprocessor)
-        2. 相关性门控 (RelevanceGate)
-        3. 文档分类 (DocTypeClassifier)
-        4. 调用 extract_document_metadata 工具补充元数据
-        5. LLM 补充 doc_type (仅当分类器置信度低时)
+        1. 调用 extract_document_metadata 工具补充元数据
+        2. 缺 doc_type 时调 detect_document_type 工具兜底
         """
         if not text or not text.strip():
             return []
 
-        # 1. 清洗文本
-        text = self._clean_text(text)
+        text = text.strip()
 
-        # 2. 相关性门控
-        from financial_rag.retrievers.preprocessor import RelevanceGate, DocTypeClassifier
-        gate = RelevanceGate()
-        passed, reason, kw_count = gate.check(text)
-        if not passed:
-            return [{"text": text, "meta": {
-                "_rejected": True, "_reject_reason": reason,
-                "_keyword_count": kw_count,
-            }}]
-
-        # 3. 文档分类 (快速，无 LLM)
-        classifier = DocTypeClassifier()
-        classify_result = classifier.classify(text)
-        doc_type = classify_result["doc_type"]
-        doc_type_confidence = classify_result["confidence"]
-
-        # 4. 调用工具提取元数据
+        # 1. 调用工具提取元数据
         metadata = {}
         try:
             metadata = self.call_tool("extract_document_metadata", text=text)
@@ -274,29 +254,16 @@ class IngestionAgent(BaseAgent):
             logger.warning(f"[IngestionAgent] metadata extraction failed: {e}")
             metadata = {"_confidence": "none", "_extraction_error": str(e)}
 
-        # 5. 补充 doc_type (分类器结果优先，LLM 仅当兑底)
+        # 2. 缺 doc_type 时调用工具兜底
         if not metadata.get("doc_type"):
-            if doc_type != "other" and doc_type_confidence >= 0.5:
-                metadata["doc_type"] = doc_type
-            else:
-                try:
-                    llm_type = self.call_tool("detect_document_type", text=text)
-                    metadata["doc_type"] = llm_type
-                except RuntimeError:
-                    metadata["doc_type"] = doc_type  # 分类器结果兑底
+            try:
+                metadata["doc_type"] = self.call_tool("detect_document_type", text=text)
+            except RuntimeError:
+                metadata["doc_type"] = "other"
 
-        # 补充分类信息
         metadata["text_length"] = len(text)
-        metadata["_classify"] = classify_result
-        metadata["_relevance_keywords"] = kw_count
 
         return [{"text": text, "meta": metadata}]
-
-    def _clean_text(self, text: str) -> str:
-        """清洗文本：委托给 TextPreprocessor"""
-        from financial_rag.retrievers.preprocessor import TextPreprocessor
-        preprocessor = TextPreprocessor()
-        return preprocessor.process(text)
 
     # ===================== 目录批量摄取 =====================
 
