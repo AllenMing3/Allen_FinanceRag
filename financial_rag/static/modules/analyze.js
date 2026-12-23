@@ -115,7 +115,7 @@ export const AnalyzePanel = {
     const newsError = ref('');
 
     // AI/芯片热门四条：国内/国际 × 利好/利空 各 1 条，点卡片自动填入
-    const hot = reactive({ loading: false, error: '', slots: [], date: '', window: '' });
+    const hot = reactive({ loading: false, error: '', slots: [], gray: [], date: '', window: '' });
     const hotPickKey = ref('');
     // 新闻源接口只返回平台概要（非全文）：记录本次填入的概要，提示用户补全原文
     const hotFill = ref(null);   // { key, url, chars, source, label }
@@ -184,12 +184,14 @@ export const AnalyzePanel = {
       try {
         const d = await apiGet('/api/analyze/hot-quad' + (hot.slots.length ? '?refresh=1' : ''));
         hot.slots = d.slots || [];
+        hot.gray = d.gray || [];
         hot.date = d.date || '';
         hot.window = d.window || '';
         hotPickKey.value = '';
         const hit = hot.slots.filter((s) => s.item).length;
-        if (hit) toast(`已抓到 AI/芯片 热门 ${hit}/4 条，点卡片填入`, 'success');
-        else toast('今天暂未抓到 AI/芯片方向达标的四条，可稍后重试或直接粘贴新闻', 'warning');
+        const grayTip = hot.gray.length ? ` · 灰区待观察 ${hot.gray.length} 条（不占槽）` : '';
+        if (hit) toast(`已抓到 AI/芯片 热门 ${hit}/4 条${grayTip}，点卡片填入`, 'success');
+        else toast(`今天暂未抓到 AI/芯片方向达标的四条${grayTip}，可稍后重试或直接粘贴新闻`, 'warning');
       } catch (e) {
         hot.error = e.message;
         toast('抓取热门新闻失败: ' + e.message, 'error');
@@ -612,6 +614,25 @@ export const AnalyzePanel = {
                 </span>
               </template>
               <span v-else class="az-hot-none">{{ s.reason }}</span>
+            </div>
+          </div>
+          <div v-if="hot.gray.length" class="az-hot-gray">
+            <div class="az-hot-gray-head">
+              <strong>🟡 灰区待观察（{{ hot.gray.length }} 条）</strong>
+              <span>方向不可判（neutral）或低置信（low）的 AI/芯片候选，按口径不占上方 4 槽（宁空槽不塞假判），仅供人工回看</span>
+            </div>
+            <div v-for="(g, gi) in hot.gray" :key="'gray-' + gi" class="az-hot-gray-item">
+              <div class="az-hot-gray-row">
+                <span class="az-hot-gray-why">{{ g.gray_reason }}</span>
+                <span class="az-hot-gray-conf" :class="g.confidence">confidence: {{ g.confidence || '—' }}</span>
+                <span class="az-hot-gray-meta">{{ g.region === 'domestic' ? '国内' : '国际' }} · {{ dirLabel(g.sentiment) }} · {{ g.source }} · {{ (g.publish_time || '').slice(5, 16) }}</span>
+                <a v-if="g.url" class="az-hot-origin" :href="g.url" target="_blank" rel="noopener noreferrer">原文 ↗</a>
+              </div>
+              <div class="az-hot-gray-title">{{ g.title }}</div>
+              <div v-if="g.terms && g.terms.length" class="az-hot-gray-terms">
+                <span class="az-hot-term-label">terms</span>
+                <span v-for="(t, ti) in g.terms" :key="ti" class="az-hot-term">{{ t }}</span>
+              </div>
             </div>
           </div>
         </div>

@@ -159,6 +159,50 @@
 .az-hot-fill-note b { color: var(--text); }
 .az-hot-fill-note .az-hot-origin { margin-left: 4px; }
 
+/* ── 灰区待观察（neutral / low 置信候选不占 4 槽，仅透出供回看）── */
+.az-hot-gray {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px dashed var(--border-hover);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-sm);
+}
+.az-hot-gray-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: var(--fs-1); color: var(--text3); line-height: 1.6; }
+.az-hot-gray-head strong { font-size: var(--fs-2); color: var(--text2); font-weight: 600; }
+.az-hot-gray-item { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.az-hot-gray-head + .az-hot-gray-item { margin-top: 8px; padding-top: 0; border-top: none; }
+.az-hot-gray-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--fs-1); }
+.az-hot-gray-why {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--warn);
+  background: rgba(245, 158, 11, .12);
+  border: 1px solid rgba(245, 158, 11, .4);
+}
+.az-hot-gray-conf {
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: ui-monospace, monospace;
+  color: var(--text2);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+}
+.az-hot-gray-conf.low { color: var(--warn); border-color: rgba(245, 158, 11, .4); }
+.az-hot-gray-conf.high { color: var(--ok); }
+.az-hot-gray-meta { flex: 1; min-width: 0; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.az-hot-gray-title { margin-top: 4px; font-size: var(--fs-2); font-weight: 600; line-height: 1.5; color: var(--text); }
+.az-hot-gray-terms { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 4px; font-size: var(--fs-1); }
+.az-hot-term-label { color: var(--text3); }
+.az-hot-term {
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text2);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+}
+
 /* ── 结果区入口 ── */
 .az-result { margin-top: 4px; scroll-margin-top: 12px; }
 @keyframes azRise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
