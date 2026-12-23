@@ -240,9 +240,9 @@ graph TD
 
 `pick_news/hot_news.py` 生成当天 AI / 芯片方向 × 国内/国际 × 利好/利空的 2×2 候选（每槽 1 条）：
 
-- **数据源**：AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News，见 `rss_fetcher.AI_FEEDS`）；2026-12 换源，不再从同花顺（接口 403）/ 新浪（泛财经）/ 东财（ETF 盘面噪声）取热门候选；缓存 10 分钟；`?refresh=1` 强制重抓。
-- **筛选**：当天发布优先（当天池不足回退近 24 小时并标注 `window`）；**先做市场表现类新闻过滤**（盘面播报 / 指数涨跌 / 个股涨跌停连板 / 资金流向等无产业增量；含产业事件词则保留）；同事件按标题 bigram 包含度聚类，选槽时避免同一事件占两槽。
-- **分类**：候选聚类分批交 LLM 语义判断方向 / 地域 / 情绪强度 / **置信度**与关键要素（prompt 用原则 + 锚例，不再靠关键词清单）；规则词典（`data/dictionaries/lexicon.json` 经 `shared/lexicon.py`）只做 LLM 缺失 / 失败兜底。跨境事件按更直接受影响的一方归地域（对华出口管制 / 实体清单 / 制裁 / 关税直接冲击国内产业链 → domestic；投行调查 / 海外监管 / 海外公司裁员等 → international）；兜底词典同样把国际投行与机构（巴克莱 / 高盛 / 摩根大通等）归 international，避免伪「国内·利空」。
+- **数据源**（2026-12-23 改）：主源为 **LLM 联网搜索**——不走 RSS 接口，而是调 DashScope 原生生成端点（`DashScopeLLM.web_search`，模型 `qwen-plus-latest`）的 `search_info.search_results` 拿 4 条定向 query（国内政策/海外管制与利空/大模型与算力/存储与代工）的真实 `url`/`title`/`site_name` 候选池；过滤黑名单站点（微博/B 站/抖音等）、聚合页标题（小时报/早报/汇总…）、站点首页与畸形链接，同链/同题去重后并发抓原文页 `<meta>` description 与发布时间做丰富（反爬/超时回落标题+抓取时刻，最多 16 条）。不用兼容端点 `enable_search`（只回正文不返来源，模型自报 url 会编造）。LLM 不可用/搜索失败/无有效条目时回落 AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News，见 `rss_fetcher.AI_FEEDS`）；不再从同花顺（接口 403）/ 新浪（泛财经）/ 东财（ETF 盘面噪声）跑热门候选；缓存 10 分钟；`?refresh=1` 强制重抓。
+- **筛选**：当天发布优先（当天池不足回退近 24 小时并标注 `window`）；**先做市场表现类新闻过滤**（盘面播报 / 指数涨跌 / 个股涨跌停连板 / 资金流向等无产业增量；含产业事件词则保留）；同事件按标题 bigram 包含度聚类；选槽时同一事件最多占 1 槽（标题 bigram 相似 或 LLM 给的 `event` 事件归并名相同都算同事件，防止多家媒体/不同角度报道同一件事占多个槽）。
+- **分类**：候选聚类分批交 LLM 语义判断方向 / 地域 / 情绪强度 / **置信度**、关键要素与 **`event` 事件归并名**（同事件不同报道要求给完全相同的 event 字符串，供选槽去重用）；规则词典（`data/dictionaries/lexicon.json` 经 `shared/lexicon.py`）只做 LLM 缺失 / 失败兜底。跨境事件按更直接受影响的一方归地域（对华出口管制 / 实体清单 / 制裁 / 关税直接冲击国内产业链 → domestic；投行调查 / 海外监管 / 海外公司裁员等 → international）；兜底词典同样把国际投行与机构（巴克莱 / 高盛 / 摩根大通等）归 international，避免伪「国内·利空」。
 - **灰区合法出口（线 1 边界感试点）**：LLM 判 `neutral`（多空真正对冲/方向不可判）或 `confidence=low`（线索不足）的候选**不占 4 槽**，进响应 `gray` 列表（含 `gray_reason` / `terms` / `reason` / `confidence`）透出供审计；宁空槽不塞假判。占槽项 `item` 带 `confidence`（high/medium/low；规则兜底为空串）。占槽项与灰区项均带 `categories` 内容分类标签（固定 12 类：模型/算法/芯片/算力/政策/营收/融资/产能/价格/合作/人事/终端；LLM 优先、白名单校验，规则词典兜底，不参与方向与选槽）。前端热门卡片下方渲染「灰区待观察」区块（`title` / `gray_reason` / `confidence` / `terms` / `categories`，最多展示前 3 条），卡片标题下展示分类标签，空槽照常展示。
 - **边界样本集**：`financial_rag/eval/golden/hot_news_boundary.json`（来自已暴露误判：对华管制 / 巴克莱调查 / 调查软词误伤 / 内存涨价 vs 概念股大跌 / 多空对冲 / 盘面播报）+ `eval/hot_news_eval.py` 离线对照评分（过滤层 + 分类字段 + 灰区判定），测试锁定。
 - **热度**：多源同事件共现 + 情绪强度 + 关键要素数 + 新鲜度 + 摘要丰富度。
@@ -412,6 +412,7 @@ LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` �
 ### 6.5 护栏与质量校验统一入口
 
 - `guard/service.py` 的 `ReliabilityService` 是唯一入口：source 归一 + mode 显式传参 + `check` + **空输入显式 `skipped`**（`empty_answer` / `no_sources`，不再 `return {}` 静默消失）。所有调用点（scoring_tools / analysis_router / conversation_tools）必须经由它，禁止直接实例化 `HallucinationGuard`，保证同一输出走任何入口分数可复现。
+- **guard 链路保护（2026-12）**：guard 是增益不是主链依赖——`serialize_guard_result` / `ScoringAgent` 的 `check_hallucination` / `_run_hallucination_check` / `_extract_hallucination` 异常或结果缺失，均降级为**显式 `skipped`（`skip_reason=guard_error`，前端显示「未校验（防幻觉校验不可用）」）**，不连累主分析（不再因序列化异常回落 direct service 重跑整条分析）；旧流程分（`evaluate_pipeline_quality`）失败也不连累 guard（反之亦然）。
 - 引擎侧 `reflector.HallucinationGuard` 运行时 L1-L4 确定性规则层恒跑（零 LLM、毫秒级、全软错不阻断）；旧 L5/L6 LLM 层与离线 RAGAS judge 已删除。
 - 诊断明细经 `serializer` 白名单透出；前端默认只展示「可信度 高/中/低 + 未核实条目」，层得分 / 计分公式折叠在「校验明细」里。
 - **新闻解读页隐藏可信度与融合置信度展示**（置信度展示易误导；后端仍四层恒跑、仍计算 confidence 并写台账，研判复盘页与追问照常展示）。
@@ -436,7 +437,7 @@ LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` �
 `__init__.py` 薄门面 re-export；子模块：
 
 - **assets.py**：硬口径常量与规则资产——`MATERIALITY_THRESHOLD=40`、`MAGNITUDE_CAP=20.0`、`W_KB=0.2 / W_SELF=0.8 / W_RULE_IN_SELF=0.5`、12 类事件白名单（中英双语关键词，英文词带字母边界防子串误命中）+ 指数幅度经验基线区间、`load_star50()`（只做指数元信息与词典注入）。
-- **rules.py**：`classify_event`（标题 / 导语命中 ×3 + 正文边际递减封顶 3）/ `score_materiality`（板块级事件裸命中即过；其他白名单事件需量化数据或行业级措辞；澄清·否认·传闻语境 −25）/ `transmission_factor`（板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5）/ `score_kb_support` / `score_rule_quality` / `llm_confidence_score` / `detect_contradiction` / `confidence_label`。
+- **rules.py**：`classify_event`（标题 / 导语命中 ×3 + 正文边际递减封顶 3）/ `score_materiality`（板块级事件裸命中即过；其他白名单事件需量化数据或行业级措辞；澄清·否认·传闻语境 −25；盘面行情涨跌幅句与行情类 metric 键不计量化分——`_strip_market_moves` 剔除「概念板块涨3%领涨」类盘面涨跌，产业量价仍计分）/ `transmission_factor`（板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5）/ `score_kb_support` / `score_rule_quality` / `llm_confidence_score` / `detect_contradiction` / `confidence_label`。
 - **magnitude.py**：`rule_magnitude(event_type, verdict, materiality, uncertainty, grade, window_factor=1.0)`——方向性区间非对称（下限承诺方向恒 0.65×中心，上限随不确定度放宽 0.4c→0.8c；中性对称 ±0.3(1+u)）；grade 乘数 major 2.0 / moderate 1.0 / minor 0.55；`window_factor` 缺省 1.0，非法/非正回落 1.0。另有 `kb_magnitude`（零命中不校准）与 `normalize_llm_magnitude`（非法/越界丢弃，不截断成看似合理的数字）。
 - **synthesize.py**：融合总装。终局锚定：`window_factor = min(3.0, sqrt(终局自然日 / 7))`，终局天数取 `structured.fermentation.horizon_days`、缺失回落 90；`star50_impact.horizon_days / horizon_type` 取自终局窗；`magnitude_basis` 明示窗口系数为经验设定；`trace.magnitude` 记 `window_factor` / `terminal_days` / `grade_factor`；前后置重大性结论翻转留痕 `gate_mismatch`。
 - **action.py**：`build_action_plan`——关注窗口 / 兑现条件 / 离场条件三段式操作节奏参考（纯规则、不含价位、不编造日期）；未达重大门槛或方向中性 → 诚实缺席返回 `None`。

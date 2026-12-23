@@ -672,8 +672,9 @@ EVENT_REASONING_FRAMEWORK = {
     ),
     "sanction_restrict": (
         "分析维度：管制范围（实体清单/出口禁令/关税）、是否断供核心环节、国产替代受益方与受损方、可替代性。\n"
-        "传导链条：制裁→供应链受阻或国产替代加速→相关产业链盈利重估→科创50（板块级，方向取决于受损还是替代受益）。\n"
-        "常见陷阱：把制裁一律判利好——仅国产替代环节受益，对被断供的核心设备/材料环节是实打实利空；把传闻/拟议当已生效；忽略豁免与缓冲期。\n"
+        "传导链条：制裁→供应链受阻或国产替代加速→相关产业链盈利重估→科创50（板块级）。\n"
+        "方向锚定（硬规则）：对华出口管制/制裁/断供以被管制、被断供方的直接受损为准判 bearish；国产替代受益只是结构性对冲（部分抵消），不得据此把指数方向翻转成 bullish，更不得判 bullish major。若仍判断替代受益主导，confidence 不得 high 且须在 verdict_reasoning 说明对冲为何强于直接受损。\n"
+        "常见陷阱：把制裁一律判利好——仅国产替代环节受益，对被断供的核心设备/材料环节是实打实利空；用「国产替代逻辑再获强化」叙事或当日概念板块涨幅当方向证据；把传闻/拟议当已生效；忽略豁免与缓冲期。\n"
         "幅度参考：断供核心设备/材料取上沿（对被断供方为利空上沿，不因方向打折），象征性加税或可替代环节取下沿；区分短期情绪冲击与长期格局重塑。"
     ),
     "earnings": (
@@ -894,7 +895,7 @@ Step 5（得出结论）：综合以上分析，给出 verdict 和 confidence
 <anti_hallucination>
 1. 分析中的事实必须来自新闻原文（及下方已注入的台账/市场数据）；均未出现的公司/数字禁止写入
 2. 如果新闻原文和已注入数据都没给出的数字，不要在分析中编造
-3. 禁止写"市场反应积极" — 必须说明具体反应（如"股价涨X%""订单增X%"）
+3. 禁止把盘面行情涨跌幅（当日/近期板块、概念、个股的涨幅、领涨、资金流入等）当作方向、强度或量化依据——那是市场情绪/结果，不是事件因果，且可能已被提前定价；禁止写"市场反应积极""验证市场定价"这类表述，需要描述市场背景时只能引用系统注入的「市场环境」（指数/成交额/量能）
 4. key_signals 中的每条 signal 必须能在新闻原文中找到依据，并在 evidence 字段逐字摘录原文
 5. 引用系统注入的数据（历史同类/在途前情/市场环境）时用文字注明来源（如"同类历史显示…"），不要标 [N] 编号
 6. verdict_reasoning 必须引用 key_signals 中的具体事实，禁止只写"综合判断为利空"这类无依据结论
@@ -914,12 +915,13 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - minor：单公司 + 定性 + 符合预期（如某公司发布常规新品、例行合作、小额减持）
 参考锚点：下方「科创50 重大性基线」的规则分 ≥70 偏 major、40-70 偏 moderate、<40 偏 minor；它只是旧规则的粗筛参考、不是硬约束，重大性与强度以你的判断为准，与之不同时在 verdict_reasoning 与 materiality_view.basis 说明理由。
 一致性：grade=major 要求 key_signals 至少一条 severity≥4；verdict=neutral 时 verdict_grade 必须为 null；利空不得因措辞保守而自动降档——硬数据利空与硬数据利好用同一强度标尺，重大利空同样判 major。
+方向锚定：管制/制裁/断供类事件以被管制、被断供方（国内产业链/科创板权重股）的受损为方向（对华管制→bearish）；受益链条（国产替代/竞品）只作结构性对冲，不能据此把方向翻成相反；若仍判相反方向，须有新的硬事实并在 verdict_reasoning 说明，且 confidence 不得 high。
 </verdict_grading>
 
 <materiality_judgment>
 哪些词、哪些数字算重大由你语义判断（不套固定词表或固定数字阈值），请在 materiality_view 中说明你的判断：
 - key_terms：0-4 个决定本条分量/方向的关键实体或词汇（公司名、行业名、政策/技术/产品名等），term 必须逐字出现在新闻原文里，kind 从 company/industry/policy/tech/other 中选，why 说明这个主体为什么关键（体量/影响力/是否直接牵动科创50 权重赛道）
-- key_numbers：0-4 个决定本条量级的关键数字，value 必须逐字出现在新闻原文里（含单位，不改写不换算），why 说明这个数字为什么达到重大量级（相对体量/占比/预期差/影响范围）
+- key_numbers：0-4 个决定本条量级的关键数字，value 必须逐字出现在新闻原文里（含单位，不改写不换算），why 说明这个数字为什么达到重大量级（相对体量/占比/预期差/影响范围）；盘面行情涨跌幅（如"板块涨3%"）不算事件量级，不要收录
 判断纪律：
 - 同一个数字在不同语境分量不同（如“1 亿元”对龙头是常规订单、对早期公司可能是重大突破；全行业涨价 5% 可能强于单公司订单增长 50%）——先理解事件本质再判断量级
 - 不要靠“金额大/百分比大”的固定门槛，也不要因为某些词常见就忽略、某些词没命中词典就否掉
@@ -957,6 +959,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - 未落地语境（传闻/拟议/征求意见稿/草案等）：verdict_grade 最高 minor 且 confidence 不得 high，不因传闻内容惊人而判 major
 - 旧闻重炒（事件发生已数日被重新传播/以旧数据包装成新消息）：freshness=recycled，在 verdict_reasoning 与 star50_impact.basis 说明事件已发酵/可能部分定价，不当作全新利好利空放大
 - 匿名/未具名信源（消息人士、知情人士、网传）：source_grade=anonymous，confidence 降一档，claim_type 按原文证据标 rumor 或 expectation
+- 盘面涨跌不是方向证据：新闻附带"概念板块涨X%领涨"只是当日情绪，不能据此改变 verdict/grade/幅度；方向只依据事件本身对被影响方经营/供需/盈利的传导
 </edge_cases>
 
 <negative_examples>
@@ -987,6 +990,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 10. 重大性自主判断：materiality_view 不依赖规则分（is_material + 诚实的 confidence + 具体事实 basis），并用 key_terms/key_numbers 标出从原文挑出的关键实体与关键数字及分量理由（逐字来自原文，不要硬凑）；判重大且写 high 时必须给出可复核的事实依据，没有就不要写 high
 11. 黑天鹅诚实：只有全球性/全行业系统性冲击（全球金融危机/全面贸易战/全球疫情/系统性流动性或监管冲击）才把 black_swan.is_black_swan 标 true；普通行业/公司/单一地区政策事件一律 false（或 null）——误标会触发熔断保护、作废在途预测，代价高，宁可不标
 12. 时效来源如实：news_meta 的 event_time 逐字摘自原文（没有就留空），freshness/source_grade/claim_type 如实标注；旧闻重炒标 recycled、匿名信源标 anonymous；hedge_level/hedge_type/hedge_evidence 如实反映本条利好是否为存货择时投放式对冲（依据逐字引用原文或系统背景，没有留空、不臆测），没有把旧闻当新事件、把传闻当事实、把对冲托市投放当增量强利好
+13. 方向不被盘面/叙事带走：verdict/verdict_grade 不因当日板块、概念涨跌幅或"国产替代受益"叙事翻转（对华管制/断供直接受损方是国内产业链→bearish）；key_signals 的 type 按"对科创50指数方向"标注（管制/断供等利空事实=negative，补贴/受益=positive）；与前情方向相反时不用 reinforce
 </self_check>
 
 <output_schema>
@@ -1015,7 +1019,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
     "market": {"direction": "bullish/bearish/neutral", "summary": "20字以内市场影响"}
   },
   "key_signals": [
-    {"signal": "关键事实描述（必须包含具体信息）", "severity": 1到5的整数, "type": "positive或negative或neutral", "evidence": "新闻原文逐字摘录（50字以内）；无原文依据填空字符串"}
+    {"signal": "关键事实描述（必须包含具体信息）", "severity": 1到5的整数, "type": "positive或negative或neutral（按对科创50指数方向标注：管制/断供/受损事实=negative，补贴/受益=positive）", "evidence": "新闻原文逐字摘录（50字以内）；无原文依据填空字符串"}
   ],
   "analysis": "150-300字综合分析（因果链+具体数据+涉及公司/行业）",
   "risks": ["风险因素1（具体描述）", "风险因素2"],
@@ -1087,7 +1091,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - trend_view 只在「行情分档=单边上涨且本条为利空/回调信号」时填写：判别本条利空/回调信号是 pullback(上涨途中回调，预期二次启动) 还是 reversal(趋势反转开始)，证据不足判 uncertain；
   判别依据只用系统已提供的数据（两市成交额放缩量、自身量能、近20日涨幅、外盘方向）与新闻本身，系统未提供下跌家数广度、个股关键位等数据，禁止编造；
   up 市利好/中性及其他行情（常规/单边下跌/数据不足）一律 null（利好条填了会污染回调判别胜率统计）
-- chain_relation 回答本事件与在途重大事件的关系：reinforce(增强前事件影响)/weaken(削弱)/override(覆盖，前事件影响被本事件取代)/independent(虽相关但影响独立)；
+- chain_relation 回答本事件与在途重大事件的关系：reinforce(增强前事件影响)/weaken(削弱)/override(覆盖，前事件影响被本事件取代)/independent(虽相关但影响独立)；reinforce 要求方向一致——本条方向与前情相反（前情 bearish、本条 bullish 或反之）时不得标 reinforce：要么方向与前情一致（同一事实不能翻向），要么确有新硬事实逆转前情时用 override/weaken 并在 reason 写明新证据；
   注入列表是观察期内全部在途事件（未经规则预筛，可能与本事件无关）：只在确有增强/削弱/覆盖关系时关联，无关的判 independent 或不输出；
   在途列表为空时输出 null；combined_view 给综合看法（纯文字说明，不参与预测带计算），不要求精确数字，禁止编造前事件不存在的信息
 - black_swan 答「本条是否全球性/全行业系统性冲击」：只有全球金融危机/全面贸易战或制裁/全球性疫情/系统性流动性或监管冲击才标 is_black_swan=true；
@@ -1271,6 +1275,7 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 - strength: 1-5 的整数（见 <principles> 第 4 条）
 - terms: 1-3 个决定本条方向与强度的关键主体/要素词，必须逐字出现在给定的标题或摘要里，不改写不概括
 - categories: 1-2 个内容分类标签（数组），只能从固定标签里选：模型（大模型/模型发布或能力更新）、算法（训练推理方法/研究/评测）、芯片（半导体/GPU/存储/设备材料）、算力（数据中心/服务器/云/网络）、政策（监管/管制/制裁/补贴/标准）、营收（财报/业绩/收入利润指引）、融资（投融资/并购/IPO）、产能（扩产/量产/供应链/库存）、价格（产品/材料涨价降价/报价/供需）、合作（订单/签约/供货/生态）、人事（高管/裁员/组织）、终端（手机/PC/机器人/汽车/AI硬件）；都不贴切时给空数组，不造新标签
+- event: 用 ≤16 字概括本条所指的「同一事件」的简短事件名（如「美国芯片出口管制法案」）。同一事件的不同报道/评论/不同角度必须给**完全相同**的 event 字符串；不同事件必须给不同 event；确实无法归类时给空字符串。程序会把 event 相同的候选归为同一事件，在热门四条里最多占 1 槽
 - reason: 1 句说明方向与强度依据（≤40字）
 </task>
 
@@ -1283,6 +1288,7 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 - 「存储芯片概念股午后大跌，主力资金净流出 12 亿元」→ 只记录当日交易行为，无产业事件 → is_ai=false
 - 「英伟达发布新一代推理芯片，但同日遭欧盟启动反垄断调查」→ 多空真正对冲、净影响不可判 → sentiment=neutral（灰区，不占槽）
 - 「报道称某 AI 公司完成数亿美元 C 轮融资，投资方未披露」→ 有产业增量但主体/地域线索不足 → region 归 international、confidence=low（灰区，不占槽）
+- 「美国芯片出口管制法案获两院通过，国产替代逻辑再获强化」与「美国进一步加强针对中国的芯片限制」→ 措辞与角度不同，但指向同一件立法事件 → 两者 event 同为「美国芯片出口管制法案」（同一事件在热门四条里只占 1 槽）
 </anchor_examples>
 
 <anti_hallucination>
@@ -1302,7 +1308,7 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 错误示范9：主体/地域线索明显不足（如匿名融资传闻）仍给 high confidence → 不及格。线索不足必须 low
 </negative_examples>
 
-输出 JSON：{"items": [{"id": 1, "is_ai": true, "region": "domestic", "sentiment": "bullish", "confidence": "high", "strength": 4, "terms": ["原文逐字词"], "categories": ["芯片"], "reason": "一句话依据"}]}"""
+输出 JSON：{"items": [{"id": 1, "is_ai": true, "region": "domestic", "sentiment": "bullish", "confidence": "high", "strength": 4, "terms": ["原文逐字词"], "categories": ["芯片"], "event": "美国芯片出口管制法案", "reason": "一句话依据"}]}"""
 
 HOT_NEWS_CLASSIFY_USER = """候选新闻列表（JSON 数组，每条含 id/title/summary/sources）：
 {items}"""

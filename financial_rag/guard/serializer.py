@@ -11,6 +11,11 @@ guard/serializer.py — 防幻觉结果序列化
 - skipped 输入（空 answer / 空 sources）→ 透出 skipped 标记，前端显示「未校验」
 """
 from typing import Dict, Any
+import logging
+
+from financial_rag.guard.service import SKIP_GUARD_ERROR
+
+logger = logging.getLogger(__name__)
 
 
 # 每层允许透出的诊断字段白名单（排除 raw、内部标记等）
@@ -31,6 +36,18 @@ _LAYER_FIELDS = {
 }
 
 
+def _skipped_payload(reason: str) -> Dict[str, Any]:
+    """显式未校验的 API 形态（前端契约）。"""
+    return {
+        "skipped": True,
+        "skip_reason": reason,
+        "overall_score": 0.0,
+        "risk": "unknown",
+        "passed": False,
+        "layers": {},
+    }
+
+
 def serialize_guard_result(guard_result: Dict[str, Any]) -> Dict[str, Any]:
     """将 HallucinationGuard.check() 结果序列化为 API 输出格式。
 
@@ -48,17 +65,24 @@ def serialize_guard_result(guard_result: Dict[str, Any]) -> Dict[str, Any]:
                 ...
             },
         }
+
+    保护（2026-12）：guard 是增益不是主链依赖——输入非 dict 或序列化异常时
+    返回显式 skipped（skip_reason=guard_error），绝不抛异常连累主分析。
     """
+    if not isinstance(guard_result, dict):
+        return _skipped_payload(SKIP_GUARD_ERROR)
+    try:
+        return _serialize_guard_result(guard_result)
+    except Exception as e:
+        logger.warning(f"[Guard] 序列化失败，降级为显式未校验: {e}")
+        return _skipped_payload(SKIP_GUARD_ERROR)
+
+
+def _serialize_guard_result(guard_result: Dict[str, Any]) -> Dict[str, Any]:
+    """正常序列化：显式 skipped 透传；非 skipped 白名单透出各层诊断字段。"""
     # 显式 skipped：未校验不是 0 分，不能伪装成「校验过且很差」
     if guard_result.get("skipped"):
-        return {
-            "skipped": True,
-            "skip_reason": guard_result.get("skip_reason", ""),
-            "overall_score": 0.0,
-            "risk": "unknown",
-            "passed": False,
-            "layers": {},
-        }
+        return _skipped_payload(guard_result.get("skip_reason", ""))
 
     checks = guard_result.get("checks", {})
 

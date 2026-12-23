@@ -19,7 +19,7 @@ export const CRED_MAP = {
 };
 
 // 显式未校验（ReliabilityService skipped 契约）：未校验 ≠ 0 分，必须可区分
-const SKIP_REASONS = { empty_answer: '无输出文本', no_sources: '无检索来源' };
+const SKIP_REASONS = { empty_answer: '无输出文本', no_sources: '无检索来源', guard_error: '防幻觉校验不可用' };
 
 // ── 未核实项收集（纯数据）──
 

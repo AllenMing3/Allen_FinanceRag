@@ -1,8 +1,12 @@
 """今日热门四条：AI / 芯片方向 × 国内/国际 × 利好/利空 的 2×2 候选新闻。
 
-数据源（2026-12 换源）：AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 / TechCrunch AI /
-The Verge AI / OpenAI News / Hacker News，见 rss_fetcher.AI_FEEDS）；不再从
-同花顺/新浪/东财泛财经滚动里捞（噪声高、缺少 AI 产业事件）。
+数据源（2026-12-23 改）：优先由 LLM 联网搜索拿真实检索结果（DashScope 原生端点
+qwen-plus-latest 的 search_info.search_results：真实 url/title/site_name，不走 RSS 接口）；
+4 条定向 query 并发搜索 → 过滤黑名单站点/聚合页/首页/重复链接 → 并发抓原文页
+meta description 与发布时间做丰富 → 复用现有过滤/聚类/LLM 分类/选槽。
+不用兼容端点 enable_search：它只回正文不返回来源，模型自报 url 会编造。
+LLM 不可用/搜索失败/无有效条目时回落 AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 /
+TechCrunch AI / The Verge AI / OpenAI News / Hacker News，见 rss_fetcher.AI_FEEDS）。
 - 方向/地域/情绪（2026-12 用户拍板去词典化）：候选聚类分批交 LLM 语义判断哪些新闻属于 AI/芯片方向、
   国内还是国际、利好还是利空及强度/置信度与关键要素（HOT_NEWS_CLASSIFY_*）；规则词典
   （data/dictionaries/lexicon.json 经 shared/lexicon.py）只做 LLM 缺失/调用失败时的兜底
@@ -13,11 +17,12 @@ The Verge AI / OpenAI News / Hacker News，见 rss_fetcher.AI_FEEDS）；不再�
   但产品/材料价格涨跌（内存涨价、晶圆报价重挫）、供需/库存、上下游传导属产业信号，保留（2026-12-22）
 - 当日优先：只收当天发布的新闻；当天池太小回退近 24 小时并标注 window
 - 热度：多源同事件共现 + 情绪强度 + 关键要素数 + 新鲜度 + 摘要丰富度
-- 同事件按标题 bigram 包含度聚类；选 4 槽时避免同一事件重复占两槽
+- 同事件按标题 bigram 包含度聚类；选 4 槽时同一事件（bigram 相似或 LLM 给的 event 归并名相同）最多占 1 槽
 - 诚实缺席：某槽无达标样本返回 item=None + reason，不硬凑
 """
 from __future__ import annotations
 
+import html
 import json
 import logging
 import math
@@ -27,6 +32,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -395,10 +403,11 @@ def _verbatim_terms(terms, text: str) -> List[str]:
 def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
     """LLM 批量分类候选聚类：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素。
 
-    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence, categories}}；
+    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence, categories, event}}；
     调用失败或输出非法返回空 dict（调用方逐条回落规则词典，不静默丢新闻）。
     confidence 缺失/非法回落 medium（不凭空制造灰区，也不冒充高置信）；
-    categories 按固定标签白名单校验（缺失/非法 → 空列表，调用方回落规则词典兜底）。
+    categories 按固定标签白名单校验（缺失/非法 → 空列表，调用方回落规则词典兜底）；
+    event 为 LLM 给出的事件归并名（同一事件多条报道用同一字符串，选槽时同事件只占 1 槽；缺失/非法 → 空串）。
     """
     if not llm or not batch:
         return {}
@@ -464,13 +473,200 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
         if conf not in ("high", "medium", "low"):
             conf = "medium"
         cats = _normalize_categories(it.get("categories"))
+        ev = it.get("event")
+        ev = _SPACE_RE.sub(" ", ev).strip()[:40] if isinstance(ev, str) else ""
         out[idx] = {"is_ai": is_ai, "region": region, "sentiment": sent,
                     "strength": strength, "terms": terms, "reason": reason,
-                    "confidence": conf, "categories": cats}
+                    "confidence": conf, "categories": cats, "event": ev}
     return out
 
 
 # ===================== 采集 =====================
+
+_WEB_SEARCH_MAX_ITEMS = 16  # 联网搜索候选上限（够覆盖 4 槽 + 灰区，控制分类/抓页成本）
+_WEB_SEARCH_TOTAL_TIMEOUT = 15.0  # 4 条 query 并发搜索总等待上限（秒）
+_PAGE_FETCH_TIMEOUT = 5.0         # 单原文页 meta 抓取超时（秒），失败不影响候选
+_WEB_PAGE_MAX_WORKERS = 6
+_WEB_SEARCH_QUERIES = (
+    "{date} 国内 AI 芯片 政策 订单 财报 重要新闻",
+    "{date} 美国 芯片 出口管制 关税 制裁 财报 利空 新闻",
+    "{date} 大模型 发布 算力 数据中心 半导体 产业 新闻",
+    "{date} 存储 晶圆 代工 涨价 产能 订单 消息",
+)
+# 社交/视频/示例站与首页聚合：不是产业新闻原文页，丢弃
+_WEB_BLOCKED_HOSTS = (
+    "weibo.com", "weibo.cn", "bilibili.com", "haokan.baidu.com", "douyin.com",
+    "xiaohongshu.com", "example.com", "example.org", "zhihu.com",
+)
+# 聚合/滚动/早报类页面标题：不是单一事件，丢弃
+_AGG_TITLE_RE = re.compile(
+    r"热点小时报|小时报|日报|早报|晚报|周报|汇总|一览|速递|播报|滚动|实时更新"
+)
+# 长串 0 的畸形链接（搜索结果里出现的伪造/占位 URL）
+_ZERO_RUN_RE = re.compile(r"0{8,}")
+_META_TAG_RE = re.compile(r"<meta\b[^>]*>", re.I)
+_ATTR_RE = re.compile(r"([a-zA-Z:_-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))")
+_DESC_KEYS = ("description", "og:description", "twitter:description")
+_TIME_KEYS = ("article:published_time", "og:release_date", "publishdate", "pubdate", "publish_time")
+_PAGE_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; FinRAG/1.0)"}
+
+
+def _canonical_url(url: str) -> str:
+    """规范化链接用于去重：小写 host、去 fragment、去 utm_/spm 跟踪参数、去尾斜杠"""
+    try:
+        p = urlsplit(url.strip())
+    except ValueError:
+        return url.strip()
+    host = (p.hostname or "").lower()
+    query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
+             if not k.lower().startswith(("utm_", "spm"))]
+    path = p.path.rstrip("/") or "/"
+    return urlunsplit((p.scheme.lower(), host, path, urlencode(query), ""))
+
+
+def _clean_title(title: str, site: str) -> str:
+    """剥离搜索标题末尾的站点名后缀（“标题 _ 东方财富网”“标题-虎嗅网”），已带 site 时直接用"""
+    if site:
+        stripped = re.sub(rf"\s*[_\-|—]\s*{re.escape(site)}\s*$", "", title).strip()
+        if len(stripped) >= 6 and stripped != title:
+            return stripped
+    return title
+
+
+def _web_result_usable(url: str, title: str) -> bool:
+    """搜索命中是否可用作候选：真实 http(s) 原文页、非黑名单站点、非首页、非聚合标题"""
+    if not title or len(title) < 6:
+        return False
+    if not url.startswith(("http://", "https://")) or _ZERO_RUN_RE.search(url):
+        return False
+    try:
+        p = urlsplit(url)
+    except ValueError:
+        return False
+    host = (p.hostname or "").lower()
+    if not host or host in _WEB_BLOCKED_HOSTS or any(host.endswith("." + h) for h in _WEB_BLOCKED_HOSTS):
+        return False
+    if p.path in ("", "/"):
+        return False  # 站点首页/栏目页不是单一新闻
+    if _AGG_TITLE_RE.search(title):
+        return False
+    return True
+
+
+def _parse_meta_tags(html_text: str):
+    """从 HTML 提取 meta description 与发布时间（兼容 name/property 与属性顺序任意）"""
+    desc, pub = "", ""
+    for tag in _META_TAG_RE.findall(html_text):
+        attrs: Dict[str, str] = {}
+        for m in _ATTR_RE.finditer(tag):
+            v = m.group(2) if m.group(2) is not None else (
+                m.group(3) if m.group(3) is not None else m.group(4))
+            attrs[m.group(1).lower()] = html.unescape(v or "")
+        key = (attrs.get("name") or attrs.get("property") or attrs.get("itemprop") or "").lower()
+        content = (attrs.get("content") or "").strip()
+        if not content:
+            continue
+        if not desc and key in _DESC_KEYS:
+            desc = content
+        elif not pub and key in _TIME_KEYS:
+            pub = content
+        if desc and pub:
+            break
+    return desc, pub
+
+
+def _fetch_web_page(url: str):
+    """抓原文页 meta description 与发布时间；网络异常/反爬（403 等）返回空串，不抛异常"""
+    try:
+        r = httpx.get(url, headers=_PAGE_HEADERS, timeout=_PAGE_FETCH_TIMEOUT,
+                      follow_redirects=True)
+        if r.status_code != 200:
+            return "", ""
+        return _parse_meta_tags(r.text[:200_000])
+    except Exception:
+        return "", ""
+
+
+def _collect_web(llm) -> List[Dict]:
+    """联网搜索采集：DashScope 原生 search_results 真实链接候选池 + 原文页 meta 丰富。
+
+    流程：4 条定向 query 并发 llm.web_search（每条 query 结果带真实 url/title/site_name）→
+    黑名单/聚合页/首页/畸形链接/重复链接过滤 → 并发抓原文页 meta description 与发布时间。
+    返回与 RSS 采集同构的原始项（title/content/source/publish_time/url）；
+    无 LLM / 无 web_search 能力 / 全部搜索失败 / 无有效条目返回 []，调用方回落 RSS。
+    """
+    if not llm or not callable(getattr(llm, "web_search", None)):
+        return []
+    now = datetime.now()
+    date_label = f"{now.year}年{now.month}月{now.day}日"
+    queries = [q.format(date=date_label) for q in _WEB_SEARCH_QUERIES]
+    results: List[Dict] = []
+    ex = ThreadPoolExecutor(max_workers=len(queries))
+    try:
+        futs = [ex.submit(llm.web_search, q) for q in queries]
+        done, not_done = wait(futs, timeout=_WEB_SEARCH_TOTAL_TIMEOUT)
+        if not_done:
+            logger.warning(f"[hot-news] 联网搜索 {len(not_done)}/{len(futs)} 条 query 超时"
+                           f"（>{_WEB_SEARCH_TOTAL_TIMEOUT:.0f}s），丢弃超时结果")
+        for fut in done:
+            try:
+                results.extend(fut.result() or [])
+            except Exception as e:
+                logger.warning(f"[hot-news] 联网搜索 query 失败: {e}")
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    if not results:
+        logger.warning("[hot-news] 联网搜索无结果，回落 RSS")
+        return []
+    candidates: List[tuple] = []
+    seen_urls, seen_titles = set(), set()
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        title = _SPACE_RE.sub(" ", html.unescape(str(r.get("title") or ""))).strip()
+        url = str(r.get("url") or "").strip()
+        site = _SPACE_RE.sub(" ", str(r.get("site_name") or "")).strip() or "联网搜索"
+        title = _clean_title(title, site if site != "联网搜索" else "")
+        if not _web_result_usable(url, title):
+            continue
+        cu = _canonical_url(url)
+        nt = _norm(title)
+        if cu in seen_urls or nt in seen_titles:
+            continue
+        seen_urls.add(cu)
+        seen_titles.add(nt)
+        candidates.append((title, url, site))
+        if len(candidates) >= _WEB_SEARCH_MAX_ITEMS:
+            break
+    if not candidates:
+        logger.warning("[hot-news] 联网搜索结果全部被过滤，回落 RSS")
+        return []
+
+    now_ts = now.timestamp()
+
+    def _build(cand):
+        title, url, site = cand
+        desc, pub = _fetch_web_page(url)
+        desc = _SPACE_RE.sub(" ", html.unescape(desc)).strip()
+        dt = _parse_time(pub) if pub else None
+        # 页面时间不可用或明显是旧文（>36h）时按抓取时刻记，避免旧文被「近 24 小时」池清空
+        if dt is None or (now_ts - dt.timestamp()) > 36 * 3600 or dt.timestamp() > now_ts + 6 * 3600:
+            pub_str = now.strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            pub_str = dt.strftime("%Y-%m-%d %H:%M:%S")
+        return {
+            "title": title,
+            "content": (desc if len(desc) >= 20 else title)[:500],
+            "source": site,
+            "publish_time": pub_str,
+            "url": url,
+        }
+
+    with ThreadPoolExecutor(max_workers=min(_WEB_PAGE_MAX_WORKERS, len(candidates))) as ex2:
+        out = list(ex2.map(_build, candidates))
+    logger.info(f"[hot-news] 联网搜索: {len(out)}/{len(results)} 条候选")
+    return out
+
 
 def _collect_live() -> List[Dict]:
     from financial_rag.pick_news.rss_fetcher import AI_FEEDS, fetch_ai_feed
@@ -548,7 +744,13 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
 
     from financial_rag.config import is_mock_enabled
     mock = is_mock_enabled()
-    raw = _collect_mock() if mock else _collect_live()
+    if mock:
+        raw = _collect_mock()
+    else:
+        # 主源：LLM 联网搜索（少而精、带原文来源）；失败/无 LLM 才回落 RSS
+        raw = _collect_web(llm)
+        if not raw:
+            raw = _collect_live()
 
     now = datetime.now()
     today = now.date()
@@ -615,11 +817,12 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         t_sq = _strip_short_quotes(t_raw) or t_raw
         b_sq = _strip_short_quotes(b_raw) or b_raw
         if cls is not None:
-            # LLM 语义判定：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素
+            # LLM 语义判定：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素 / 事件归并名
             if not cls["is_ai"]:
                 continue  # 非 AI / 芯片方向：对科创50 综合影响有限，不进候选
             ai_events += 1
             conf = cls.get("confidence") or "medium"
+            event = cls.get("event") or ""
             matched = _verbatim_terms(cls.get("terms"), c["title"] + " " + c["content"])
             ai_all = matched[:3]
             cats = cls.get("categories") or _classify_categories(c["title"], c["content"])
@@ -662,6 +865,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             ai_all = (ai_title + ai_body)[:3]
             classifier = "rule"
             conf = ""
+            event = ""
             cats = _classify_categories(c["title"], c["content"])
         age_h = max(0.0, (now - c["latest"]).total_seconds() / 3600.0)
         fresh = 2.0 if age_h <= 12 else (1.0 if age_h <= 24 else 0.0)
@@ -692,22 +896,31 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             "classifier": classifier,
             "confidence": conf if classifier == "llm" else "",
             "categories": cats,
+            "event": event,
         })
         buckets.setdefault((region, sent), []).append(c)
 
     picked: List[Dict] = []
+    picked_events: set = set()
     slots: List[Dict] = []
     for key, region, sent, label in _SLOT_META:
         cands = sorted(buckets.get((region, sent), []),
                        key=lambda c: (-c["heat"], -c["latest"].timestamp()))
         chosen = None
         for c in cands:
+            # 同一事件（LLM 事件归并名相同）在热门四条里最多占 1 槽，不同媒体/角度的重复报道不占两槽
+            ev_n = _norm(c.get("event") or "")
+            if ev_n and ev_n in picked_events:
+                continue
             if any(_sim_big(c["big"], p["big"]) >= 0.5 for p in picked):
                 continue  # 与已选槽同事件：跳过，避免四条其实是同一件事
             chosen = c
             break
         if chosen:
             picked.append(chosen)
+            ev_n = _norm(chosen.get("event") or "")
+            if ev_n:
+                picked_events.add(ev_n)
             slots.append({
                 "key": key, "region": region, "sentiment": sent, "label": label, "reason": "",
                 "item": {

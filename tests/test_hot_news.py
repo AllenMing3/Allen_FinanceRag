@@ -129,6 +129,70 @@ class TestGrayZoneSlotExit:
         assert all(isinstance(g.get("categories"), list) for g in data["gray"])
 
 
+class TestEventDedup:
+    """事件去重（2026-12-23）：LLM 给的 event 归并名相同 → 同一事件，最多占 1 槽。"""
+
+    def test_event_parsed(self, monkeypatch):
+        import financial_rag.llm.hook as hook
+
+        monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": [
+            {"id": 0, "is_ai": True, "region": "domestic", "sentiment": "bullish",
+             "strength": 4, "terms": [], "reason": "", "event": "  美国芯片  出口管制法案 "},
+            {"id": 1, "is_ai": True, "region": "domestic", "sentiment": "bullish",
+             "strength": 4, "terms": [], "reason": ""},
+            {"id": 2, "is_ai": True, "region": "domestic", "sentiment": "bullish",
+             "strength": 4, "terms": [], "reason": "", "event": 123},
+        ]})
+        batch = [{"id": i, "title": f"标题{i}", "summary": "", "sources": []} for i in range(3)]
+        out = hot_news._llm_classify_batch(object(), batch)
+        assert out[0]["event"] == "美国芯片 出口管制法案"
+        assert out[1]["event"] == ""
+        assert out[2]["event"] == ""
+
+    def test_same_event_occupies_one_slot_only(self, monkeypatch):
+        from datetime import datetime
+        from importlib import import_module
+        import financial_rag.llm.hook as hook
+
+        cfg_mod = import_module("financial_rag.config")
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+        titles = [
+            "美国芯片出口管制法案获两院通过，国产替代逻辑再获强化",  # 事件 A → dom_bull
+            "美国进一步加强针对中国的芯片限制，连特朗普也难以阻止",  # 事件 A → dom_bear
+            "美国掀桌子拉西方锁死芯片出口，反击战中国必须打赢",      # 事件 A → intl_bear
+            "中芯国际下调 12 英寸成熟制程代工报价 10%",              # 事件 B → dom_bear
+            "台积电上调全年资本开支指引并追加先进制程订单",          # 事件 C → intl_bull
+        ]
+        raw = [{"title": t, "content": t + "。" + "补充说明：该事件影响产业链供需预期。" * 2,
+                "source": f"媒体{i}", "publish_time": now_str, "url": f"https://www.example-news.cn/{i}.html"}
+               for i, t in enumerate(titles)]
+        items = [
+            {"id": 0, "is_ai": True, "region": "domestic", "sentiment": "bullish",
+             "strength": 4, "terms": [], "reason": "", "confidence": "high", "event": "美国芯片出口管制法案"},
+            {"id": 1, "is_ai": True, "region": "domestic", "sentiment": "bearish",
+             "strength": 4, "terms": [], "reason": "", "confidence": "high", "event": "美国芯片出口管制法案"},
+            {"id": 2, "is_ai": True, "region": "international", "sentiment": "bearish",
+             "strength": 4, "terms": [], "reason": "", "confidence": "high", "event": "美国芯片出口管制法案"},
+            {"id": 3, "is_ai": True, "region": "domestic", "sentiment": "bearish",
+             "strength": 3, "terms": [], "reason": "", "confidence": "medium", "event": "中芯国际下调代工报价"},
+            {"id": 4, "is_ai": True, "region": "international", "sentiment": "bullish",
+             "strength": 4, "terms": [], "reason": "", "confidence": "high", "event": "台积电上调资本开支"},
+        ]
+        monkeypatch.setattr(cfg_mod, "is_mock_enabled", lambda: False)
+        monkeypatch.setattr(hot_news, "_collect_live", lambda: raw)
+        monkeypatch.setattr(hot_news, "_CACHE", {"ts": 0.0, "data": None})
+        monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": items})
+
+        data = hot_news.fetch_hot_quad(refresh=True, llm=object())
+        slots = {s["key"]: s for s in data["slots"]}
+
+        # 事件 A 先占 dom_bull，其余同事件候选（dom_bear / intl_bear）被跳过
+        assert slots["dom_bull"]["item"]["title"].startswith("美国芯片出口管制法案")
+        assert slots["dom_bear"]["item"]["title"].startswith("中芯国际")
+        assert slots["intl_bull"]["item"]["title"].startswith("台积电")
+        assert slots["intl_bear"]["item"] is None  # 同事件 A 已被占 → 空槽
+
+
 class TestCategoryTags:
     """内容分类标签（2026-12-23）：固定白名单 + LLM 优先/规则兜底，不参与方向与选槽。"""
 
@@ -157,6 +221,130 @@ class TestCategoryTags:
         out = hot_news._llm_classify_batch(object(), batch)
         assert out[0]["categories"] == ["芯片"]
         assert out[1]["categories"] == ["模型"]
+
+
+class _FakeWebLLM:
+    """带 web_search 的假 LLM（返回真实链接候选池）"""
+
+    def __init__(self, results):
+        self.results = results
+
+    def web_search(self, query, **kwargs):
+        return list(self.results)
+
+
+class TestWebSearchCollect:
+    """联网搜索主源：原生 search_results 真实链接池 + 过滤去重 + 原文页 meta 丰富 + RSS 回落。"""
+
+    def test_collect_web_filters_and_enriches(self, monkeypatch):
+        from datetime import datetime
+
+        now = datetime.now()
+        today_pub = now.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        raw = [
+            {"title": "工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片",
+             "url": "https://www.example-news.cn/a/100.html", "site_name": "新华网"},
+            {"title": "工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片",
+             "url": "https://www.example-news.cn/a/100.html?utm_source=x", "site_name": "新华网"},  # 同链去重
+            {"title": "热点小时报：今日十大热点新闻速览",
+             "url": "https://news.sina.cn/hourly/1.html", "site_name": "新浪"},  # 聚合页
+            {"title": "某博主的热门视频",
+             "url": "https://www.bilibili.com/video/BV123", "site_name": "B站"},  # 黑名单
+            {"title": "站点首页的新闻标题",
+             "url": "https://www.example-news.cn/", "site_name": "新华网"},  # 首页路径
+            {"title": "长串零链接的新闻标题",
+             "url": "https://www.example-news.cn/a/10000000000000000.html", "site_name": "x"},  # 畸形
+            {"title": "台积电上调全年资本开支指引并追加先进制程订单",
+             "url": "https://www.example-news.cn/b/200.html", "site_name": "路透"},
+        ]
+        monkeypatch.setattr(hot_news, "_fetch_web_page",
+                            lambda url: ("台积电发布公告，上调全年资本开支指引，追加先进制程订单，供应链受益。", today_pub))
+        out = hot_news._collect_web(_FakeWebLLM(raw))
+        assert [o["url"] for o in out] == [
+            "https://www.example-news.cn/a/100.html",
+            "https://www.example-news.cn/b/200.html",
+        ]
+        assert out[0]["source"] == "新华网"
+        assert "台积电" in out[0]["content"]  # meta description 丰富
+        assert out[0]["publish_time"].startswith(now.strftime("%Y-%m-%d"))
+
+    def test_collect_web_failure_returns_empty(self, monkeypatch):
+        class _BoomLLM:
+            def web_search(self, query, **kwargs):
+                raise RuntimeError("timeout")
+
+        assert hot_news._collect_web(_BoomLLM()) == []
+        assert hot_news._collect_web(None) == []
+        assert hot_news._collect_web(object()) == []  # 无 web_search 能力 → 回落 RSS
+
+    def test_hot_quad_uses_web_before_rss(self, monkeypatch):
+        from datetime import datetime
+        from importlib import import_module
+        import financial_rag.llm.hook as hook
+
+        cfg_mod = import_module("financial_rag.config")
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cls_items = [{"id": 0, "is_ai": True, "region": "domestic", "sentiment": "bullish",
+                      "strength": 4, "terms": ["工信部"], "reason": "政策利好", "confidence": "high"}]
+        fake_llm = _FakeWebLLM([
+            {"title": "工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片",
+             "url": "https://www.example-news.cn/a/100.html", "site_name": "新华网"},
+        ])
+        monkeypatch.setattr(cfg_mod, "is_mock_enabled", lambda: False)
+        monkeypatch.setattr(hot_news, "_fetch_web_page", lambda url: ("", now_str))
+        monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": cls_items})
+        monkeypatch.setattr(hot_news, "_collect_live", lambda: (_ for _ in ()).throw(
+            AssertionError("不应回落 RSS")))
+        monkeypatch.setattr(hot_news, "_CACHE", {"ts": 0.0, "data": None})
+        data = hot_news.fetch_hot_quad(refresh=True, llm=fake_llm)
+        assert data["raw_count"] == 1
+        slots = {s["key"]: s for s in data["slots"]}
+        assert slots["dom_bull"]["item"]["title"].startswith("工信部")
+        assert slots["dom_bull"]["item"]["url"] == "https://www.example-news.cn/a/100.html"
+
+    def test_web_search_uses_native_endpoint(self, monkeypatch):
+        from financial_rag.llm import dashscope_client
+        from financial_rag.llm.dashscope_client import DashScopeLLM, _NATIVE_GEN_URL
+
+        seen = {}
+
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {"output": {"search_info": {"search_results": [
+                    {"url": "https://www.example-news.cn/a/1.html", "title": "台积电上调资本开支",
+                     "index": 1, "site_name": "新华网"},
+                    "bad-item",
+                ]}}}
+
+        def fake_post(url, **kwargs):
+            seen["url"] = url
+            seen["json"] = kwargs.get("json")
+            return _Resp()
+
+        monkeypatch.setattr(dashscope_client.httpx, "post", fake_post)
+        llm = DashScopeLLM(api_key="test-key")
+        res = llm.web_search("今天 AI 芯片新闻")
+        assert seen["url"] == _NATIVE_GEN_URL
+        assert seen["json"]["parameters"]["enable_search"] is True
+        assert res == [{"url": "https://www.example-news.cn/a/1.html",
+                        "title": "台积电上调资本开支", "site_name": "新华网"}]
+
+    def test_parse_meta_tags(self):
+        page = '<html><head><meta content="某新闻摘要描述，包含关键信息。" name="description">' \
+               '<meta property="article:published_time" content="2026-12-23T10:00:00+08:00"></head></html>'
+        desc, pub = hot_news._parse_meta_tags(page)
+        assert desc == "某新闻摘要描述，包含关键信息。"
+        assert pub == "2026-12-23T10:00:00+08:00"
+        assert hot_news._parse_meta_tags("<html><body>no meta</body></html>") == ("", "")
+
+    def test_clean_title_strips_site_suffix(self):
+        assert hot_news._clean_title("美国芯片出口管制法案获两院通过 _ 东方财富网", "东方财富网") \
+            == "美国芯片出口管制法案获两院通过"
+        assert hot_news._clean_title("李建杰：美国对华芯片打压加剧-虎嗅网", "虎嗅网") \
+            == "李建杰：美国对华芯片打压加剧"
+        assert hot_news._clean_title("台积电上调资本开支", "路透") == "台积电上调资本开支"
 
 
 class TestGoldenBoundarySet:

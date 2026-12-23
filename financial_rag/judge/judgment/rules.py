@@ -39,6 +39,34 @@ _AMOUNT_UNIT_TO_YI = {
 _RATIO_RE = re.compile(r"\d+(?:\.\d+)?\s*%|百分之\d+|\d+(?:\.\d+)?\s*percent", re.IGNORECASE)
 _RATIO_NUM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent)|百分之(\d+(?:\.\d+)?)", re.IGNORECASE)
 
+# 盘面行情句识别（2026-12 修复）：板块/概念/个股/指数当日涨跌 % 与资金流是盘面情绪，
+# 不是事件本身的产业/财务量化数据，不得计入重大性量化分
+# （如"光刻机概念板块以约3%的涨幅领涨"曾给 quant_score 贡献 +2 与数值型指标 +10）。
+_MARKET_SUBJECT_RE = re.compile(
+    r"(?:概念|板块|个股|股价|指数|股指|大盘|A股|港股|美股|沪指|深成指|创业板指|科创50|纳指|标普|道指|主力资金)")
+_MARKET_SESSION_RE = re.compile(
+    r"(?:盘中|盘初|早盘|午盘|午后|尾盘|收盘|开盘|截至发稿|发稿前|收报|报收)")
+_MARKET_MOVE_WORD_RE = re.compile(
+    r"(?:涨幅|跌幅|涨跌|涨跌幅|领涨|领跌|大涨|大跌|上涨|下跌|收涨|收跌|走高|走低|拉升|跳水|涨停|跌停|翻红|翻绿|飘红|飘绿|净流入|净流出|涨|跌)")
+# 行情类指标键名（metrics 里的涨幅/股价等不算事件量化指标）
+_MARKET_METRIC_KEY_RE = re.compile(
+    r"(?:涨幅|跌幅|涨跌|涨跌幅|股价|收盘价|成交额|成交|换手率|振幅|主力资金)")
+
+
+def _strip_market_moves(text: str) -> str:
+    """剔除盘面行情句，只保留事件本身的量化表述。
+
+    句子同时含百分比与行情涨跌词，且含行情主体词或盘面时间词 → 判为行情句剔除。
+    产业量价（如"报价上调10%""合约价上涨15%"）无行情主体/盘面词，不受影响。
+    """
+    kept = []
+    for sent in re.split(r"[。；;！!？?\n]", text or ""):
+        if ("%" in sent and _MARKET_MOVE_WORD_RE.search(sent)
+                and (_MARKET_SUBJECT_RE.search(sent) or _MARKET_SESSION_RE.search(sent))):
+            continue
+        kept.append(sent)
+    return "。".join(kept)
+
 
 def _max_amount_yi(text: str) -> float:
     """文本中最大金额换算为「亿」（人民币/美元不区分，按面值）；解析不到 → 0。"""
@@ -123,17 +151,19 @@ def score_materiality(text: str, metrics: dict = None,
         score += 10
         reasons.append("行业级措辞（行业/产业链/国产/供应链等）+10")
 
+    # 量化只认事件本身的数字：盘面行情涨跌幅句先剔除（行业措辞/事件分类仍用原文）
+    quant_text = _strip_market_moves(text)
     quant = 0
-    if _AMOUNT_RE.search(text):
-        amt_yi = _max_amount_yi(text)
+    if _AMOUNT_RE.search(quant_text):
+        amt_yi = _max_amount_yi(quant_text)
         if amt_yi >= 1.0:
             quant += 8
             reasons.append(f"含大额数字（最大约 {amt_yi:g} 亿；AI 行业金额体量普遍大，仅作弱硬数据）+8")
         else:
             quant += 5
             reasons.append("含金额数字（不足 1 亿，仅作弱硬数据）+5")
-    if _RATIO_RE.search(text):
-        pct = _max_ratio_pct(text)
+    if _RATIO_RE.search(quant_text):
+        pct = _max_ratio_pct(quant_text)
         if pct >= 50:
             quant += 18
             reasons.append(f"含大比例（最高 {pct:g}% ≥50%）+18")
@@ -149,12 +179,14 @@ def score_materiality(text: str, metrics: dict = None,
         else:
             quant += 6
             reasons.append("含具体比例 +6")
-    if _MULTIPLE_RE.search(text):
+    if _MULTIPLE_RE.search(quant_text):
         quant += 10
         reasons.append("含倍数/产能/制程等硬指标 +10")
-    # 抽取到的数值型指标也算硬数据（只认纯数字 value，非数值片段不计分）
+    # 抽取到的数值型指标也算硬数据（只认纯数字 value，非数值片段不计分；行情类指标不计）
     numeric_metrics = 0
-    for v in (metrics or {}).values():
+    for k, v in (metrics or {}).items():
+        if _MARKET_METRIC_KEY_RE.search(str(k or "")):
+            continue
         val = v.get("value") if isinstance(v, dict) else v
         if isinstance(val, bool):
             continue

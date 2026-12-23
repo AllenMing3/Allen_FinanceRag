@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException
 from financial_rag.api.app_state import _state, _ensure_init
 from financial_rag.api.models import AnalyzeNewsRequest
 from financial_rag.core.base import AgentContext
-from financial_rag.guard.service import ReliabilityService
+from financial_rag.guard.service import ReliabilityService, SKIP_GUARD_ERROR
 from financial_rag.guard.serializer import serialize_guard_result
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,9 @@ def _run_hallucination_check(result: dict, extra_sources: list = None):
         result["hallucination"] = serialize_guard_result(outcome)
     except Exception as e:
         logger.warning(f"HallucinationGuard check failed: {e}")
+        # 保护防幻觉链路：guard 故障不影响主分析，但仍给显式未校验（禁止静默跳过）
+        result["hallucination"] = serialize_guard_result(
+            {"skipped": True, "skip_reason": SKIP_GUARD_ERROR})
 
 
 def _attach_provenance(result: dict):
@@ -119,6 +122,24 @@ def _finalize_analysis(result: dict, session_type: str, title: str,
     _attach_provenance(result)
 
 
+def _extract_hallucination(scoring_ar) -> dict:
+    """从 ScoringAgent 结果提取并序列化防幻觉结果（保护层）。
+
+    异常 / 结果缺失 / 无 hallucination_check → 显式 skipped(guard_error)，
+    绝不抛异常连累主分析（曾包在 agent chain 外层 except 里 → result=None →
+    整条分析 fallback 重跑一遍）。
+    """
+    try:
+        if scoring_ar and scoring_ar.data:
+            hc = scoring_ar.data.get("hallucination_check", {})
+            if isinstance(hc, dict) and hc:
+                return serialize_guard_result(hc)
+    except Exception as e:
+        logger.warning(f"[API] guard 结果序列化失败，降级为显式未校验: {e}")
+    return serialize_guard_result(
+        {"skipped": True, "skip_reason": SKIP_GUARD_ERROR})
+
+
 def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, parsed_data=None):
     """通过 Agent 链 (AnalysisAgent → ScoringAgent) 执行深度分析。
 
@@ -148,12 +169,8 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
 
     data = analysis_ar.data
 
-    # 从 ScoringAgent 提取防幻觉结果
-    hallucination = None
-    if scoring_ar and scoring_ar.data:
-        hc = scoring_ar.data.get("hallucination_check", {})
-        if isinstance(hc, dict) and hc:
-            hallucination = serialize_guard_result(hc)
+    # 从 ScoringAgent 提取防幻觉结果（受保护，不和主分析一同失败）
+    hallucination = _extract_hallucination(scoring_ar)
 
     return {
         "assessment": data.get("assessment", ""),

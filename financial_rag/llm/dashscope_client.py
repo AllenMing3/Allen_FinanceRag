@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 # 新旧模型全支持（qwen-plus-latest 已实测 200）。Embedding/Rerank/图片理解
 # 仍走原生 SDK 端点，不受影响。
 _COMPAT_CHAT_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+_NATIVE_GEN_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation"
+_WEB_SEARCH_MODEL = "qwen-plus-latest"  # 原生联网搜索返回 search_results；qwen3.8-flash 原生端点不提供
 _CHAT_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 
 # 可选依赖 — 首次调用时自动安装提示
@@ -210,6 +212,62 @@ class DashScopeLLM:
             finish_reason=choice.get("finish_reason") or "",
             tool_calls=tool_calls,
         )
+
+    # ---------- 联网搜索（DashScope 原生端点） ----------
+
+    def web_search(
+        self,
+        query: str,
+        model: str = _WEB_SEARCH_MODEL,
+        timeout: float = 30.0,
+    ) -> List[Dict]:
+        """调用 DashScope 原生联网搜索，返回 search_results（真实链接/标题/站点）。
+
+        兼容端点 enable_search 只回正文、不返回来源，模型自报 url 会编造；原生端点
+        output.search_info.search_results 是真实检索结果，供上层做可溯源候选池。
+        失败抛 RuntimeError（与 _post_chat 一致）；无结果返回 []。
+        """
+        payload = {
+            "model": model,
+            "input": {"messages": [{"role": "user", "content": f"请联网搜索：{query}"}]},
+            "parameters": {
+                "result_format": "message",
+                "enable_search": True,
+                "search_options": {"forced_search": True, "enable_source": True},
+                "max_tokens": 20,
+                "temperature": 0.0,
+            },
+        }
+        try:
+            r = httpx.post(
+                _NATIVE_GEN_URL,
+                headers={"Authorization": f"Bearer {self.api_key}",
+                         "Content-Type": "application/json"},
+                json=payload,
+                timeout=timeout,
+            )
+        except httpx.HTTPError as e:
+            raise RuntimeError(f"DashScope web_search error: {e}") from e
+        if r.status_code != 200:
+            try:
+                msg = (r.json().get("error") or {}).get("message") or r.text[:200]
+            except ValueError:
+                msg = r.text[:200]
+            raise RuntimeError(
+                f"DashScope web_search error: code={r.status_code}, message={msg}"
+            )
+        out = r.json().get("output") or {}
+        results = (out.get("search_info") or {}).get("search_results") or []
+        out_list: List[Dict] = []
+        for x in results:
+            if not isinstance(x, dict):
+                continue
+            out_list.append({
+                "url": str(x.get("url") or "").strip(),
+                "title": str(x.get("title") or "").strip(),
+                "site_name": str(x.get("site_name") or "").strip(),
+            })
+        return out_list
 
     # ---------- 多模态 (图片理解) ----------
 

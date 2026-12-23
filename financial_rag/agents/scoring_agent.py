@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any
 
 from financial_rag.core.base import BaseAgent, AgentContext, AgentResult
+from financial_rag.guard.service import SKIP_GUARD_ERROR, skipped_guard_result
 
 logger = logging.getLogger(__name__)
 
@@ -88,32 +89,47 @@ class ScoringAgent(BaseAgent):
         ]
 
         # Parallel: evaluate_pipeline_quality ‖ check_hallucination (no data dependency)
+        # 保护防幻觉链路：两者独立降级，guard 故障不连累旧流程分、旧流程分故障不连累 guard
         def _evaluate():
-            return self.call_tool(
-                "evaluate_pipeline_quality",
-                fetched_data=fetched_data,
-                retrieved_items=retrieved_items,
-                agent_results=agent_results if agent_results else None,
-                fill_stats=fill_stats,
-                fetch_elapsed_ms=metadata.get("fetch_elapsed_ms", 0),
-                index_elapsed_ms=metadata.get("index_elapsed_ms", 0),
-                process_elapsed_ms=metadata.get("process_elapsed_ms", 0),
-                output_elapsed_ms=metadata.get("output_elapsed_ms", 0),
-            )
+            try:
+                return self.call_tool(
+                    "evaluate_pipeline_quality",
+                    fetched_data=fetched_data,
+                    retrieved_items=retrieved_items,
+                    agent_results=agent_results if agent_results else None,
+                    fill_stats=fill_stats,
+                    fetch_elapsed_ms=metadata.get("fetch_elapsed_ms", 0),
+                    index_elapsed_ms=metadata.get("index_elapsed_ms", 0),
+                    process_elapsed_ms=metadata.get("process_elapsed_ms", 0),
+                    output_elapsed_ms=metadata.get("output_elapsed_ms", 0),
+                )
+            except Exception as e:
+                # 旧流程分是退役资产：失败只丢分，不影响防幻觉结果与主分析
+                logger.warning(f"[ScoringAgent] evaluate_pipeline_quality 失败，降级为无流程分: {e}")
+                return None
 
         def _check_hallucination():
             # 空文本不在此拦截：工具/ReliabilityService 会返回显式 skipped 标记
-            return self.call_tool(
-                "check_hallucination",
-                output_text=check_text,
-                source_items=source_items if source_items else None,
-                mode=guard_mode,
-            )
+            try:
+                return self.call_tool(
+                    "check_hallucination",
+                    output_text=check_text,
+                    source_items=source_items if source_items else None,
+                    mode=guard_mode,
+                )
+            except Exception as e:
+                # guard 故障不能拖垮 ScoringAgent：降级为显式未校验（禁止静默消失）
+                logger.warning(f"[ScoringAgent] check_hallucination 失败，降级为显式未校验: {e}")
+                return skipped_guard_result(SKIP_GUARD_ERROR)
 
         with ThreadPoolExecutor(max_workers=2) as ex:
             f_eval = ex.submit(_evaluate)
             f_hall = ex.submit(_check_hallucination)
-            pipeline_scores = f_eval.result()
+            try:
+                pipeline_scores = f_eval.result()
+            except Exception as e:
+                logger.warning(f"[ScoringAgent] 流程分结果异常，降级为无流程分: {e}")
+                pipeline_scores = None
             hallucination_check = f_hall.result()
 
         # Sequential: generate_score_report (depends on both parallel results)
@@ -140,7 +156,7 @@ class ScoringAgent(BaseAgent):
 
         return AgentResult(
             success=scoring_success,
-            message=f"全链路评分完成 ({pipeline_scores.get('total_stages', 0)} 阶段)",
+            message=f"全链路评分完成 ({(pipeline_scores or {}).get('total_stages', 0)} 阶段)",
             data={
                 "pipeline_scores": pipeline_scores,
                 "hallucination_check": hallucination_check,

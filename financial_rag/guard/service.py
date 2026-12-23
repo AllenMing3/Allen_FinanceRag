@@ -24,12 +24,29 @@ logger = logging.getLogger(__name__)
 
 SKIP_EMPTY_ANSWER = "empty_answer"
 SKIP_NO_SOURCES = "no_sources"
+# guard 自身故障/结果缺失：保护防幻觉链路不连累主分析，仍给显式未校验
+SKIP_GUARD_ERROR = "guard_error"
 
 # 人读原因（报告/日志用；前端有自己的映射）
 SKIP_REASON_LABELS = {
     SKIP_EMPTY_ANSWER: "无输出文本",
     SKIP_NO_SOURCES: "无检索来源",
+    SKIP_GUARD_ERROR: "防幻觉校验不可用",
 }
+
+
+def skipped_guard_result(reason: str) -> Dict:
+    """显式 skipped 结构（与 check_hallucination 扁平契约同形）；guard 故障也走这里，禁止静默消失。"""
+    return {
+        "skipped": True,
+        "skip_reason": reason,
+        "passed": False,
+        "overall_score": 0.0,
+        "risk": "unknown",
+        "checks": {},
+        "unverified": [],
+        "report": "",
+    }
 
 
 def normalize_sources(sources: Optional[List]) -> List[Dict]:
@@ -83,13 +100,4 @@ class ReliabilityService:
     @staticmethod
     def _skipped(reason: str) -> Dict:
         logger.info(f"[Reliability] 防幻觉校验跳过: {SKIP_REASON_LABELS.get(reason, reason)}")
-        return {
-            "skipped": True,
-            "skip_reason": reason,
-            "passed": False,
-            "overall_score": 0.0,
-            "risk": "unknown",
-            "checks": {},
-            "unverified": [],
-            "report": "",
-        }
+        return skipped_guard_result(reason)

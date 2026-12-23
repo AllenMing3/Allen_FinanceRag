@@ -215,9 +215,16 @@ class TestHotNewsClassifyPrompt:
 
     def test_classify_fields_and_verbatim(self):
         tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
-        for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason", "categories"):
+        for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason", "categories", "event"):
             assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
         assert "逐字" in tpl
+
+    def test_event_dedup_contract(self):
+        """事件去重：prompt 要求同事件给完全相同 event，且说明同事件最多占 1 槽。"""
+        tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
+        assert "完全相同" in tpl
+        assert "同一事件" in tpl
+        assert "最多占 1 槽" in tpl
 
     def test_region_cross_border_rule(self):
         """跨境事件按更直接被冲击方归地域：对华出口管制直接冲击国内产业链 → domestic。"""
@@ -235,3 +242,43 @@ class TestHotNewsClassifyPrompt:
         assert "灰区" in tpl
         assert "不占" in tpl
         assert "巴克莱" in tpl and "高盛" in tpl  # 软词误伤锚例（调查 ≠ 利空）
+
+
+# ===================== 研判方向锚定契约（2026-12 错判修复） =====================
+
+class TestAssessmentDirectionContract:
+    """2026-12-23 美国出口管制法案被误判 bullish major 的回归锁：
+    对华管制以被管制方受损为方向；盘面涨跌幅不是方向/量化证据；reinforce 不翻方向。
+    """
+
+    def test_sanction_framework_direction_anchor(self):
+        fw = prompts.EVENT_REASONING_FRAMEWORK["sanction_restrict"]
+        assert "方向锚定" in fw
+        assert "被管制" in fw and "bearish" in fw
+        assert "不得据此把指数方向翻转成 bullish" in fw
+        assert "国产替代逻辑再获强化" in fw  # 本次错判叙事锚例
+
+    def test_market_move_not_direction_evidence(self):
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "盘面行情涨跌幅" in tpl
+        assert "验证市场定价" in tpl
+        assert "盘面涨跌不是方向证据" in tpl
+
+    def test_verdict_grading_direction_anchor(self):
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "方向锚定：管制/制裁/断供类事件以被管制、被断供方" in tpl
+
+    def test_chain_relation_reinforce_same_direction(self):
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "reinforce 要求方向一致" in tpl
+        assert "override/weaken" in tpl
+
+    def test_key_signals_type_by_index_direction(self):
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "按对科创50指数方向标注" in tpl
+        assert "管制/断供/受损事实=negative" in tpl
+        assert "盘面行情涨跌幅（如\"板块涨3%\"）不算事件量级" in tpl
+
+    def test_self_check_has_direction_guard(self):
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "方向不被盘面/叙事带走" in tpl
