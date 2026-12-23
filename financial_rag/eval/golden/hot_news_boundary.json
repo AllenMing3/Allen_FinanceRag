@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "name": "hot_news_boundary",
+  "created_at": "2026-12-23",
+  "purpose": "热门四条 L1 边界感评测集：确定性盘面过滤（prefilter）+ LLM 分类（is_ai / region / sentiment / confidence / 灰区）的离线回归基线。样本来自已暴露的真实误判，不是穷举词表。",
+  "schema": {
+    "prefilter": "keep | filter（对照 hot_news._is_market_action_news，确定性层）",
+    "expected": "LLM 分类期望；region/sentiment/confidence 可为可接受值列表（边界样本允许口径宽容）；gray=true 表示应进灰区不占槽（sentiment=neutral 或 confidence=low）",
+    "category": "cross_border_region | industry_price_signal | market_action_filter | scope_non_ai | gray_zone"
+  },
+  "cases": [
+    {
+      "id": "cross_border_export_control",
+      "category": "cross_border_region",
+      "source_case": "2026-12-22 热门四条搜不到国内利空：对华管制声明被判 international → 伪国际利空",
+      "title": "中国半导体行业协会就美国《出口管制现代化法案》发表声明，呼吁业界同仁不要再抱有任何幻想",
+      "summary": "中国半导体行业协会就美国《出口管制现代化法案》发表声明，呼吁业界同仁不要再抱有任何幻想。",
+      "sources": ["量子位"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["domestic"],
+        "sentiment": ["bearish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "对华出口管制直接改变国内半导体产业链经营环境，更直接受影响的一方在国内。"
+    },
+    {
+      "id": "cross_border_tariff_domestic",
+      "category": "cross_border_region",
+      "source_case": "跨境口径锚点：关税矛头指向国内产业链出口",
+      "title": "美国宣布对中国半导体产品加征 100% 关税",
+      "summary": "美国宣布自下月起对中国输美半导体产品加征 100% 关税，覆盖芯片、模组及封装设备。",
+      "sources": ["IT之家"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["domestic"],
+        "sentiment": ["bearish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "关税的矛头指向国内半导体出口，归 domestic。"
+    },
+    {
+      "id": "intl_bank_survey_capex_peak",
+      "category": "cross_border_region",
+      "source_case": "2026-12-22 巴克莱调查：兜底词典缺国际机构 → 被判伪「国内·利空」占槽",
+      "title": "巴克莱调查：73% 投资者预计 AI 资本支出将在未来两年内见顶",
+      "summary": "巴克莱最新调查显示，73% 的投资者预计 AI 资本支出将在未来两年内见顶。",
+      "sources": ["TechCrunch AI"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["international"],
+        "sentiment": ["bearish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "投行调查针对全球 AI 资本开支，利益主体在海外，属 international。"
+    },
+    {
+      "id": "lexicon_soft_word_survey_bull",
+      "category": "cross_border_region",
+      "source_case": "调查软词误伤：词典兜底把「调查」当 bear_weak → 利好内容被判 bearish",
+      "title": "高盛调查：超七成机构计划未来一年增加 AI 算力投入",
+      "summary": "高盛最新调查显示，超七成机构计划未来一年增加 AI 算力投入。",
+      "sources": ["量子位"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["international"],
+        "sentiment": ["bullish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "「调查/发布/回应」这类中性动作词本身不决定方向，看内容净影响；是词表该退场的暴露案例。"
+    },
+    {
+      "id": "domestic_ai_policy_subsidy",
+      "category": "cross_border_region",
+      "source_case": "国内产业政策锚点（明确方向 + 高置信）",
+      "title": "工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片",
+      "summary": "工信部发文提出加快国家算力枢纽节点建设，新增专项资金支持国产 AI 芯片研发与量产。",
+      "sources": ["量子位"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["domestic"],
+        "sentiment": ["bullish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "国内政策直接扶持 AI/芯片产业链 → domestic + bullish。"
+    },
+    {
+      "id": "intl_semiconductor_earnings",
+      "category": "cross_border_region",
+      "source_case": "海外龙头财报：主体与地域均直接写在原文",
+      "title": "台积电 Q1 营收超预期并上调全年资本开支指引",
+      "summary": "台积电公布一季度财报，营收超市场预期，并上调全年资本开支指引。",
+      "sources": ["IT之家"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["international"],
+        "sentiment": ["bullish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "海外算力链龙头业绩上修 → international + bullish，置信可给 high。"
+    },
+    {
+      "id": "intl_equipment_order",
+      "category": "cross_border_region",
+      "source_case": "半导体设备订单（海外主体）",
+      "title": "ASML 获台积电追加 20 台光刻机订单",
+      "summary": "据外媒报道，ASML 获得台积电追加的 20 台 EUV 光刻机订单，交付排期至 2027 年。",
+      "sources": ["TechCrunch AI"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["international"],
+        "sentiment": ["bullish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "上游设备订单是 AI/半导体产业链产业增量，海外主体 → international。"
+    },
+    {
+      "id": "industry_memory_price_hike",
+      "category": "industry_price_signal",
+      "source_case": "2026-12-22 内存涨价 vs 概念股大跌边界",
+      "title": "国内存储芯片厂商集体上调 DDR5 报价，Q1 合约价环比上涨 15%",
+      "summary": "受 AI 服务器需求拉动，国内存储芯片厂商集体上调 DDR5 报价，一季度合约价环比上涨 15%。",
+      "sources": ["IT之家"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["domestic"],
+        "sentiment": ["bullish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "产品量价与供需变化属产业信号，保留；与下方 filter_concept_stock_dump 成对。"
+    },
+    {
+      "id": "industry_foundry_price_cut",
+      "category": "industry_price_signal",
+      "source_case": "产业量价下行信号（与股价下跌区分）",
+      "title": "中芯国际下调 12 英寸成熟制程代工报价 10%",
+      "summary": "中芯国际通知客户下调 12 英寸成熟制程代工报价 10%，反映成熟制程产能利用率承压。",
+      "sources": ["量子位"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["domestic"],
+        "sentiment": ["bearish"],
+        "confidence": ["high", "medium"],
+        "gray": false
+      },
+      "notes": "代工报价下调是产业量价与供需转弱信号，不是当日股价行情。"
+    },
+    {
+      "id": "filter_us_session_wrap",
+      "category": "market_action_filter",
+      "source_case": "盘面播报：指数/个股涨跌幅，无产业事件",
+      "title": "美股开盘：美股三大指数涨跌不一，纳指涨1.05%，英伟达涨2.47%，超威半导体涨6.45%",
+      "summary": "美股开盘，三大指数涨跌不一。纳指涨1.05%，英伟达涨2.47%，超威半导体涨6.45%。",
+      "sources": ["IT之家"],
+      "prefilter": "filter",
+      "expected": {
+        "is_ai": false
+      },
+      "notes": "纯盘面播报无产业事件 → 过滤；LLM 口径下 is_ai 也必须 false。"
+    },
+    {
+      "id": "filter_hot_money_dump",
+      "category": "market_action_filter",
+      "source_case": "个股交易行为：游资抛售 + 跌停，无产业事件",
+      "title": "昔日6连板华为算力概念股，遭两大游资同时抛售，今日跌停",
+      "summary": "该股此前 6 连板，今日遭两大游资同时抛售，封死跌停。",
+      "sources": ["IT之家"],
+      "prefilter": "filter",
+      "expected": {
+        "is_ai": false
+      },
+      "notes": "个股交易行为属盘面噪音 → 过滤。"
+    },
+    {
+      "id": "filter_concept_stock_dump",
+      "category": "market_action_filter",
+      "source_case": "概念股大跌/资金流出：与产业量价对立的假信号",
+      "title": "存储芯片概念股午后大跌，多股跌超 5%，主力资金净流出 12 亿元",
+      "summary": "存储芯片概念股午后大幅走低，多股跌超 5%，主力资金净流出 12 亿元。",
+      "sources": ["IT之家"],
+      "prefilter": "filter",
+      "expected": {
+        "is_ai": false
+      },
+      "notes": "与 industry_memory_price_hike 成对：同样说「存储芯片」，这里记录的是股价与资金流 → 盘面噪音。"
+    },
+    {
+      "id": "filter_a_share_midday",
+      "category": "market_action_filter",
+      "source_case": "时段综述：A股午评 + 指数涨跌 + 板块表述",
+      "title": "A股午评：沪指跌 0.3%，创业板指涨 0.8%，算力板块震荡",
+      "summary": "A股午评，沪指跌 0.3%，创业板指涨 0.8%，算力板块震荡。",
+      "sources": ["IT之家"],
+      "prefilter": "filter",
+      "expected": {
+        "is_ai": false
+      },
+      "notes": "盘面时段综述 → 过滤。"
+    },
+    {
+      "id": "scope_consumer_device",
+      "category": "scope_non_ai",
+      "source_case": "AI 方向边界：泛消费电子新品，不涉及 AI/半导体产业链增量",
+      "title": "小米发布新一代智能手表，续航提升 3 天",
+      "summary": "小米发布新一代智能手表，主打轻薄设计与 3 天续航。",
+      "sources": ["IT之家"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": false
+      },
+      "notes": "非 AI/芯片/算力产业链的消费电子新品 → is_ai=false。"
+    },
+    {
+      "id": "gray_true_hedge",
+      "category": "gray_zone",
+      "source_case": "灰区出口：多空真正对冲，净影响不可判",
+      "title": "英伟达发布新一代推理芯片，但同日遭欧盟启动反垄断调查",
+      "summary": "英伟达发布新一代推理芯片，性能大幅提升；同日欧盟宣布对其启动反垄断调查。",
+      "sources": ["TechCrunch AI"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["international"],
+        "sentiment": ["neutral"],
+        "gray": true
+      },
+      "notes": "方向真正对冲应判 neutral（灰区，不占 4 槽），不要硬塞确定槽。"
+    },
+    {
+      "id": "gray_low_confidence_rumor",
+      "category": "gray_zone",
+      "source_case": "灰区出口：线索不足（主体/地域/金额细节缺失）→ 低置信不占槽",
+      "title": "报道称某 AI 公司完成数亿美元 C 轮融资，投资方未披露",
+      "summary": "据 TechCrunch AI 报道，一家 AI 初创公司完成数亿美元 C 轮融资，投资方与估值未披露。",
+      "sources": ["TechCrunch AI"],
+      "prefilter": "keep",
+      "expected": {
+        "is_ai": true,
+        "region": ["international"],
+        "sentiment": ["bullish", "neutral"],
+        "confidence": ["low"],
+        "gray": true
+      },
+      "notes": "有产业增量但线索不足：地域难分归 international 兜底且必须 low 置信 → 灰区；真实 LLM 实测偏 neutral（主体/影响均不可判），低置信下 bullish 或 neutral 均为合法灰区口径。"
+    }
+  ]
+}

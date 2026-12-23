@@ -4,8 +4,10 @@
 The Verge AI / OpenAI News / Hacker News，见 rss_fetcher.AI_FEEDS）；不再从
 同花顺/新浪/东财泛财经滚动里捞（噪声高、缺少 AI 产业事件）。
 - 方向/地域/情绪（2026-12 用户拍板去词典化）：候选聚类分批交 LLM 语义判断哪些新闻属于 AI/芯片方向、
-  国内还是国际、利好还是利空及强度与关键要素（HOT_NEWS_CLASSIFY_*）；规则词典
+  国内还是国际、利好还是利空及强度/置信度与关键要素（HOT_NEWS_CLASSIFY_*）；规则词典
   （data/dictionaries/lexicon.json 经 shared/lexicon.py）只做 LLM 缺失/调用失败时的兜底
+- 灰区合法出口（2026-12-23 线 1 试点）：LLM 判 neutral 或 confidence=low 的候选不占 4 槽，
+  进 data["gray"] 透出供审计（宁空槽不塞假判）；边界样本集在 financial_rag/eval/golden/
 - 市场表现类新闻不做候选（2026-12-16 用户拍板）：当天盘面播报 / 指数涨跌 / 个股涨跌停连板 /
   游资与资金流向等无产业事件增量（我们在做未来 1~2 周推测），先做确定性过滤再送 LLM 分类；
   但产品/材料价格涨跌（内存涨价、晶圆报价重挫）、供需/库存、上下游传导属产业信号，保留（2026-12-22）
@@ -320,10 +322,11 @@ def _verbatim_terms(terms, text: str) -> List[str]:
 
 
 def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
-    """LLM 批量分类候选聚类：AI 方向 / 地域 / 情绪与强度 / 关键要素。
+    """LLM 批量分类候选聚类：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素。
 
-    返回 {id: {is_ai, region, sentiment, strength, terms, reason}}；
+    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence}}；
     调用失败或输出非法返回空 dict（调用方逐条回落规则词典，不静默丢新闻）。
+    confidence 缺失/非法回落 medium（不凭空制造灰区，也不冒充高置信）。
     """
     if not llm or not batch:
         return {}
@@ -384,8 +387,13 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
         terms = terms if isinstance(terms, list) else []
         reason = it.get("reason")
         reason = reason.strip()[:100] if isinstance(reason, str) else ""
+        conf = it.get("confidence")
+        conf = conf.strip().lower() if isinstance(conf, str) else ""
+        if conf not in ("high", "medium", "low"):
+            conf = "medium"
         out[idx] = {"is_ai": is_ai, "region": region, "sentiment": sent,
-                    "strength": strength, "terms": terms, "reason": reason}
+                    "strength": strength, "terms": terms, "reason": reason,
+                    "confidence": conf}
     return out
 
 
@@ -525,6 +533,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             ex.shutdown(wait=False, cancel_futures=True)
 
     buckets: Dict[tuple, List[Dict]] = {}
+    gray: List[Dict] = []
     ai_events = 0
     for ci, c in enumerate(clusters):
         cls = llm_map.get(ci)
@@ -533,17 +542,34 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         t_sq = _strip_short_quotes(t_raw) or t_raw
         b_sq = _strip_short_quotes(b_raw) or b_raw
         if cls is not None:
-            # LLM 语义判定：AI 方向 / 地域 / 情绪与强度 / 关键要素
+            # LLM 语义判定：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素
             if not cls["is_ai"]:
                 continue  # 非 AI / 芯片方向：对科创50 综合影响有限，不进候选
             ai_events += 1
-            if cls["sentiment"] == "neutral":
+            conf = cls.get("confidence") or "medium"
+            matched = _verbatim_terms(cls.get("terms"), c["title"] + " " + c["content"])
+            ai_all = matched[:3]
+            # 灰区合法出口（2026-12-23）：方向不可判（neutral）或低置信（low）不占 4 槽，
+            # 进 gray 透出供审计；宁空槽不塞假判
+            gray_why = "方向不可判（neutral）" if cls["sentiment"] == "neutral" else (
+                "低置信（low）" if conf == "low" else "")
+            if gray_why:
+                gray.append({
+                    "title": c["title"],
+                    "source": " / ".join(sorted(c["sources"])),
+                    "publish_time": c["latest"].strftime("%Y-%m-%d %H:%M"),
+                    "url": c["url"],
+                    "region": cls["region"],
+                    "sentiment": cls["sentiment"],
+                    "confidence": conf,
+                    "terms": matched,
+                    "reason": cls.get("reason") or "",
+                    "gray_reason": gray_why,
+                })
                 continue
             region = cls["region"]
             sent = cls["sentiment"]
             strength = cls["strength"]
-            matched = _verbatim_terms(cls.get("terms"), c["title"] + " " + c["content"])
-            ai_all = matched[:3]
             classifier = "llm"
         else:
             # 规则词典兜底（原逻辑，零行为变化）
@@ -560,6 +586,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
                 continue
             ai_all = (ai_title + ai_body)[:3]
             classifier = "rule"
+            conf = ""
         age_h = max(0.0, (now - c["latest"]).total_seconds() / 3600.0)
         fresh = 2.0 if age_h <= 12 else (1.0 if age_h <= 24 else 0.0)
         raw_sources = {s.split("财经")[0].strip() or s for s in c["sources"]}
@@ -587,6 +614,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             "region": region, "sentiment": sent, "heat": round(heat, 1),
             "heat_why": " · ".join(why) or "今日发布",
             "classifier": classifier,
+            "confidence": conf if classifier == "llm" else "",
         })
         buckets.setdefault((region, sent), []).append(c)
 
@@ -616,6 +644,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
                     "heat": chosen["heat"],
                     "heat_why": chosen["heat_why"],
                     "classifier": chosen.get("classifier", "rule"),
+                    "confidence": chosen.get("confidence", ""),
                 },
             })
         else:
@@ -636,6 +665,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         "source": "mock" if mock else "live",
         "classifier": "llm" if llm_map else "rule",
         "llm_classified": len(llm_map),
+        "gray": gray,
         "cached": False,
         "slots": slots,
     }
@@ -644,7 +674,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
     else:
         logger.info(f"[hot-news] 原始 {len(parsed)} 条 → 聚类 {len(clusters) + market_action_filtered} 事件（过滤市场表现 {market_action_filtered}）→ "
                     f"有效候选 {len(clusters)} → AI/芯片 {ai_events} 条 → "
-                    f"{data['scored_size']} 条带方向 → {sum(1 for s in slots if s['item'])}/4 槽命中"
+                    f"{data['scored_size']} 条带方向 · 灰区 {len(gray)} 条 → {sum(1 for s in slots if s['item'])}/4 槽命中"
                     f"（分类器={data['classifier']}，LLM 判定 {len(llm_map)}/{len(clusters)}）")
     with _CACHE_LOCK:
         _CACHE["ts"] = now_ts

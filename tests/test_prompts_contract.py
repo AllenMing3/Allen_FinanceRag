@@ -225,3 +225,13 @@ class TestHotNewsClassifyPrompt:
         assert "对华出口管制" in tpl
         assert "更直接受影响的一方" in tpl
         assert "出口管制现代化法案" in tpl
+
+    def test_confidence_and_gray_zone(self):
+        """线 1 边界感：confidence 三档 + 灰区合法出口（neutral/low 不占槽）+ 原则锚例。"""
+        tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
+        assert "confidence" in tpl
+        for level in ("high", "medium", "low"):
+            assert level in tpl
+        assert "灰区" in tpl
+        assert "不占" in tpl
+        assert "巴克莱" in tpl and "高盛" in tpl  # 软词误伤锚例（调查 ≠ 利空）

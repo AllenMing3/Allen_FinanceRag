@@ -100,6 +100,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `agents/` | 3 个 Agent：Ingestion / Analysis / Scoring |
 | `tools/` | 9 个工具模块（analysis 6 / data 1 / extraction 2）+ `core.py`（FunctionRegistry 与注册） |
 | `pick_news/` | ① 筛选新闻：`hot_news.py`（今日热门四条：抓取 → 市场表现噪声过滤 → 分类 → 2×2 选槽）· `rss_fetcher.py`（AI/科技媒体 RSS + 门户检索新闻源） |
+| `eval/` | 评测资产：`golden/hot_news_boundary.json`（热门四条边界样本集）· `hot_news_eval.py`（离线对照评分：过滤层 + LLM 分类字段/灰区） |
 | `judge/` | ② 判别涨跌幅：`analysis.py`（研判编排入口）· `assessment.py`（LLM 评判）· `assessment_fallback.py`（规则兜底）· `analysis_contract.py`（输出契约）· `judgment/`（重大性 / 幅度 / 融合 / 操作节奏）· `intercept.py`（拦截观察簿） |
 | `chart/` | ③ 出图（后端作图供数）：`market.py`（指数日线 + 两市成交额 + 交易日历 + 状态）· `market_sync.py`（腾讯日线同步）；供 `GET /api/market/index` → graph.js / az_trend.js |
 | `evidence/` | ④ 依据：`analysis_context.py`（历史同类 / 基率 / 在途前情 / 市场环境 + `build_full_analysis_text`）· `context_builder.py`（证据 grounding 组装）· `persistence.py`（KB 存储） |
@@ -241,7 +242,9 @@ graph TD
 
 - **数据源**：AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News，见 `rss_fetcher.AI_FEEDS`）；2026-12 换源，不再从同花顺（接口 403）/ 新浪（泛财经）/ 东财（ETF 盘面噪声）取热门候选；缓存 10 分钟；`?refresh=1` 强制重抓。
 - **筛选**：当天发布优先（当天池不足回退近 24 小时并标注 `window`）；**先做市场表现类新闻过滤**（盘面播报 / 指数涨跌 / 个股涨跌停连板 / 资金流向等无产业增量；含产业事件词则保留）；同事件按标题 bigram 包含度聚类，选槽时避免同一事件占两槽。
-- **分类**：候选聚类分批交 LLM 语义判断方向 / 地域 / 情绪强度与关键要素；规则词典（`data/dictionaries/lexicon.json` 经 `shared/lexicon.py`）只做 LLM 缺失 / 失败兜底。跨境事件按更直接受影响的一方归地域（对华出口管制 / 实体清单 / 制裁 / 关税直接冲击国内产业链 → domestic；投行调查 / 海外监管 / 海外公司裁员等 → international）；兜底词典同样把国际投行与机构（巴克莱 / 高盛 / 摩根大通等）归 international，避免伪「国内·利空」。
+- **分类**：候选聚类分批交 LLM 语义判断方向 / 地域 / 情绪强度 / **置信度**与关键要素（prompt 用原则 + 锚例，不再靠关键词清单）；规则词典（`data/dictionaries/lexicon.json` 经 `shared/lexicon.py`）只做 LLM 缺失 / 失败兜底。跨境事件按更直接受影响的一方归地域（对华出口管制 / 实体清单 / 制裁 / 关税直接冲击国内产业链 → domestic；投行调查 / 海外监管 / 海外公司裁员等 → international）；兜底词典同样把国际投行与机构（巴克莱 / 高盛 / 摩根大通等）归 international，避免伪「国内·利空」。
+- **灰区合法出口（线 1 边界感试点）**：LLM 判 `neutral`（多空真正对冲/方向不可判）或 `confidence=low`（线索不足）的候选**不占 4 槽**，进响应 `gray` 列表（含 `gray_reason` / `terms` / `reason` / `confidence`）透出供审计；宁空槽不塞假判。占槽项 `item` 带 `confidence`（high/medium/low；规则兜底为空串）。
+- **边界样本集**：`financial_rag/eval/golden/hot_news_boundary.json`（来自已暴露误判：对华管制 / 巴克莱调查 / 调查软词误伤 / 内存涨价 vs 概念股大跌 / 多空对冲 / 盘面播报）+ `eval/hot_news_eval.py` 离线对照评分（过滤层 + 分类字段 + 灰区判定），测试锁定。
 - **热度**：多源同事件共现 + 情绪强度 + 关键要素数 + 新鲜度 + 摘要丰富度。
 - **诚实缺席**：某槽无达标样本返回 `item=None` + `reason`，不硬凑。
 - **前端提示**：接口只返回标题 + 平台概要，点卡片填入后提示用户打开原文补全全文再分析。
@@ -458,7 +461,7 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 
 ### 7.5 `pick_news/hot_news.py` · `shared/lexicon.py` · `shared/calibration.py`
 
-- **hot_news**：今日热门四条（详见 §3.4）。
+- **hot_news**：今日热门四条（详见 §3.4）；边界样本集与离线对照评分见 `eval/`（`hot_news_eval.py` + `golden/hot_news_boundary.json`）。
 - **lexicon**：关键词 / 公司名 / 行业名语义词表统一配置（读 `data/dictionaries/lexicon.json`），加词只改 JSON。
 - **calibration**：数值口径统一配置。
 
