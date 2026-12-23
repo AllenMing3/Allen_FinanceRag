@@ -188,6 +188,16 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
             "用法：放量环境承接力强，利好易放大、利空易消化；缩量环境承接力弱，利好易受抑、利空易放大。"
             "判幅度与写 basis 时须结合此流动性背景；但成交额本身不是新闻事件，不得当作 key_signal 的原文证据。"
         )
+        if state.get("sustained_low"):
+            _amt = state.get("recent_avg_amount")
+            _r = state.get("sustained_ratio_pct")
+            _detail = ((f"（近{state.get('sustained_days') or '数'}交易日均额 {_amt:.0f} 亿元，"
+                        f"较此前基线 {_r:+.1f}%）")
+                       if isinstance(_amt, (int, float)) and isinstance(_r, (int, float)) else "")
+            base += (
+                f"\n长期低量环境{_detail}：存量资金博弈、增量承接不足，利好利空影响均受抑；"
+                "系统已对事件幅度统一打折，你判幅度时按常规口径即可，不必再额外压低。"
+            )
     if external is not None:
         if external.get("available"):
             base += (

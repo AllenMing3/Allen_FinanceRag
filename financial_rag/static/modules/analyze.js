@@ -608,6 +608,9 @@ export const AnalyzePanel = {
               <span class="az-hot-tag"><i class="az-hot-dot" :class="s.sentiment"></i>{{ s.label }}<em v-if="s.item" class="az-hot-heat">🔥 {{ s.item.heat }}</em></span>
               <template v-if="s.item">
                 <span class="az-hot-title">{{ s.item.title }}</span>
+                <span v-if="(s.item.categories || []).length" class="az-hot-cats">
+                  <span v-for="(c, ci) in s.item.categories" :key="'hc-' + ci" class="az-hot-cat">{{ c }}</span>
+                </span>
                 <span class="az-hot-foot">
                   <span class="az-hot-sub">{{ s.item.source }} · {{ (s.item.publish_time || '').slice(5, 16) }}</span>
                   <a v-if="s.item.url" class="az-hot-origin" :href="s.item.url" target="_blank" rel="noopener noreferrer" title="打开原报道看全文" @click.stop>原文 ↗</a>
@@ -619,9 +622,9 @@ export const AnalyzePanel = {
           <div v-if="hot.gray.length" class="az-hot-gray">
             <div class="az-hot-gray-head">
               <strong>🟡 灰区待观察（{{ hot.gray.length }} 条）</strong>
-              <span>方向不可判（neutral）或低置信（low）的 AI/芯片候选，按口径不占上方 4 槽（宁空槽不塞假判），仅供人工回看</span>
+              <span>方向不可判（neutral）或低置信（low）的 AI/芯片候选，按口径不占上方 4 槽（宁空槽不塞假判），仅供人工回看<template v-if="hot.gray.length > 3">；仅展示前 3 条</template></span>
             </div>
-            <div v-for="(g, gi) in hot.gray" :key="'gray-' + gi" class="az-hot-gray-item">
+            <div v-for="(g, gi) in hot.gray.slice(0, 3)" :key="'gray-' + gi" class="az-hot-gray-item">
               <div class="az-hot-gray-row">
                 <span class="az-hot-gray-why">{{ g.gray_reason }}</span>
                 <span class="az-hot-gray-conf" :class="g.confidence">confidence: {{ g.confidence || '—' }}</span>
@@ -629,6 +632,10 @@ export const AnalyzePanel = {
                 <a v-if="g.url" class="az-hot-origin" :href="g.url" target="_blank" rel="noopener noreferrer">原文 ↗</a>
               </div>
               <div class="az-hot-gray-title">{{ g.title }}</div>
+              <div v-if="(g.categories || []).length" class="az-hot-gray-terms">
+                <span class="az-hot-term-label">分类</span>
+                <span v-for="(c, ci) in g.categories" :key="'gc-' + ci" class="az-hot-term">{{ c }}</span>
+              </div>
               <div v-if="g.terms && g.terms.length" class="az-hot-gray-terms">
                 <span class="az-hot-term-label">terms</span>
                 <span v-for="(t, ti) in g.terms" :key="ti" class="az-hot-term">{{ t }}</span>

@@ -5,7 +5,7 @@
 """
 from financial_rag.shared.calibration import (
     DOMESTIC_BULLISH_FACTOR, GRADE_MAG_FACTOR, LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF,
-    MARKET_TERM_CAP_PCT, MARKET_TERM_COEF, REGION_MAG_FACTOR,
+    LOW_TURNOVER_FACTOR, MARKET_TERM_CAP_PCT, MARKET_TERM_COEF, REGION_MAG_FACTOR,
 )
 from financial_rag.judge.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
 from financial_rag.judge.judgment.rules import transmission_factor
@@ -24,14 +24,15 @@ def _sign(verdict: str) -> int:
 # 数值口径统一收拢到 calibration.py（GRADE_MAG_FACTOR），保留旧名别名供旧调用方
 _GRADE_MAG_FACTOR = GRADE_MAG_FACTOR
 
-# 新闻来源地域 → 幅度因子（2026-12 用户决策）：国内新闻对科创50 的影响适当打折，
-# 国际（全球科技/海外政策）新闻传导适当放大。经验初值 ±10%，非实测；
+# 新闻来源地域 → 幅度因子（2026-12 用户决策，12-23 加码国内）：国内新闻对科创50 的影响打折
+# （新闻天然落后机构、部分情绪已提前消耗 + 媒体侧放大实际影响：利空源受控、利好宣传放大），
+# 国际（全球科技/海外政策）新闻传导适当放大。经验初值、非实测；
 # 后续按台账分地域战绩（by_region 命中率/幅度偏差）校准。未知/未标注 → 1.0 中性。
 _REGION_MAG_FACTOR = REGION_MAG_FACTOR
 
-# 国内利好降级（2026-12 用户拍板，两轮历史回放实证）：平稳市里国内重大利好
-# 实际效果系统性低于预期（2025-11~12 样本 3/3 高估）→ 国内利好额外打折 0.9→0.75；
-# 国内利空保持 0.9（2026-08 深跌市里国内利空反而低估，不再压）。
+# 国内利好降级（2026-12 用户拍板，两轮历史回放实证 + 12-23 宣传侧放大加码）：平稳市里国内
+# 重大利好实际效果系统性低于预期（2025-11~12 样本 3/3 高估）→ 国内利好额外打折 0.75→0.65；
+# 国内利空/中性跟随地域因子 0.9→0.8（12-23 用户：国内新闻整体还要降）。
 _DOMESTIC_BULLISH_FACTOR = DOMESTIC_BULLISH_FACTOR
 
 
@@ -45,6 +46,21 @@ def region_factor(source_region: str, direction: str = "") -> float:
     if region == "domestic" and direction == "bullish":
         return _DOMESTIC_BULLISH_FACTOR
     return _REGION_MAG_FACTOR.get(region, 1.0)
+
+
+def turnover_factor(turnover_state) -> float:
+    """长期低量环境折扣（2026-12-23 用户拍板）：利好利空对称下调。
+
+    只认 market.market_turnover_state() 真实 feed 快照且 sustained_low=True；
+    缺席/数据不足/mock/旧调用方未传 → 1.0（旧行为逐字节不变）。
+    """
+    if not isinstance(turnover_state, dict):
+        return 1.0
+    src = str(turnover_state.get("data_source") or "").strip().lower()
+    if (turnover_state.get("available") is True and src != "mock"
+            and turnover_state.get("sustained_low") is True):
+        return LOW_TURNOVER_FACTOR
+    return 1.0
 
 
 # 低置信响应（2026-12 用户批准：让 LLM 的「没把握」算数）——只 low 档响应，

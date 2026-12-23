@@ -30,8 +30,20 @@ W_KB = 0.2
 W_SELF = 0.8
 W_RULE_IN_SELF = 0.5
 GRADE_MAG_FACTOR = {"major": 2.0, "moderate": 1.0, "minor": 0.55}
-REGION_MAG_FACTOR = {"domestic": 0.9, "international": 1.1}
-DOMESTIC_BULLISH_FACTOR = 0.75
+# 地域幅度因子（2026-12-23 用户加码）：国内新闻天然落后机构（部分情绪已提前消耗），
+# 且媒体侧放大事件实际影响（利空信息源受控、利好在宣传侧放大）→ 国内整体再打折、利好更甚；
+# 国际 1.1 不变；经验初值、待台账 by_region 分地域战绩校准。
+REGION_MAG_FACTOR = {"domestic": 0.8, "international": 1.1}
+DOMESTIC_BULLISH_FACTOR = 0.65
+# 长期低量环境折扣（2026-12-23 用户拍板）：市场长期处于较低成交量时，存量资金博弈、增量承接不足，
+# 利好利空影响力都要下调（对称乘在事件项 α：地域因子之后、市场项 g 之前，市场 beta 不缩放）。
+# 判定：近 TURNOVER_SUSTAINED_DAYS 交易日均额较此前 TURNOVER_BASELINE_DAYS 日均额
+# 低于 -TURNOVER_TREND_THRESHOLD_PCT%；基线有效日不足 TURNOVER_BASELINE_MIN_DAYS 天 →
+# 诚实不触发；mock/缺席永不参与。经验初值、待台账分桶战绩校准。
+TURNOVER_SUSTAINED_DAYS = 5
+TURNOVER_BASELINE_DAYS = 20
+TURNOVER_BASELINE_MIN_DAYS = 10
+LOW_TURNOVER_FACTOR = 0.85
 LOW_CONF_LLM_U = 0.6
 LOW_CONF_RULE_IN_SELF = 0.7
 SHORT_WINDOW_BASE_DAYS = 7.0

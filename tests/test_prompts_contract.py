@@ -215,7 +215,7 @@ class TestHotNewsClassifyPrompt:
 
     def test_classify_fields_and_verbatim(self):
         tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
-        for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason"):
+        for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason", "categories"):
             assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
         assert "逐字" in tpl
 

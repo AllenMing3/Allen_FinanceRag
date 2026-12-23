@@ -96,7 +96,7 @@ L1 输入也会进 L2 的对账样本（如 probability → Brier）。
 | 重大性门槛 | `MATERIALITY_THRESHOLD=40`、`MATERIALITY_NON_SECTOR_OFFSET=5`、`MATERIALITY_POLICY`（默认 `llm_primary`） | L2 | 经验值；策略开关已有，阈值待校准 |
 | 行情 / 流动性 | `REGIME_THRESHOLD_PCT=10.0`、`TURNOVER_TREND_THRESHOLD_PCT=10.0`、`BETA_FACTOR=2.8` | L2 | 经验值 |
 | 幅度融合 | `MAGNITUDE_CAP=20.0`、`W_KB=0.2`、`W_SELF=0.8`、`W_RULE_IN_SELF=0.5`、`LOW_CONF_RULE_IN_SELF=0.7`、`LOW_CONF_LLM_U=0.6` | L2 | 经验值；`by_means.confidence` 样本后校准 |
-| 强度 / 地域 / 信号乘数 | `GRADE_MAG_FACTOR={major:2.0, moderate:1.0, minor:0.55}`、`REGION_MAG_FACTOR={domestic:0.9, international:1.1}`、`DOMESTIC_BULLISH_FACTOR=0.75` | L2 | 经验值；`by_region` 样本后校准 |
+| 强度 / 地域 / 低量 / 信号乘数 | `GRADE_MAG_FACTOR={major:2.0, moderate:1.0, minor:0.55}`、`REGION_MAG_FACTOR={domestic:0.8, international:1.1}`、`DOMESTIC_BULLISH_FACTOR=0.65`、`LOW_TURNOVER_FACTOR=0.85`（长期低量判定：`TURNOVER_SUSTAINED_DAYS=5`、`TURNOVER_BASELINE_DAYS=20`、`TURNOVER_BASELINE_MIN_DAYS=10`，较基线低 `-TURNOVER_TREND_THRESHOLD_PCT`%，利好利空对称） | L2 | 经验值；`by_region` / 低量分桶样本后校准 |
 | 窗口 | `SHORT_WINDOW_BASE_DAYS=7.0`、`WINDOW_FACTOR_CAP=3.0`、`TERMINAL_DEFAULT_DAYS=30` | L2 | 30 天已由用户拍板；窗口系数经验值 |
 | 市场项 g(y) | `MARKET_TERM_COEF=0.3`、`MARKET_TERM_CAP_PCT=4.0` | L2 | 经验值；`by_regime` 样本后校准 |
 

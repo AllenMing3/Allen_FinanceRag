@@ -268,3 +268,84 @@ class TestExcessAlphaAlignment:
         legacy = {"verdict": "bullish", "star50_impact": {"magnitude_pct": [5.0, 8.0]}}
         old = _magnitude_check(legacy, 6.0, use_event_alpha=True)
         assert old["expected"] == [5.0, 8.0] and old["basis"] == "total"
+
+
+class TestRegionFactor:
+    """国内新闻再降档（2026-12-23）：整体 0.8、利好 0.65；国际 1.1 不变；缺省中性。"""
+
+    text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
+
+    def test_domestic_bullish_and_bearish(self):
+        assert judgment.region_factor("domestic", "bullish") == 0.65
+        assert judgment.region_factor("domestic", "bearish") == 0.8
+        assert judgment.region_factor("domestic") == 0.8
+        assert judgment.region_factor("international", "bullish") == 1.1
+        assert judgment.region_factor("", "bullish") == 1.0
+
+    def test_synthesize_scales_and_traces(self):
+        structured = {"verdict": "bullish", "verdict_grade": "moderate",
+                      "event_type": "policy_regulation"}
+        dom = judgment.synthesize(self.text, structured, "bullish", "high",
+                                  source_region="domestic")
+        assert dom["judgment_trace"]["magnitude"]["region_factor"] == 0.65
+        assert "国内利好降级" in dom["star50_impact"]["magnitude_basis"]
+        none = judgment.synthesize(self.text, structured, "bullish", "high")
+        assert dom["star50_impact"]["magnitude_pct"][0] == pytest.approx(
+            none["star50_impact"]["magnitude_pct"][0] * 0.65, abs=0.02)
+
+
+class TestTurnoverFactor:
+    """长期低量环境折扣（2026-12-23）：利好利空对称 0.85；缺席/mock/未触发 → 1.0。"""
+
+    text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
+
+    def test_factor_gating(self):
+        assert judgment.turnover_factor(None) == 1.0
+        assert judgment.turnover_factor({}) == 1.0
+        low = {"available": True, "data_source": "user_feed", "sustained_low": True}
+        assert judgment.turnover_factor(low) == 0.85
+        assert judgment.turnover_factor({**low, "data_source": "mock"}) == 1.0
+        assert judgment.turnover_factor({**low, "sustained_low": False}) == 1.0
+        assert judgment.turnover_factor({"available": True, "sustained_low": True}) == 0.85
+
+    def test_synthesize_symmetric_discount(self):
+        low = {"available": True, "data_source": "user_feed", "sustained_low": True,
+               "sustained_days": 5, "sustained_ratio_pct": -17.8}
+        for verdict in ("bullish", "bearish"):
+            structured = {"verdict": verdict, "verdict_grade": "major",
+                          "event_type": "policy_regulation"}
+            base = judgment.synthesize(self.text, structured, verdict, "high")
+            out = judgment.synthesize(self.text, structured, verdict, "high",
+                                      market_turnover=low)
+            assert out["judgment_trace"]["magnitude"]["turnover_factor"] == 0.85
+            assert "低量环境折扣" in out["star50_impact"]["magnitude_basis"]
+            for b, o in zip(base["star50_impact"]["magnitude_pct"],
+                            out["star50_impact"]["magnitude_pct"]):
+                assert o == pytest.approx(b * 0.85, abs=0.03)
+
+
+class TestTurnoverSustainedState:
+    """market.market_turnover_state 长期低量判定：近5日均额较此前基线（最多20日）< -10%。"""
+
+    @staticmethod
+    def _feed(tmp_path, amounts):
+        import json
+        rows = [{"date": f"2026-10-{i + 1:02d}", "amount": a} for i, a in enumerate(amounts)]
+        p = tmp_path / "turnover.json"
+        p.write_text(json.dumps({"turnover": rows}), encoding="utf-8")
+        return str(p)
+
+    def test_sustained_low_detected(self, tmp_path):
+        from financial_rag.chart.market import market_turnover_state
+        st = market_turnover_state(path=self._feed(tmp_path, [16000] * 19 + [13000] * 5))
+        assert st["available"] is True and st["data_source"] == "user_feed"
+        assert st["sustained_available"] is True and st["sustained_low"] is True
+        assert st["recent_avg_amount"] == 13000 and st["baseline_avg_amount"] == 16000
+        assert st["sustained_ratio_pct"] == pytest.approx(-18.8, abs=0.1)
+        assert st["lookback_days"] == 20
+
+    def test_short_history_honest_absent(self, tmp_path):
+        from financial_rag.chart.market import market_turnover_state
+        st = market_turnover_state(path=self._feed(tmp_path, [16000] * 5 + [8000] * 5))
+        assert st["sustained_available"] is False and st["sustained_low"] is False
+        assert st["sustained_ratio_pct"] is None

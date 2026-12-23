@@ -33,6 +33,7 @@ from financial_rag.judge.judgment.assets import (
 )
 from financial_rag.judge.judgment.magnitude import (
     kb_magnitude, market_term, normalize_llm_magnitude, region_factor, rule_magnitude,
+    turnover_factor,
 )
 from financial_rag.judge.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
@@ -47,5 +48,6 @@ __all__ = [
     "score_kb_support", "detect_contradiction", "score_rule_quality",
     "llm_confidence_score", "confidence_label",
     "rule_magnitude", "kb_magnitude", "market_term", "normalize_llm_magnitude", "region_factor",
+    "turnover_factor",
     "synthesize", "normalize_materiality_view", "build_action_plan",
 ]

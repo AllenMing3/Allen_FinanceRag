@@ -150,6 +150,17 @@
   overflow: hidden;
 }
 .az-hot-sub { font-size: var(--fs-1); color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.az-hot-cats { display: flex; flex-wrap: wrap; gap: 5px; }
+.az-hot-cat {
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--fs-1);
+  line-height: 1.7;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  white-space: nowrap;
+}
 .az-hot-none { font-size: var(--fs-2); color: var(--text3); line-height: 1.6; }
 .az-hot-foot { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .az-hot-foot .az-hot-sub { flex: 1; min-width: 0; }

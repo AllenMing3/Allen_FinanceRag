@@ -1270,6 +1270,7 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 - confidence: high / medium / low（见 <principles> 第 5 条）
 - strength: 1-5 的整数（见 <principles> 第 4 条）
 - terms: 1-3 个决定本条方向与强度的关键主体/要素词，必须逐字出现在给定的标题或摘要里，不改写不概括
+- categories: 1-2 个内容分类标签（数组），只能从固定标签里选：模型（大模型/模型发布或能力更新）、算法（训练推理方法/研究/评测）、芯片（半导体/GPU/存储/设备材料）、算力（数据中心/服务器/云/网络）、政策（监管/管制/制裁/补贴/标准）、营收（财报/业绩/收入利润指引）、融资（投融资/并购/IPO）、产能（扩产/量产/供应链/库存）、价格（产品/材料涨价降价/报价/供需）、合作（订单/签约/供货/生态）、人事（高管/裁员/组织）、终端（手机/PC/机器人/汽车/AI硬件）；都不贴切时给空数组，不造新标签
 - reason: 1 句说明方向与强度依据（≤40字）
 </task>
 
@@ -1301,7 +1302,7 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 错误示范9：主体/地域线索明显不足（如匿名融资传闻）仍给 high confidence → 不及格。线索不足必须 low
 </negative_examples>
 
-输出 JSON：{"items": [{"id": 1, "is_ai": true, "region": "domestic", "sentiment": "bullish", "confidence": "high", "strength": 4, "terms": ["原文逐字词"], "reason": "一句话依据"}]}"""
+输出 JSON：{"items": [{"id": 1, "is_ai": true, "region": "domestic", "sentiment": "bullish", "confidence": "high", "strength": 4, "terms": ["原文逐字词"], "categories": ["芯片"], "reason": "一句话依据"}]}"""
 
 HOT_NEWS_CLASSIFY_USER = """候选新闻列表（JSON 数组，每条含 id/title/summary/sources）：
 {items}"""

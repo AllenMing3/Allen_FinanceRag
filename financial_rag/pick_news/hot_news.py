@@ -296,6 +296,77 @@ def _classify_sentiment(title: str, body: str):
     return "", 0, []
 
 
+# ===================== 分类标签（2026-12-23 用户拍板：热门卡片透出内容分类） =====================
+# 固定标签体系（LLM 优先产出、白名单校验；LLM 缺失/无 LLM 时规则词典兜底）：
+# 只做新闻「是什么类型」的轻量归类，不参与方向/地域/强度判断，也不影响选槽。
+HOT_CATEGORIES = ("模型", "算法", "芯片", "算力", "政策", "营收", "融资", "产能", "价格", "合作", "人事", "终端")
+
+_CATEGORY_KEYWORDS: Dict[str, List[str]] = {
+    "模型": ["大模型", "模型", "gpt", "llm", "开源模型", "多模态", "推理模型", "智能体", "agent",
+             "deepseek", "qwen", "kimi", "claude", "gemini", "llama", "文心", "通义", "豆包", "混元", "sora"],
+    "算法": ["算法", "架构", "推理速度", "训练方法", "论文", "评测", "基准", "benchmark", "蒸馏", "微调",
+             "强化学习", "神经网络", "transformer", "开源框架", "技术路线", "预训练"],
+    "芯片": ["芯片", "半导体", "晶圆", "光刻", "封装", "制程", "gpu", "cpu", "asic", "fpga", "hbm",
+             "存储", "dram", "nand", "闪存", "处理器", "soc", "硅片", "光刻胶", "流片", "英伟达", "amd",
+             "台积电", "中芯", "海力士", "美光", "三星", "asml", "阿斯麦", "英特尔", "高通", "博通", "华为"],
+    "算力": ["算力", "数据中心", "智算", "服务器", "集群", "云计算", "公有云", "光模块", "交换机", "网络",
+             "液冷", "供电", "电力", "机柜", "超算"],
+    "政策": ["政策", "监管", "法案", "法规", "新规", "管制", "制裁", "关税", "补贴", "配额", "审查",
+             "调查", "反垄断", "约谈", "处罚", "禁令", "实体清单", "出口限制", "标准", "征求意见", "试点",
+             "国务院", "工信部", "发改委", "财政部", "商务部", "证监会", "白宫", "国会", "欧盟", "反倾销"],
+    "营收": ["财报", "营收", "净利", "利润", "毛利", "业绩", "收入", "预增", "预亏", "亏损", "超预期",
+             "不及预期", "指引", "季报", "年报", "毛利率"],
+    "融资": ["融资", "募资", "ipo", "上市", "估值", "投资", "收购", "并购", "重组", "入股", "分拆",
+             "领投", "参投"],
+    "产能": ["产能", "扩产", "增产", "投产", "量产", "试产", "减产", "停产", "限产", "复产", "工厂",
+             "产线", "供应链", "库存", "出货", "交付", "良率", "排产", "开工率", "稼动率", "交期"],
+    "价格": ["涨价", "提价", "降价", "调价", "报价", "售价", "价格", "合约价", "现货价", "缺货",
+             "断供", "砍单", "加单", "价格战"],
+    "合作": ["合作", "签约", "订单", "中标", "采购", "供货", "协议", "合同", "生态", "客户", "定点", "招标"],
+    "人事": ["人事", "辞职", "离职", "裁员", "任命", "换帅", "高管", "组织调整", "加盟", "挖角"],
+    "终端": ["机器人", "手机", "pc", "汽车", "智能眼镜", "可穿戴", "硬件", "终端", "具身智能", "自动驾驶",
+             "消费电子", "ai硬件", "ai手机"],
+}
+
+
+def _normalize_categories(raw) -> List[str]:
+    """分类标签白名单校验：只收固定标签、去重保序、最多 3 个；非法/缺失 → 空列表。"""
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for v in raw:
+        if not isinstance(v, str):
+            continue
+        c = v.strip()
+        if c in HOT_CATEGORIES and c not in out:
+            out.append(c)
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _classify_categories(title: str, content: str = "") -> List[str]:
+    """规则词典兜底分类：标题权重 2、摘要权重 1，取分高前 2 个标签；无命中 → 空列表。"""
+    t = _squash(title)
+    b = _squash(content)[:200]
+    scores: Dict[str, int] = {}
+    for cat in HOT_CATEGORIES:
+        s = 0
+        for kw in _CATEGORY_KEYWORDS.get(cat, []):
+            if _has_term(t, kw):
+                s += 2
+            if _has_term(b, kw):
+                s += 1
+        if s > 0:
+            scores[cat] = s
+    if not scores:
+        return []
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], HOT_CATEGORIES.index(kv[0])))
+    return [c for c, _ in ranked[:2]]
+
+
 # ===================== LLM 分类（语义判断，规则词典只兜底） =====================
 
 _LLM_BATCH_SIZE = 20
@@ -324,9 +395,10 @@ def _verbatim_terms(terms, text: str) -> List[str]:
 def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
     """LLM 批量分类候选聚类：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素。
 
-    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence}}；
+    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence, categories}}；
     调用失败或输出非法返回空 dict（调用方逐条回落规则词典，不静默丢新闻）。
-    confidence 缺失/非法回落 medium（不凭空制造灰区，也不冒充高置信）。
+    confidence 缺失/非法回落 medium（不凭空制造灰区，也不冒充高置信）；
+    categories 按固定标签白名单校验（缺失/非法 → 空列表，调用方回落规则词典兜底）。
     """
     if not llm or not batch:
         return {}
@@ -391,9 +463,10 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
         conf = conf.strip().lower() if isinstance(conf, str) else ""
         if conf not in ("high", "medium", "low"):
             conf = "medium"
+        cats = _normalize_categories(it.get("categories"))
         out[idx] = {"is_ai": is_ai, "region": region, "sentiment": sent,
                     "strength": strength, "terms": terms, "reason": reason,
-                    "confidence": conf}
+                    "confidence": conf, "categories": cats}
     return out
 
 
@@ -549,6 +622,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             conf = cls.get("confidence") or "medium"
             matched = _verbatim_terms(cls.get("terms"), c["title"] + " " + c["content"])
             ai_all = matched[:3]
+            cats = cls.get("categories") or _classify_categories(c["title"], c["content"])
             # 灰区合法出口（2026-12-23）：方向不可判（neutral）或低置信（low）不占 4 槽，
             # 进 gray 透出供审计；宁空槽不塞假判
             gray_why = "方向不可判（neutral）" if cls["sentiment"] == "neutral" else (
@@ -563,6 +637,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
                     "sentiment": cls["sentiment"],
                     "confidence": conf,
                     "terms": matched,
+                    "categories": cats,
                     "reason": cls.get("reason") or "",
                     "gray_reason": gray_why,
                 })
@@ -587,6 +662,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             ai_all = (ai_title + ai_body)[:3]
             classifier = "rule"
             conf = ""
+            cats = _classify_categories(c["title"], c["content"])
         age_h = max(0.0, (now - c["latest"]).total_seconds() / 3600.0)
         fresh = 2.0 if age_h <= 12 else (1.0 if age_h <= 24 else 0.0)
         raw_sources = {s.split("财经")[0].strip() or s for s in c["sources"]}
@@ -615,6 +691,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             "heat_why": " · ".join(why) or "今日发布",
             "classifier": classifier,
             "confidence": conf if classifier == "llm" else "",
+            "categories": cats,
         })
         buckets.setdefault((region, sent), []).append(c)
 
@@ -645,6 +722,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
                     "heat_why": chosen["heat_why"],
                     "classifier": chosen.get("classifier", "rule"),
                     "confidence": chosen.get("confidence", ""),
+                    "categories": chosen.get("categories") or [],
                 },
             })
         else:

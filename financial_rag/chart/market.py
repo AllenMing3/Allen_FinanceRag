@@ -21,7 +21,8 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 
 from financial_rag.shared.calibration import (
-    BETA_BENCHMARK_INDEX, BETA_FACTOR, REGIME_THRESHOLD_PCT, TURNOVER_TREND_THRESHOLD_PCT,
+    BETA_BENCHMARK_INDEX, BETA_FACTOR, REGIME_THRESHOLD_PCT, TURNOVER_BASELINE_DAYS,
+    TURNOVER_BASELINE_MIN_DAYS, TURNOVER_SUSTAINED_DAYS, TURNOVER_TREND_THRESHOLD_PCT,
 )
 
 logger = logging.getLogger(__name__)
@@ -344,17 +345,38 @@ def get_market_turnover(days: int = 120, path: Optional[str] = None) -> Tuple[pd
 
 
 def market_turnover_state(lookback: int = 20, path: Optional[str] = None) -> dict:
-    """两市成交额快照：最新成交额 / 近 lookback 日均值 / 较均值放量缩量（研判流动性背景）。"""
-    df, source = get_market_turnover(days=lookback + 1, path=path)
+    """两市成交额快照：最新成交额 / 近 lookback 日均值 / 较均值放缩量 + 长期低量判定（研判流动性背景）。
+
+    长期低量判定（2026-12-23）：近 TURNOVER_SUSTAINED_DAYS 交易日均额 vs 此前
+    TURNOVER_BASELINE_DAYS 日均额，低于 -阈值% → sustained_low=True（利好利空影响均下调）；
+    基线有效日不足 TURNOVER_BASELINE_MIN_DAYS → sustained_available=False、不触发。
+    """
+    fetch_days = max(lookback + 1, TURNOVER_SUSTAINED_DAYS + TURNOVER_BASELINE_DAYS)
+    df, source = get_market_turnover(days=fetch_days, path=path)
     if df.empty or len(df) < 2:
         return {"available": False, "data_source": source,
                 "reason": "两市成交额数据不足，无法计算流动性环境"}
     amts = df["amount"].astype(float)
     latest = float(amts.iloc[-1])
-    avg = float(amts.iloc[:-1].mean())
+    prev_avg_rows = amts.iloc[:-1].iloc[-lookback:]  # 旧口径：最新前一日起最多 lookback 行
+    avg = float(prev_avg_rows.mean())
     ratio = (latest / avg - 1) * 100 if avg else 0.0
     trend = ("放量" if ratio > TURNOVER_TREND_THRESHOLD_PCT
              else "缩量" if ratio < -TURNOVER_TREND_THRESHOLD_PCT else "持平")
+    # 长期低量：近 N 日均额 vs 此前基线均额（不拿未来/当日混算，基线窗口最多 BASELINE_DAYS）
+    recent_mean = baseline_mean = sustained_ratio = None
+    sustained_available = False
+    if len(amts) >= TURNOVER_SUSTAINED_DAYS + TURNOVER_BASELINE_MIN_DAYS:
+        recent_mean = float(amts.iloc[-TURNOVER_SUSTAINED_DAYS:].mean())
+        baseline_rows = amts.iloc[:-TURNOVER_SUSTAINED_DAYS].iloc[-TURNOVER_BASELINE_DAYS:]
+        if len(baseline_rows) >= TURNOVER_BASELINE_MIN_DAYS:
+            baseline_mean = float(baseline_rows.mean())
+            sustained_available = True
+            if baseline_mean:
+                sustained_ratio = (recent_mean / baseline_mean - 1) * 100
+    sustained_low = bool(
+        sustained_available and sustained_ratio is not None
+        and sustained_ratio < -TURNOVER_TREND_THRESHOLD_PCT)
     return {
         "available": True,
         "data_source": source,
@@ -363,7 +385,13 @@ def market_turnover_state(lookback: int = 20, path: Optional[str] = None) -> dic
         "avg_amount": round(avg, 0),
         "ratio_vs_avg_pct": round(ratio, 1),
         "trend": trend,
-        "lookback_days": len(df) - 1,
+        "lookback_days": len(prev_avg_rows),
+        "sustained_days": TURNOVER_SUSTAINED_DAYS,
+        "sustained_available": sustained_available,
+        "sustained_low": sustained_low,
+        "recent_avg_amount": round(recent_mean, 0) if recent_mean is not None else None,
+        "baseline_avg_amount": round(baseline_mean, 0) if baseline_mean is not None else None,
+        "sustained_ratio_pct": round(sustained_ratio, 1) if sustained_ratio is not None else None,
     }
 
 

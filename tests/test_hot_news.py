@@ -124,6 +124,40 @@ class TestGrayZoneSlotExit:
         assert "neutral" in nvidia["gray_reason"]
         assert nvidia["sentiment"] == "neutral"
 
+        # 分类标签透出：槽位与灰区条目都带 categories（无 LLM categories 时规则兜底）
+        assert slots["dom_bull"]["item"]["categories"]
+        assert all(isinstance(g.get("categories"), list) for g in data["gray"])
+
+
+class TestCategoryTags:
+    """内容分类标签（2026-12-23）：固定白名单 + LLM 优先/规则兜底，不参与方向与选槽。"""
+
+    def test_rule_fallback(self):
+        assert hot_news._classify_categories("台积电 Q1 营收超预期并上调全年资本开支指引")[0] == "营收"
+        cats = hot_news._classify_categories("工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片")
+        assert "算力" in cats and "芯片" in cats
+        assert hot_news._classify_categories("今天天气不错") == []
+
+    def test_normalize_whitelist(self):
+        assert hot_news._normalize_categories(["芯片", "模型", "芯片", "乱写", 3]) == ["芯片", "模型"]
+        assert hot_news._normalize_categories("政策") == ["政策"]
+        assert hot_news._normalize_categories(None) == []
+        assert len(hot_news._normalize_categories(list(hot_news.HOT_CATEGORIES))) == 3
+
+    def test_llm_categories_whitelist(self, monkeypatch):
+        import financial_rag.llm.hook as hook
+        monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": [
+            {"id": 0, "is_ai": True, "region": "domestic", "sentiment": "bullish",
+             "strength": 3, "terms": [], "reason": "", "categories": ["芯片", "乱写", "芯片"]},
+            {"id": 1, "is_ai": True, "region": "domestic", "sentiment": "bullish",
+             "strength": 3, "terms": [], "reason": "", "categories": "模型"},
+        ]})
+        batch = [{"id": 0, "title": "t0", "summary": "", "sources": []},
+                 {"id": 1, "title": "t1", "summary": "", "sources": []}]
+        out = hot_news._llm_classify_batch(object(), batch)
+        assert out[0]["categories"] == ["芯片"]
+        assert out[1]["categories"] == ["模型"]
+
 
 class TestGoldenBoundarySet:
     """eval/golden 边界样本集：结构合法 + 过滤层与现行为对齐 + 评分函数定位准确。"""

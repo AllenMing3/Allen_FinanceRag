@@ -177,7 +177,8 @@ def analyze_news_text(
     judged = judgment.synthesize(
         text, structured, assessment, confidence,
         metrics=metrics_clean, entities=entities_clean,
-        source_region=source_region, market_regime=regime_state)
+        source_region=source_region, market_regime=regime_state,
+        market_turnover=turnover_state)
     # 重大性决策告警（2026-12 有限放权）：放行/翻案/规则底线/拦截全部落告警留痕，不静默
     trace = judged["judgment_trace"]
     decision = trace.get("decision") or {}

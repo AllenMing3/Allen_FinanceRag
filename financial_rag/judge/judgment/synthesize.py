@@ -24,6 +24,7 @@ from financial_rag.judge.judgment.assets import (
 from financial_rag.judge.judgment.magnitude import (
     LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF, _GRADE_MAG_FACTOR, _blend, is_low_confidence,
     kb_magnitude, market_term, normalize_llm_magnitude, region_factor, rule_magnitude,
+    turnover_factor,
 )
 from financial_rag.judge.judgment.rules import (
     classify_event, confidence_label, detect_contradiction, llm_confidence_score,
@@ -198,7 +199,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                metrics: dict = None, entities: dict = None,
                kb_sources: list = None, kb_search_info: dict = None,
                source_region: str = "", policy: str = None,
-               market_regime: dict = None) -> dict:
+               market_regime: dict = None, market_turnover: dict = None) -> dict:
     """自研评判机制总入口。
 
     source_region：新闻来源地域 domestic/international，幅度乘地域因子
@@ -208,6 +209,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     market_regime：建档时行情分档快照（market.market_regime() dict，或档位字符串）；
     幅度可归因分解的市场项 g = clip(coef × 近20交易日涨跌%, ±cap)，与事件项 α 相加；
     缺省/数据不足 → g=0（旧行为逐字节不变）。
+    market_turnover：market.market_turnover_state() 快照；长期低量（sustained_low）时
+    乘低量环境折扣（利好利空对称下调事件项 α）；缺省/数据不足/mock → 1.0 旧行为不变。
 
     Returns: {materiality, star50_impact, judgment_trace, confidence_fused}
     star50_impact 为 None 表示未达重大门槛（诚实：不给幅度）。
@@ -521,12 +524,20 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     self_range = _blend(r_range, l_range, w_rule_self) if l_range else r_range
     fused = _blend(k_range, self_range, w_kb)
     # 地域因子（2026-12）：乘在融合后区间上，规则侧与 LLM 侧统一缩放；
-    # 国内 0.9 / 国际 1.1 / 未标注 1.0；国内利好降级 0.75（历史回放实证）
+    # 国内 0.8（新闻滞后已消耗 + 媒体放大，12-23 加码）/ 国际 1.1 / 未标注 1.0；
+    # 国内利好再降级 0.65（历史回放实证 + 宣传侧放大）
     rf = region_factor(source_region, verdict)
     fused = [round(v * rf, 2) for v in fused]
     fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
     if fused[0] > fused[1]:
         fused = [fused[1], fused[0]]
+    # 长期低量环境折扣（2026-12-23 用户拍板）：乘在地域因子之后、信号折扣之前——只打事件项 α，
+    # 利好利空对称下调；市场 beta 不因低量缩放；缺席/数据不足/mock → 1.0 旧行为不变
+    tf = turnover_factor(market_turnover)
+    if tf != 1.0:
+        fused = [round(v * tf, 2) for v in fused]
+        if fused[0] > fused[1]:
+            fused = [fused[1], fused[0]]
     # 信号折扣（2026-12）：乘在地域因子之后、市场项 g 之前——只打事件项 α，
     # 市场 beta 不因消息陈旧而缩放；旧闻重炒 0.6 / 传闻 0.5 / 匿名信源 0.6，乘积下限 0.3
     if sig_factor != 1.0:
@@ -574,6 +585,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         fuse_parts.append(f"LLM 未给幅度区间，按规则侧 {r_range[0]:g}%~{r_range[1]:g}% 兜底")
     if rf != 1.0:
         fuse_parts.append(f"乘地域因子 {rf:g}")
+    if tf != 1.0:
+        fuse_parts.append(f"乘低量环境折扣 {tf:g}（市场长期低成交，利好利空对称下调）")
     if sig_factor != 1.0:
         prod = 1.0
         for _, k in sig_parts:
@@ -625,8 +638,10 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
             f"（sqrt(终局 {terminal_days} 自然日/{_SHORT_WINDOW_BASE_DAYS:g})，封顶 {_WINDOW_FACTOR_CAP:g}；经验设定、非实测）；"
             + (f"地域因子 {rf}（来源 {source_region}"
                + ("·国内利好降级" if (source_region or "").strip().lower() == "domestic" and verdict == "bullish" else "")
-               + "：国内打折/国际放大，经验初值、待分地域战绩校准）；"
+               + "：国内新闻折扣（时效滞后已被消化 + 媒体宣传放大，利好更甚）/国际放大，经验初值、待分地域战绩校准）；"
                if rf != 1.0 else "")
+            + (f"低量环境折扣 {tf}（市场长期低成交量、增量承接不足：利好利空对称下调，"
+               "经验初值、待台账分桶校准）；" if tf != 1.0 else "")
             + (f"信号折扣 {sig_factor}（{'×'.join(f'{label} {k:g}' for label, k in sig_parts)}）："
                "传播强度不等于事实强度，旧闻重炒/传闻/匿名信源只打事件项 α，经验初值、待台账分桶校准；"
                if sig_factor != 1.0 else "")
@@ -648,6 +663,11 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "window_factor": window_factor,
         "terminal_days": terminal_days,
         "region_factor": rf,
+        "turnover_factor": tf,
+        "turnover_sustained_low": tf != 1.0,
+        "turnover_sustained_ratio_pct": (
+            market_turnover.get("sustained_ratio_pct")
+            if isinstance(market_turnover, dict) and tf != 1.0 else None),
         "source_region": (source_region or "unlabeled"),
         "transmission_factor": transmission_factor(event_type, materiality),
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
