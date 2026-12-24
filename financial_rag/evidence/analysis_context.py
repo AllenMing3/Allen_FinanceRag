@@ -28,10 +28,22 @@ def _build_star50_context(materiality: dict) -> str:
 
     meta = load_star50()["meta"]
     factor = transmission_factor(materiality.get("event_type", "other"), materiality)
+    info_tiers = materiality.get("info_tiers") or {}
+    tier2_refs = info_tiers.get("tier2_reference") or []
+    tier2_keys = info_tiers.get("tier2_metric_keys") or []
     lines = [
         f"指数：{meta.get('index_name', '科创50')}（{meta.get('index_code', '000688.SH')}）",
         "口径：只看指数这一个指标，不做个股映射（不列成分股、不给个股权重与幅度）",
         f"传导分档：{factor}（板块级事件 1.0 / 量化分≥10 或行业级措辞 0.8 / 其余 0.5）",
+    ]
+    if tier2_refs or tier2_keys:
+        ref = "；".join(s[:80] for s in tier2_refs[:2])
+        if tier2_keys:
+            ref += ("；" if ref else "") + "行情类指标：" + "/".join(str(k) for k in tier2_keys[:3])
+        lines.append(
+            "信息分级：二级信息（盘面行情，仅作情绪/是否已提前定价参考，"
+            "不得作方向/强度/量化依据）：" + ref)
+    lines += [
         f"重大性旧规则粗筛参考：{materiality['score']} 分（门槛 {materiality.get('threshold', MATERIALITY_THRESHOLD)}），"
         f"事件类型「{materiality['event_label']}」→ 仅作对照，不是门槛（以你的 materiality_view 为准）："
         + ("旧规则粗筛已过门槛；请按自己的独立判断给 verdict_grade、star50_impact 与 materiality_view"

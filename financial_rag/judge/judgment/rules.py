@@ -53,19 +53,36 @@ _MARKET_METRIC_KEY_RE = re.compile(
     r"(?:涨幅|跌幅|涨跌|涨跌幅|股价|收盘价|成交额|成交|换手率|振幅|主力资金)")
 
 
-def _strip_market_moves(text: str) -> str:
-    """剔除盘面行情句，只保留事件本身的量化表述。
+def _grade_information(text: str) -> dict:
+    """信息分级（2026-12：行情信息不能一刀切删光，分三级给下游参考）。
 
-    句子同时含百分比与行情涨跌词，且含行情主体词或盘面时间词 → 判为行情句剔除。
-    产业量价（如"报价上调10%""合约价上涨15%"）无行情主体/盘面词，不受影响。
+    - tier1（一级·硬证据）：事件本体的产业/财务量化表述 → 计入 quant_score
+    - tier2（二级·参考）：带具体数字的盘面行情句（概念/板块/股价涨跌幅、资金流等）
+      → 不计硬量化分，保留作「市场情绪/是否已提前定价」的参考
+    - noise_count（无效·噪音）：无具体数字的盘面情绪话（"相关概念也小幅上涨"）→ 忽略
+
+    句子含行情涨跌词，且含行情主体词或盘面时间词 → 判为盘面行情句；
+    产业量价（如"报价上调10%""合约价上涨15%"）无行情主体/盘面词，仍是一级信息。
     """
-    kept = []
+    tier1, tier2, noise_count = [], [], 0
     for sent in re.split(r"[。；;！!？?\n]", text or ""):
-        if ("%" in sent and _MARKET_MOVE_WORD_RE.search(sent)
-                and (_MARKET_SUBJECT_RE.search(sent) or _MARKET_SESSION_RE.search(sent))):
+        sent = sent.strip()
+        if not sent:
             continue
-        kept.append(sent)
-    return "。".join(kept)
+        if (_MARKET_MOVE_WORD_RE.search(sent)
+                and (_MARKET_SUBJECT_RE.search(sent) or _MARKET_SESSION_RE.search(sent))):
+            if re.search(r"\d", sent):
+                tier2.append(sent)
+            else:
+                noise_count += 1
+            continue
+        tier1.append(sent)
+    return {"tier1_text": "。".join(tier1), "tier2": tier2, "noise_count": noise_count}
+
+
+def _strip_market_moves(text: str) -> str:
+    """仅保留一级信息文本（兼容旧调用，等价 _grade_information(text)["tier1_text"]）。"""
+    return _grade_information(text)["tier1_text"]
 
 
 def _max_amount_yi(text: str) -> float:
@@ -151,8 +168,9 @@ def score_materiality(text: str, metrics: dict = None,
         score += 10
         reasons.append("行业级措辞（行业/产业链/国产/供应链等）+10")
 
-    # 量化只认事件本身的数字：盘面行情涨跌幅句先剔除（行业措辞/事件分类仍用原文）
-    quant_text = _strip_market_moves(text)
+    # 信息分级：一级信息（事件硬数据）计量化分；二级信息（盘面行情）只作参考不计量化分
+    graded = _grade_information(text)
+    quant_text = graded["tier1_text"]
     quant = 0
     if _AMOUNT_RE.search(quant_text):
         amt_yi = _max_amount_yi(quant_text)
@@ -182,10 +200,12 @@ def score_materiality(text: str, metrics: dict = None,
     if _MULTIPLE_RE.search(quant_text):
         quant += 10
         reasons.append("含倍数/产能/制程等硬指标 +10")
-    # 抽取到的数值型指标也算硬数据（只认纯数字 value，非数值片段不计分；行情类指标不计）
+    # 抽取到的数值型指标也算硬数据（只认纯数字 value，非数值片段不计分；行情类指标归二级参考）
     numeric_metrics = 0
+    tier2_metric_keys = []
     for k, v in (metrics or {}).items():
         if _MARKET_METRIC_KEY_RE.search(str(k or "")):
+            tier2_metric_keys.append(str(k))
             continue
         val = v.get("value") if isinstance(v, dict) else v
         if isinstance(val, bool):
@@ -206,6 +226,15 @@ def score_materiality(text: str, metrics: dict = None,
     score += quant
     if not quant:
         reasons.append("无量化数据 +0")
+
+    # 二级信息（盘面行情）：不计量化硬分，但保留为市场情绪/是否已提前定价的参考
+    tier2_refs = graded["tier2"]
+    if tier2_refs or tier2_metric_keys:
+        ref = "；".join(s[:80] for s in tier2_refs[:2])
+        if tier2_metric_keys:
+            ref += ("；" if ref else "") + "行情类指标：" + "/".join(tier2_metric_keys[:3])
+        reasons.append(
+            f"含二级信息（盘面行情，仅作情绪/是否已提前定价参考，不计量化硬分）：{ref}")
 
     # 短快讯惩罚只在「非板块级事件 且 无量化数据」时生效：
     # "寒武纪被纳入实体清单"这类十几个字的重大节点不能被字数门槛漏掉
@@ -244,6 +273,11 @@ def score_materiality(text: str, metrics: dict = None,
         "sector_wording": sector_wording,
         "clarification": clarification,
         "moot": moot,
+        "info_tiers": {
+            "tier2_reference": graded["tier2"],
+            "tier2_metric_keys": tier2_metric_keys,
+            "noise_count": graded["noise_count"],
+        },
         "reasons": reasons,
     }
 

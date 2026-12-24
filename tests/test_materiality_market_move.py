@@ -1,14 +1,18 @@
-"""重大性量化分不吸收盘面行情涨跌幅 — 2026-12 修复回归锁。
+"""信息分级：盘面行情不计量化硬分，但保留为二级参考（不一刀切删光）— 2026-12 回归锁。
 
 背景：2026-12-23「美国芯片出口管制法案获两院通过」新闻附带的
 「12月23日上午…光刻机概念板块以约3%的涨幅领涨」让 score_materiality 计了
 「含极小比例（最高 3% <5%）+2」与「抽取到 1 项数值型指标 +10」，
-把市场情绪当成事件硬数据。修复：行情句 / 行情类 metric 键不计量化分，
-产业量价（报价上调/合约价上涨）照常计分。
+把市场情绪当成事件硬数据。修复后分三级：
+- 一级（硬证据）：事件本体量化 → 计 quant_score，产业量价（报价上调/合约价上涨）照常计分
+- 二级（参考）：带数字的盘面行情句 / 行情类 metric 键 → 不计硬分，保留作情绪/已定价参考
+- 无效（噪音）：无数字的盘面情绪话 → 忽略
 """
 import pytest
 
-from financial_rag.judge.judgment.rules import _strip_market_moves, score_materiality
+from financial_rag.evidence.analysis_context import _build_star50_context
+from financial_rag.judge.judgment.rules import (
+    _grade_information, _strip_market_moves, score_materiality)
 
 pytestmark = pytest.mark.unit
 
@@ -43,8 +47,13 @@ class TestMaterialityQuantFilter:
                                 "sanction_restrict")
         assert out["quant_score"] == 0
         joined = " ".join(out["reasons"])
-        assert "3%" not in joined
+        # 不计硬量化分：不再出现比例分/数值指标分
+        assert "含极小比例" not in joined
         assert "数值型指标" not in joined
+        # 但不删光：二级参考保留（3% 仍在参考层，供 AI 判断情绪/是否已定价）
+        assert "二级信息" in joined and "3%" in joined
+        assert out["info_tiers"]["tier2_reference"]
+        assert "涨幅" in out["info_tiers"]["tier2_metric_keys"]
         # 砍的只是行情数字：白名单事件 + 板块级 + 行业措辞照常，仍过重大门槛
         assert out["score"] == 55
         assert out["is_material"] is True
@@ -57,6 +66,40 @@ class TestMaterialityQuantFilter:
         text = "某芯片公司发布新一代AI芯片，单卡性能提升明显。"
         market_only = score_materiality(text, {"涨幅": {"value": 3}}, "product_launch")
         assert market_only["quant_score"] == 0
+        assert market_only["info_tiers"]["tier2_metric_keys"] == ["涨幅"]
         industry_metric = score_materiality(
             text, {"gpu_count": {"value": 10000, "unit": "卡"}}, "product_launch")
         assert industry_metric["quant_score"] == 10
+
+
+class TestInformationGrading:
+    def test_three_tiers_from_20261223_news(self):
+        graded = _grade_information(NEWS_20261223)
+        # 一级：事件硬事实留在 tier1
+        assert "出口管制" in graded["tier1_text"]
+        assert "3%" not in graded["tier1_text"]
+        # 二级：带数字的盘面行情句保留为参考
+        assert any("3%" in s for s in graded["tier2"])
+
+    def test_noise_sentence_without_numbers(self):
+        # 无效：无数字的盘面情绪话归噪音，不进 tier1 也不进 tier2 参考
+        graded = _grade_information("受消息影响，相关概念板块也小幅上涨。")
+        assert graded["noise_count"] == 1
+        assert graded["tier2"] == []
+        assert "小幅上涨" not in graded["tier1_text"]
+
+    def test_industry_price_is_tier1_not_tier2(self):
+        graded = _grade_information(INDUSTRY_NEWS)
+        assert "15%" in graded["tier1_text"]
+        assert graded["tier2"] == []
+
+    def test_star50_context_injects_tier2_reference(self):
+        out = score_materiality(NEWS_20261223, {"涨幅": {"value": 3}}, "sanction_restrict")
+        ctx = _build_star50_context(out)
+        assert "二级信息" in ctx and "3%" in ctx
+        assert "不得作方向/强度/量化依据" in ctx
+
+    def test_star50_context_no_tier2_line_when_clean(self):
+        out = score_materiality(INDUSTRY_NEWS, {}, "price_change")
+        ctx = _build_star50_context(out)
+        assert "二级信息" not in ctx

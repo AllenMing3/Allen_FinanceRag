@@ -260,9 +260,9 @@ class TestAssessmentDirectionContract:
 
     def test_market_move_not_direction_evidence(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
-        assert "盘面行情涨跌幅" in tpl
+        assert "盘面行情涨跌幅属二级信息" in tpl
         assert "验证市场定价" in tpl
-        assert "盘面涨跌不是方向证据" in tpl
+        assert "盘面涨跌是二级信息不是方向证据" in tpl
 
     def test_verdict_grading_direction_anchor(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
@@ -279,6 +279,17 @@ class TestAssessmentDirectionContract:
         assert "管制/断供/受损事实=negative" in tpl
         assert "盘面行情涨跌幅（如\"板块涨3%\"）不算事件量级" in tpl
 
+    def test_information_tiers_contract(self):
+        """信息三级分级：一级硬证据支撑结论，二级盘面作预期差/已定价参考，无效噪音忽略。"""
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert "<information_tiers>" in tpl
+        for token in ("一级信息（硬证据）", "二级信息（参考背景）", "无效信息（噪音）"):
+            assert token in tpl, f"信息分级缺 {token}"
+        assert "预期差" in tpl and "提前定价" in tpl
+        assert "光刻机概念板块以约3%的涨幅领涨" in tpl
+        assert "无效噪音" in tpl
+
     def test_self_check_has_direction_guard(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
-        assert "方向不被盘面/叙事带走" in tpl
+        assert "信息分级：方向/grade/幅度只由一级信息" in tpl
+        assert "二级信息（盘面行情涨跌）只作情绪/已定价参考" in tpl
