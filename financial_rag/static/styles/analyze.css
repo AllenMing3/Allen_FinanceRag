@@ -85,6 +85,29 @@
 .az-hot-note { margin-top: 8px; padding: 6px 10px; font-size: var(--fs-1); line-height: 1.65; color: var(--text2); background: var(--surface); border: 1px dashed var(--warn); border-radius: var(--radius-sm); }
 .az-hot-note b { color: var(--text); }
 .az-hot-err { margin-top: 8px; font-size: var(--fs-2); }
+/* 抓取过程状态条：spinner + 当前阶段 + 已等待秒数（避免干等无反馈） */
+.az-hot-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 8px 11px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+}
+.az-hot-spinner { flex: none; margin-top: 2px; width: 15px; height: 15px; }
+.az-hot-status-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.az-hot-status-stage { font-size: var(--fs-2); font-weight: 600; color: var(--text); line-height: 1.55; }
+.az-hot-status-sub { font-size: var(--fs-1); color: var(--text3); line-height: 1.55; font-variant-numeric: tabular-nums; }
+.az-hot-grid.az-hot-refreshing { opacity: .55; pointer-events: none; transition: opacity var(--transition); }
+/* 首次抓取骨架屏：4 卡占位（复用 .skeleton shimmer） */
+.az-hot-skel { cursor: default; pointer-events: none; gap: 8px; }
+.az-hot-skel-tag { display: block; width: 42%; height: 11px; }
+.az-hot-skel-line { display: block; width: 100%; height: 13px; }
+.az-hot-skel-line.short { width: 66%; }
+.az-hot-skel-foot { display: block; width: 48%; height: 10px; margin-top: 2px; }
 .az-hot-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));

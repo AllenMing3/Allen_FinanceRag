@@ -1284,6 +1284,9 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 - terms: 1-3 个决定本条方向与强度的关键主体/要素词，必须逐字出现在给定的标题或摘要里，不改写不概括
 - categories: 1-2 个内容分类标签（数组），只能从固定标签里选：模型（大模型/模型发布或能力更新）、算法（训练推理方法/研究/评测）、芯片（半导体/GPU/存储/设备材料）、算力（数据中心/服务器/云/网络）、政策（监管/管制/制裁/补贴/标准）、营收（财报/业绩/收入利润指引）、融资（投融资/并购/IPO）、产能（扩产/量产/供应链/库存）、价格（产品/材料涨价降价/报价/供需）、合作（订单/签约/供货/生态）、人事（高管/裁员/组织）、终端（手机/PC/机器人/汽车/AI硬件）；都不贴切时给空数组，不造新标签
 - event: 用 ≤16 字概括本条所指的「同一事件」的简短事件名（如「美国芯片出口管制法案」）。同一事件的不同报道/评论/不同角度必须给**完全相同**的 event 字符串；不同事件必须给不同 event；确实无法归类时给空字符串。程序会把 event 相同的候选归为同一事件，在热门四条里最多占 1 槽
+- authority: 来源权威层级，按 sources 里的媒体名判断：official（官方/监管/交易所/央媒/公司官方公告，如新华社、工信部、证监会、OpenAI News）/ finance_media（主流财经媒体，如财新、第一财经、路透、彭博、CNBC）/ ai_tech_media（AI 与科技垂媒，如量子位、机器之心、IT之家、36氪、TechCrunch、The Verge）/ portal（门户科技频道与综合门户，如新浪科技、网易、腾讯、澎湃、纽约时报）/ unknown（来源不明或无法判断）
+- content_type: 本条内容性质：primary（一手报道：基于原始公告、数据、事件本身的直述）/ commentary（二手分析：评论、解读、综述、研报观点、分析师点评、“意味着什么”式文章）/ rumor（传闻：匿名消息人士、据传、网传、未证实爆料）/ clickbait（标题党：夸张煽动性标题、事实密度低）
+- recycled: true/false，是否为旧闻重炒（把近日/此前/上周/去年的旧事重新包装、回顾盘点、蹭热点拼接旧消息）或压时间的旧闻；新发生的事件一律 false
 - reason: 1 句说明方向与强度依据（≤40字）
 </task>
 
@@ -1297,6 +1300,9 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 - 「英伟达发布新一代推理芯片，但同日遭欧盟启动反垄断调查」→ 多空真正对冲、净影响不可判 → sentiment=neutral（灰区，不占槽）
 - 「报道称某 AI 公司完成数亿美元 C 轮融资，投资方未披露」→ 有产业增量但主体/地域线索不足 → region 归 international、confidence=low（灰区，不占槽）
 - 「美国芯片出口管制法案获两院通过，国产替代逻辑再获强化」与「美国进一步加强针对中国的芯片限制」→ 措辞与角度不同，但指向同一件立法事件 → 两者 event 同为「美国芯片出口管制法案」（同一事件在热门四条里只占 1 槽）
+- 「分析师万字拆解：存储涨价意味着什么」→ 基于他人报道的解读文章，既非一手事实也非标题党 → content_type=commentary
+- 「传某国产 GPU 厂商获巨额订单，公司尚未回应」→ 匿名消息源、未证实 → content_type=rumor（若同时只是旧闻重发，recycled=true）
+- 「工信部发文推进算力枢纽建设」→ 官方部门直接发文 → authority=official、content_type=primary、recycled=false
 </anchor_examples>
 
 <anti_hallucination>
@@ -1314,9 +1320,30 @@ HOT_NEWS_CLASSIFY_SYSTEM = """你是 AI/科技产业新闻筛选分析师。请�
 错误示范7：「巴克莱调查：73% 投资者预计 AI 资本支出将在未来两年内见顶」→ 判 region=domestic → 不及格。投行调查针对全球 AI 资本开支，属 international
 错误示范8：多空真正对冲（新品发布同时遭监管调查）硬判 bullish/bearish 或给高置信 → 不及格。应判 neutral 或 low 置信，进入灰区
 错误示范9：主体/地域线索明显不足（如匿名融资传闻）仍给 high confidence → 不及格。线索不足必须 low
+错误示范10：评论解读文/传闻文/标题党文判 content_type=primary → 不及格。二手分析降为 commentary，未证实消息降为 rumor
 </negative_examples>
 
-输出 JSON：{"items": [{"id": 1, "is_ai": true, "region": "domestic", "sentiment": "bullish", "confidence": "high", "strength": 4, "terms": ["原文逐字词"], "categories": ["芯片"], "event": "美国芯片出口管制法案", "reason": "一句话依据"}]}"""
+输出 JSON：{"items": [{"id": 1, "is_ai": true, "region": "domestic", "sentiment": "bullish", "confidence": "high", "strength": 4, "terms": ["原文逐字词"], "categories": ["芯片"], "event": "美国芯片出口管制法案", "authority": "official", "content_type": "primary", "recycled": false, "reason": "一句话依据"}]}"""
 
 HOT_NEWS_CLASSIFY_USER = """候选新闻列表（JSON 数组，每条含 id/title/summary/sources）：
+{items}"""
+
+# 两阶段分类的一阶段粗筛（2026-12-24 压耗时）：只回 id 列表，极短输出；
+# 二阶段再由 HOT_NEWS_CLASSIFY_* 对入选候选做完整分类
+HOT_NEWS_FILTER_SYSTEM = """你是 AI/科技产业新闻初筛器。输入是 JSON 数组，每条含 id、title、summary。请挑出与 AI/芯片/算力/半导体/大模型产业链相关的候选，只返回 id 列表，供下一步逐条细分类。
+
+<keep>
+- AI/芯片/算力/半导体/大模型产业链（含上游设备、材料、存储、先进封装、光模块、数据中心、AI 终端）的公司/行业事件：政策监管、订单合作、财报业绩、产品发布、技术进展、产能供需、材料与产品价格、制裁管制、人事变动、投融资并购等
+- 涉及上述产业链的评论/研报观点/调查预测（如投行对 AI 资本开支的调查、看多或看空观点）
+- 不确定是否相关时一律保留（宁多勿漏，下一步再精确判断）
+</keep>
+
+<drop>
+- 与 AI/芯片/算力/半导体/大模型产业链无关的新闻（宏观利率、地产、消费、医药、传统制造、国际时政等，除非直接改变上述产业链预期）
+- 纯盘面播报与个股交易行为（指数涨跌、个股涨跌停/连板、游资/资金流向），即使提到英伟达/算力概念
+</drop>
+
+只输出 JSON：{"ids": [1, 3, 5]}；不得输出解释或其他文本；id 原样返回整数。"""
+
+HOT_NEWS_FILTER_USER = """候选新闻列表（JSON 数组，每条含 id/title/summary）：
 {items}"""

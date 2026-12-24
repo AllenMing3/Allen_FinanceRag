@@ -1,22 +1,26 @@
 """今日热门四条：AI / 芯片方向 × 国内/国际 × 利好/利空 的 2×2 候选新闻。
 
-数据源（2026-12-23 改）：优先由 LLM 联网搜索拿真实检索结果（DashScope 原生端点
-qwen-plus-latest 的 search_info.search_results：真实 url/title/site_name，不走 RSS 接口）；
-4 条定向 query 并发搜索 → 过滤黑名单站点/聚合页/首页/重复链接 → 并发抓原文页
-meta description 与发布时间做丰富 → 复用现有过滤/聚类/LLM 分类/选槽。
+数据源（2026-12-24 改）：主池为权威第一手快讯 + 东财时间序 + AI 垂媒 RSS 并发（新浪财经 7×24 /
+金十快讯 / 财联社电报 / 华尔街见闻快讯 / 新浪财经滚动 / 东方财富搜索时间序 / AI 垂媒 RSS，
+见 rss_fetcher）；LLM 联网搜索降为补充（DashScope 原生端点 qwen-plus-latest 的
+search_info.search_results，4 条 site: 限定权威财经站 query，只收 time_verified=True 的当天稿
+并追加在主池后）；两路并发采集合并 → 过滤黑名单/UGC 自媒体/聚合页/首页/重复链接 → 聚类 →
+LLM 分类 → 选槽。
 不用兼容端点 enable_search：它只回正文不返回来源，模型自报 url 会编造。
-LLM 不可用/搜索失败/无有效条目时回落 AI 垂媒 + 科技媒体 RSS（量子位 / IT之家 /
-TechCrunch AI / The Verge AI / OpenAI News / Hacker News，见 rss_fetcher.AI_FEEDS）。
-- 方向/地域/情绪（2026-12 用户拍板去词典化）：候选聚类分批交 LLM 语义判断哪些新闻属于 AI/芯片方向、
+UGC/自媒体/聚合域名过滤（搜狐号/百家号/东财财富号/网易号/风闻等）见 _UGC_HOST_PATHS。
+- 方向/地域/情绪（2026-12 用户拍板去词典化）：候选聚类交 LLM 语义判断哪些新闻属于 AI/芯片方向、
   国内还是国际、利好还是利空及强度/置信度与关键要素（HOT_NEWS_CLASSIFY_*）；规则词典
-  （data/dictionaries/lexicon.json 经 shared/lexicon.py）只做 LLM 缺失/调用失败时的兜底
+  （data/dictionaries/lexicon.json 经 shared/lexicon.py）只做 LLM 缺失/调用失败时的兜底。
+  2026-12-24 压耗时：两阶段——一阶段粗筛只回 ids（HOT_NEWS_FILTER_*，失败/超时保留整批），
+  二阶段仅对入选候选按 10 条/批完整分类；采集/分类均改用 wait 超时 + shutdown(wait=False)
 - 灰区合法出口（2026-12-23 线 1 试点）：LLM 判 neutral 或 confidence=low 的候选不占 4 槽，
   进 data["gray"] 透出供审计（宁空槽不塞假判）；边界样本集在 financial_rag/eval/golden/
 - 市场表现类新闻不做候选（2026-12-16 用户拍板）：当天盘面播报 / 指数涨跌 / 个股涨跌停连板 /
   游资与资金流向等无产业事件增量（我们在做未来 1~2 周推测），先做确定性过滤再送 LLM 分类；
   但产品/材料价格涨跌（内存涨价、晶圆报价重挫）、供需/库存、上下游传导属产业信号，保留（2026-12-22）
 - 当日优先：只收当天发布的新闻；当天池太小回退近 24 小时并标注 window
-- 热度：多源同事件共现 + 情绪强度 + 关键要素数 + 新鲜度 + 摘要丰富度
+- 热度：五因子综合排序分 rank（符合度 30 + 影响度 30 + 实时性 15 + 权威度 15 − 二手/噪音扣分 10）；
+  来源权威、一手/评论/传闻/标题党、旧闻重炒均由 LLM 分类语义判断（不堆关键词表），程序只做数学加权
 - 同事件按标题 bigram 包含度聚类；选 4 槽时同一事件（bigram 相似或 LLM 给的 event 归并名相同）最多占 1 槽
 - 诚实缺席：某槽无达标样本返回 item=None + reason，不硬凑
 """
@@ -375,12 +379,86 @@ def _classify_categories(title: str, content: str = "") -> List[str]:
     return [c for c, _ in ranked[:2]]
 
 
-# ===================== LLM 分类（语义判断，规则词典只兜底） =====================
+# ===================== 综合评分（2026-12-24：五因子数学公式） =====================
+# rank = 符合度 R(≤30) + 影响度 I(≤30) + 实时性 T(≤15) + 权威度 A(≤15) − 二手/噪音扣分 H(≤10)
+# 仅用于同槽候选排序（不设门槛：灰区出口 / 空槽诚实缺席规则不变）。
+# 语义判断（source 权威层级、一手/评论/传闻/标题党、旧闻重炒）一律由 LLM 分类输出枚举，
+# 下面只是枚举→权重映射与纯数学加权，不做关键词表匹配（符合 2026-12 去词典化方针）。
+# - 符合度 R：LLM 置信度权重 × (0.6 基础 + 0.1×逐字关键要素数[≤3] + 0.1 核心类目录命中)
+# - 影响度 I：6×情绪强度(1~5) + 2×(独特源数−1)[≤6] + 2 硬事件类别（政策/价格/产能/营收/融资）
+# - 实时性 T：15×exp(−age_h/12)；时间未验证（拿不到发布时间/异常）固定半档 7.5，不按 now 满分；
+#   LLM 判旧闻重炒（recycled）再 ×0.6
+# - 权威度 A：15×权威权重（official 1.0 / finance_media 0.85 / ai_tech_media 0.7 / portal 0.5 / unknown 0.3）
+# - 二手扣分 H：commentary/rumor 扣 6，clickbait 扣 4，primary 不扣
+_CONF_WEIGHT = {"high": 1.0, "medium": 0.75, "low": 0.45}
+_AUTHORITY_WEIGHT = {
+    "official": 1.0, "finance_media": 0.85, "ai_tech_media": 0.7,
+    "portal": 0.5, "unknown": 0.3,
+}
+_AUTHORITY_DEFAULT = "unknown"
+_CONTENT_TYPE_PENALTY = {"primary": 0.0, "commentary": 6.0, "rumor": 6.0, "clickbait": 4.0}
+_CONTENT_TYPE_DEFAULT = "primary"
+_RECYCLED_FACTOR = 0.6
+_CORE_CATEGORIES = {"芯片", "算力", "模型", "算法", "政策", "价格", "产能", "营收", "融资"}
+_HARD_CATEGORIES = {"政策", "价格", "产能", "营收", "融资"}
+_RECENCY_TAU_H = 12.0
+_UNVERIFIED_RECENCY = 7.5
 
-_LLM_BATCH_SIZE = 20
-_LLM_MAX_WORKERS = 4
+
+def _rank_candidate(strength, terms_n: int, categories, sources, latest: datetime, now: datetime,
+                    time_verified: bool = True, conf: str = "",
+                    authority: str = _AUTHORITY_DEFAULT, content_type: str = _CONTENT_TYPE_DEFAULT,
+                    recycled: bool = False):
+    """热门候选综合排序分（0~100）+ 分项 + 可读说明。返回 (rank, parts, why)。"""
+    cw = _CONF_WEIGHT.get(str(conf or "").lower(), 0.75)
+    cats = list(categories or [])
+    core = any(c in _CORE_CATEGORIES for c in cats)
+    r = 30.0 * cw * min(1.0, 0.6 + 0.1 * min(3, max(0, int(terms_n))) + (0.1 if core else 0.0))
+    raw_sources = {s.split("财经")[0].strip() or s for s in (sources or [])}
+    hard = any(c in _HARD_CATEGORIES for c in cats)
+    i = min(30.0, 6.0 * max(1, min(5, int(strength)))
+            + min(6.0, 2.0 * max(0, len(raw_sources) - 1)) + (2.0 if hard else 0.0))
+    age_h = max(0.0, (now - latest).total_seconds() / 3600.0)
+    t = 15.0 * math.exp(-age_h / _RECENCY_TAU_H) if time_verified else _UNVERIFIED_RECENCY
+    if recycled:
+        t *= _RECYCLED_FACTOR  # LLM 判旧闻重炒/盘点回顾：压时间旧闻再降一档
+    auth = str(authority or _AUTHORITY_DEFAULT).lower()
+    auth_w = _AUTHORITY_WEIGHT.get(auth, _AUTHORITY_WEIGHT[_AUTHORITY_DEFAULT])
+    a = 15.0 * auth_w
+    ctype = str(content_type or _CONTENT_TYPE_DEFAULT).lower()
+    h = _CONTENT_TYPE_PENALTY.get(ctype, 0.0)
+    rank = max(0.0, min(100.0, r + i + t + a - h))
+    parts = {
+        "relevance": round(r, 1), "impact": round(i, 1), "recency": round(t, 1),
+        "authority": round(a, 1), "penalty": h,
+        "authority_tier": auth if auth in _AUTHORITY_WEIGHT else _AUTHORITY_DEFAULT,
+        "content_type": ctype if ctype in _CONTENT_TYPE_PENALTY else _CONTENT_TYPE_DEFAULT,
+        "recycled": bool(recycled), "time_verified": bool(time_verified),
+        "age_h": round(age_h, 1),
+    }
+    why = f"符合 {r:.1f} · 影响 {i:.1f} · 时效 {t:.1f} · 权威 {a:.1f}({parts['authority_tier']})"
+    if h > 0:
+        why += f" · 二手 -{h:.0f}({parts['content_type']})"
+    return round(rank, 1), parts, why
+
+
+# ===================== LLM 分类（语义判断，规则词典只兜底） =====================
+# 两阶段（2026-12-24 压耗时）：
+# 1) 粗筛：候选多时先把 百条级 聚类按 60 条/批 交 LLM 只回 {"ids":[...]}（极短输出），
+#    挑出与 AI/芯片/算力产业链相关的 id；调用失败/超时/输出非法 → 保留整批（宁多勿漏不丢新闻）
+# 2) 细分类：只对入选候选按 10 条/批 做完整分类（实测 20 条/批输出 ~3100 tokens 撞
+#    max_tokens=3200 导致整批失败；10 条/批 ~1600 tokens 稳定成功）
+
+_LLM_BATCH_SIZE = 10
+_LLM_MAX_WORKERS = 10       # 细分类并发：实测入选约 80 条→9 批一波跑完（不拖第二波）
 _LLM_JSON_RETRIES = 1        # JSON 解析失败最多重试 1 次（内部 API 重试另计）
-_LLM_TOTAL_TIMEOUT = 40.0    # 全部批次总等待上限（秒）：超时批次回落规则词典，不无限阻塞请求
+_LLM_TOTAL_TIMEOUT = 25.0    # 细分类全部批次总等待上限（秒）：超时批次回落规则词典，不无限阻塞请求
+_LLM_MAX_TOKENS = 3000       # 10 条/批实测 ~1600 tokens，留充足余量防截断
+_FILTER_BATCH_SIZE = 60
+_FILTER_MAX_WORKERS = 4
+_FILTER_TOTAL_TIMEOUT = 8.0  # 粗筛总等待上限（秒）：超时批保留全部候选
+_FILTER_MAX_TOKENS = 400     # 只回 id 列表，极短输出
+_FILTER_MIN_CLUSTERS = 40    # 候选少于此数不走粗筛，直接完整分类
 
 
 def _verbatim_terms(terms, text: str) -> List[str]:
@@ -403,11 +481,14 @@ def _verbatim_terms(terms, text: str) -> List[str]:
 def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
     """LLM 批量分类候选聚类：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素。
 
-    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence, categories, event}}；
+    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence, categories, event,
+    authority, content_type, recycled}}；
     调用失败或输出非法返回空 dict（调用方逐条回落规则词典，不静默丢新闻）。
     confidence 缺失/非法回落 medium（不凭空制造灰区，也不冒充高置信）；
     categories 按固定标签白名单校验（缺失/非法 → 空列表，调用方回落规则词典兜底）；
-    event 为 LLM 给出的事件归并名（同一事件多条报道用同一字符串，选槽时同事件只占 1 槽；缺失/非法 → 空串）。
+    event 为 LLM 给出的事件归并名（同一事件多条报道用同一字符串，选槽时同事件只占 1 槽；缺失/非法 → 空串）；
+    authority / content_type 为排序用语义枚举（白名单校验，缺失/非法 → unknown / primary）；
+    recycled 为是否旧闻重炒（仅收 bool，缺失/非法 → False）。
     """
     if not llm or not batch:
         return {}
@@ -418,7 +499,7 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
             HOT_NEWS_CLASSIFY_USER.format(items=json.dumps(batch, ensure_ascii=False)),
             llm=llm,
             system=HOT_NEWS_CLASSIFY_SYSTEM,
-            temperature=0.0, max_tokens=3200, use_cache=False,
+            temperature=0.0, max_tokens=_LLM_MAX_TOKENS, use_cache=False,
             max_json_retries=_LLM_JSON_RETRIES,
         )
     except Exception as e:
@@ -475,28 +556,93 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
         cats = _normalize_categories(it.get("categories"))
         ev = it.get("event")
         ev = _SPACE_RE.sub(" ", ev).strip()[:40] if isinstance(ev, str) else ""
+        auth = it.get("authority")
+        auth = auth.strip().lower() if isinstance(auth, str) else ""
+        if auth not in _AUTHORITY_WEIGHT:
+            auth = _AUTHORITY_DEFAULT
+        ctype = it.get("content_type")
+        ctype = ctype.strip().lower() if isinstance(ctype, str) else ""
+        if ctype not in _CONTENT_TYPE_PENALTY:
+            ctype = _CONTENT_TYPE_DEFAULT
+        raw_recycled = it.get("recycled")
+        recycled = raw_recycled if isinstance(raw_recycled, bool) else False
         out[idx] = {"is_ai": is_ai, "region": region, "sentiment": sent,
                     "strength": strength, "terms": terms, "reason": reason,
-                    "confidence": conf, "categories": cats, "event": ev}
+                    "confidence": conf, "categories": cats, "event": ev,
+                    "authority": auth, "content_type": ctype, "recycled": recycled}
+    return out
+
+
+def _llm_filter_ids(llm, batch: List[Dict]):
+    """LLM 一阶段粗筛：返回与 AI/芯片/算力产业链相关的候选 id 集合（极短输出，只回 ids）。
+
+    调用失败 / 输出非法 / 缺 ids 数组返回 None → 调用方保留该批全部 id（宁多勿漏，不静默丢新闻）。
+    """
+    if not llm or not batch:
+        return None
+    try:
+        from financial_rag.llm.hook import llm_json
+        from financial_rag.prompts import HOT_NEWS_FILTER_SYSTEM, HOT_NEWS_FILTER_USER
+        data = llm_json(
+            HOT_NEWS_FILTER_USER.format(items=json.dumps(batch, ensure_ascii=False)),
+            llm=llm,
+            system=HOT_NEWS_FILTER_SYSTEM,
+            temperature=0.0, max_tokens=_FILTER_MAX_TOKENS, use_cache=False,
+            max_json_retries=0,
+        )
+    except Exception as e:
+        logger.warning(f"[hot-news] LLM 粗筛调用失败，保留该批全部候选: {e}")
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("ids"), list):
+        logger.warning("[hot-news] LLM 粗筛输出非法（缺少 ids 数组），保留该批全部候选")
+        return None
+    valid_ids = {b.get("id") for b in batch if isinstance(b, dict)}
+    out = set()
+    for raw_id in data["ids"]:
+        if isinstance(raw_id, (bool, dict, list)):
+            continue
+        if isinstance(raw_id, float) and not raw_id.is_integer():
+            continue
+        try:
+            idx = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if idx in valid_ids:
+            out.add(idx)
     return out
 
 
 # ===================== 采集 =====================
 
 _WEB_SEARCH_MAX_ITEMS = 16  # 联网搜索候选上限（够覆盖 4 槽 + 灰区，控制分类/抓页成本）
-_WEB_SEARCH_TOTAL_TIMEOUT = 15.0  # 4 条 query 并发搜索总等待上限（秒）
-_PAGE_FETCH_TIMEOUT = 5.0         # 单原文页 meta 抓取超时（秒），失败不影响候选
-_WEB_PAGE_MAX_WORKERS = 6
+_WEB_SEARCH_TOTAL_TIMEOUT = 10.0  # 4 条 query 并发搜索总等待上限（秒）
+_PAGE_FETCH_TIMEOUT = 4.0         # 单原文页 meta 抓取超时（秒），失败不影响候选
+_WEB_PAGE_MAX_WORKERS = 8
+_LIVE_TOTAL_TIMEOUT = 8.0         # 主池多源并发采样总等待上限（秒）
+_COLLECT_TOTAL_TIMEOUT = 12.0     # 主池 + 联网补充两路并发采集总等待上限（秒）
 _WEB_SEARCH_QUERIES = (
-    "{date} 国内 AI 芯片 政策 订单 财报 重要新闻",
-    "{date} 美国 芯片 出口管制 关税 制裁 财报 利空 新闻",
-    "{date} 大模型 发布 算力 数据中心 半导体 产业 新闻",
-    "{date} 存储 晶圆 代工 涨价 产能 订单 消息",
+    "{date} site:cls.cn 芯片 半导体 算力 订单 政策",
+    "{date} site:wallstreetcn.com 芯片 半导体 AI 算力",
+    "{date} site:stcn.com 半导体 芯片 算力 大模型",
+    "{date} site:21jingji.com AI 芯片 半导体 算力 大模型",
 )
 # 社交/视频/示例站与首页聚合：不是产业新闻原文页，丢弃
 _WEB_BLOCKED_HOSTS = (
     "weibo.com", "weibo.cn", "bilibili.com", "haokan.baidu.com", "douyin.com",
     "xiaohongshu.com", "example.com", "example.org", "zhihu.com",
+)
+# 自媒体/UGC/聚合域名（2026-12-24 加入）：泛 query 联网搜索几乎全是这些号的文章，丢弃
+# (host, path 前缀)；path=="/" 表示整站属 UGC/聚合
+_UGC_HOST_PATHS = (
+    ("sohu.com", "/a/"),             # 搜狐号自媒体
+    ("163.com", "/dy/"),             # 网易号
+    ("baijiahao.baidu.com", "/"),    # 百家号
+    ("mbd.baidu.com", "/"),          # 百度移动聚合页
+    ("caifuhao.eastmoney.com", "/"), # 东财财富号
+    ("user.guancha.cn", "/"),        # 观察者网风闻 UGC
+    ("toutiao.com", "/"),            # 今日头条自媒体
+    ("kuaishou.com", "/"),
+    ("xueqiu.com", "/"),             # 雪球用户贴
 )
 # 聚合/滚动/早报类页面标题：不是单一事件，丢弃
 _AGG_TITLE_RE = re.compile(
@@ -533,8 +679,25 @@ def _clean_title(title: str, site: str) -> str:
     return title
 
 
+def _is_ugc_url(url: str) -> bool:
+    """自媒体/UGC/聚合页链接（按域名+路径判定，不查 _WEB_BLOCKED_HOSTS）"""
+    try:
+        p = urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    host = (p.hostname or "").lower()
+    if not host:
+        return False
+    path = p.path or "/"
+    for h, prefix in _UGC_HOST_PATHS:
+        if host == h or host.endswith("." + h):
+            if prefix == "/" or path.startswith(prefix):
+                return True
+    return False
+
+
 def _web_result_usable(url: str, title: str) -> bool:
-    """搜索命中是否可用作候选：真实 http(s) 原文页、非黑名单站点、非首页、非聚合标题"""
+    """搜索命中是否可用作候选：真实 http(s) 原文页、非黑名单站点、非UGC、非首页、非聚合标题"""
     if not title or len(title) < 6:
         return False
     if not url.startswith(("http://", "https://")) or _ZERO_RUN_RE.search(url):
@@ -548,6 +711,8 @@ def _web_result_usable(url: str, title: str) -> bool:
         return False
     if p.path in ("", "/"):
         return False  # 站点首页/栏目页不是单一新闻
+    if _is_ugc_url(url):
+        return False
     if _AGG_TITLE_RE.search(title):
         return False
     return True
@@ -593,7 +758,7 @@ def _collect_web(llm) -> List[Dict]:
     流程：4 条定向 query 并发 llm.web_search（每条 query 结果带真实 url/title/site_name）→
     黑名单/聚合页/首页/畸形链接/重复链接过滤 → 并发抓原文页 meta description 与发布时间。
     返回与 RSS 采集同构的原始项（title/content/source/publish_time/url）；
-    无 LLM / 无 web_search 能力 / 全部搜索失败 / 无有效条目返回 []，调用方回落 RSS。
+    无 LLM / 无 web_search 能力 / 全部搜索失败 / 无有效条目返回 []（本路仅作补充源）。
     """
     if not llm or not callable(getattr(llm, "web_search", None)):
         return []
@@ -616,7 +781,7 @@ def _collect_web(llm) -> List[Dict]:
     finally:
         ex.shutdown(wait=False, cancel_futures=True)
     if not results:
-        logger.warning("[hot-news] 联网搜索无结果，回落 RSS")
+        logger.warning("[hot-news] 联网搜索无结果，跳过联网补充")
         return []
     candidates: List[tuple] = []
     seen_urls, seen_titles = set(), set()
@@ -639,7 +804,7 @@ def _collect_web(llm) -> List[Dict]:
         if len(candidates) >= _WEB_SEARCH_MAX_ITEMS:
             break
     if not candidates:
-        logger.warning("[hot-news] 联网搜索结果全部被过滤，回落 RSS")
+        logger.warning("[hot-news] 联网搜索结果全部被过滤，跳过联网补充")
         return []
 
     now_ts = now.timestamp()
@@ -649,17 +814,24 @@ def _collect_web(llm) -> List[Dict]:
         desc, pub = _fetch_web_page(url)
         desc = _SPACE_RE.sub(" ", html.unescape(desc)).strip()
         dt = _parse_time(pub) if pub else None
-        # 页面时间不可用或明显是旧文（>36h）时按抓取时刻记，避免旧文被「近 24 小时」池清空
-        if dt is None or (now_ts - dt.timestamp()) > 36 * 3600 or dt.timestamp() > now_ts + 6 * 3600:
+        if dt is None or dt.timestamp() > now_ts + 6 * 3600:
+            # 拿不到发布时间 / 时间异常：用抓取时刻占位但标未验证（不冒充刚发布）
             pub_str = now.strftime("%Y-%m-%d %H:%M:%S")
+            verified = False
+        elif (now_ts - dt.timestamp()) > 36 * 3600:
+            # 旧文（>36h）：保留真实发布时间，不再压成 now 冒充新文（排序固定半档时效，旧文自然落选）
+            pub_str = dt.strftime("%Y-%m-%d %H:%M:%S")
+            verified = False
         else:
             pub_str = dt.strftime("%Y-%m-%d %H:%M:%S")
+            verified = True
         return {
             "title": title,
             "content": (desc if len(desc) >= 20 else title)[:500],
             "source": site,
             "publish_time": pub_str,
             "url": url,
+            "time_verified": verified,
         }
 
     with ThreadPoolExecutor(max_workers=min(_WEB_PAGE_MAX_WORKERS, len(candidates))) as ex2:
@@ -669,16 +841,44 @@ def _collect_web(llm) -> List[Dict]:
 
 
 def _collect_live() -> List[Dict]:
-    from financial_rag.pick_news.rss_fetcher import AI_FEEDS, fetch_ai_feed
-    tasks = [(name, (lambda n=name, u=url: fetch_ai_feed(n, u, 60))) for name, url in AI_FEEDS]
+    """直连快讯主池并发采集：权威快讯（新浪7x24 / 金十 / 财联社 / 华尔街见闻）+ AI 垂媒 RSS + 东财时间序
+
+    总等待上限 _LIVE_TOTAL_TIMEOUT 秒：慢源超时丢弃，不再被单个 TLS 卡死源拖到 10s+；
+    未完成线程交给 executor 自行结束（shutdown(wait=False)），不阻塞请求。
+    """
+    from financial_rag.pick_news.rss_fetcher import (
+        AI_FEEDS,
+        NEWSNOW_SOURCES,
+        fetch_ai_feed,
+        fetch_eastmoney_search,
+        fetch_jin10_flash,
+        fetch_newsnow,
+        fetch_sina_finance,
+        fetch_sina_zhibo,
+    )
+    tasks = [(name, (lambda n=name, u=url: fetch_ai_feed(n, u, 30))) for name, url in AI_FEEDS]
+    tasks.append(("新浪7x24", lambda: fetch_sina_zhibo(80)))
+    tasks.append(("新浪财经", lambda: fetch_sina_finance(50)))
+    tasks.append(("金十数据", lambda: fetch_jin10_flash(30)))
+    for name, sid in NEWSNOW_SOURCES:
+        tasks.append((name, (lambda n=name, s=sid: fetch_newsnow(n, s, 30))))
+    for kw in ("AI 芯片", "半导体 大模型 算力"):
+        tasks.append((f"东方财富搜索:{kw}", (lambda k=kw: fetch_eastmoney_search(k, 20, sort="time"))))
     out: List[Dict] = []
-    with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as ex:
+    ex = ThreadPoolExecutor(max_workers=min(12, len(tasks)))
+    try:
         futs = [(name, ex.submit(fn)) for name, fn in tasks]
+        done, not_done = wait([f for _, f in futs], timeout=_LIVE_TOTAL_TIMEOUT)
         for name, fut in futs:
+            if fut not in done:
+                logger.warning(f"[hot-news] 新闻源 {name} 超时（>{_LIVE_TOTAL_TIMEOUT:.0f}s），丢弃")
+                continue
             try:
-                out.extend(fut.result(timeout=25) or [])
+                out.extend(fut.result() or [])
             except Exception as e:
                 logger.warning(f"[hot-news] 新闻源 {name} 抓取失败: {e}")
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
     return out
 
 
@@ -700,6 +900,7 @@ def _cluster(raw_items: List[Dict]) -> List[Dict]:
         content = _SPACE_RE.sub(" ", str(it.get("content") or "")).strip() or title
         src = str(it.get("source") or "未知").strip()
         dt = it["_dt"]
+        tv = bool(it.get("time_verified", True))
         norm = _norm(title)
         big = _bigrams(norm)
         hit = None
@@ -711,9 +912,11 @@ def _cluster(raw_items: List[Dict]) -> List[Dict]:
             clusters.append({
                 "norm": norm, "big": big, "title": title, "content": content,
                 "sources": {src}, "latest": dt, "url": it.get("url") or "",
+                "time_verified": tv,
             })
         else:
             hit["sources"].add(src)
+            hit["time_verified"] = bool(hit.get("time_verified", True)) and tv
             if dt > hit["latest"]:
                 hit["latest"] = dt
                 if it.get("url"):
@@ -747,10 +950,39 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
     if mock:
         raw = _collect_mock()
     else:
-        # 主源：LLM 联网搜索（少而精、带原文来源）；失败/无 LLM 才回落 RSS
-        raw = _collect_web(llm)
-        if not raw:
+        # 主池：直连快讯多源（新浪7x24 / 新浪滚动 / 东财时间序 / AI垂媒 RSS）；
+        # 补充：LLM 联网搜索（site 限定权威站），只收 time_verified=True 的当天稿追加在主池后
+        web: List[Dict] = []
+        if llm:
+            ex_collect = ThreadPoolExecutor(max_workers=2)
+            try:
+                f_live = ex_collect.submit(_collect_live)
+                f_web = ex_collect.submit(_collect_web, llm)
+                done, not_done = wait([f_live, f_web], timeout=_COLLECT_TOTAL_TIMEOUT)
+                if f_live in done:
+                    try:
+                        raw = f_live.result() or []
+                    except Exception as e:
+                        logger.warning(f"[hot-news] 直连快讯主池采集失败: {e}")
+                        raw = []
+                else:
+                    logger.warning(f"[hot-news] 直连快讯主池采集超时（>{_COLLECT_TOTAL_TIMEOUT:.0f}s），丢弃")
+                    raw = []
+                if f_web in done:
+                    try:
+                        web = f_web.result() or []
+                    except Exception as e:
+                        logger.warning(f"[hot-news] 联网搜索补充采集失败: {e}")
+                        web = []
+                else:
+                    logger.warning(f"[hot-news] 联网搜索补充采集超时（>{_COLLECT_TOTAL_TIMEOUT:.0f}s），丢弃")
+                    web = []
+            finally:
+                ex_collect.shutdown(wait=False, cancel_futures=True)
+        else:
             raw = _collect_live()
+        fresh_web = [w for w in web if w.get("time_verified")]
+        raw = (raw + fresh_web) if raw else web
 
     now = datetime.now()
     today = now.date()
@@ -759,7 +991,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
     for it in raw:
         dt = _parse_time(it.get("publish_time"))
         title = (it.get("title") or "").strip()
-        if not title or dt is None:
+        if not title or dt is None or _is_ugc_url(it.get("url") or ""):
             continue
         parsed.append({**it, "_dt": dt})
 
@@ -782,35 +1014,71 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         kept_clusters.append(c)
     clusters = kept_clusters
     # LLM 语义分类（2026-12 用户拍板：哪些词算 AI/芯片、地域主体与情绪词改由 LLM 判断）：
-    # 候选聚类分批送 LLM；未返回/调用失败/无 LLM 时逐条回落规则词典（兜底不静默丢新闻）
+    # 两阶段：候选多时先极短输出粗筛出 AI/芯片/算力产业链相关 id，再只对入选候选完整分类；
+    # 粗筛明确剔除的候选不再进候选（不进规则兜底）；粗筛/细分类失败或超时的候选回落规则词典（不静默丢新闻）
     llm_map: Dict[int, Dict] = {}
+    stage1_dropped: set = set()
     if llm and clusters:
-        batches = [
+        candidate_ids = list(range(len(clusters)))
+        if len(clusters) > _FILTER_MIN_CLUSTERS:
+            filter_batches = [
+                [{"id": idx, "title": clusters[idx]["title"],
+                  "summary": clusters[idx]["content"][:120]}
+                 for idx in range(start, min(start + _FILTER_BATCH_SIZE, len(clusters)))]
+                for start in range(0, len(clusters), _FILTER_BATCH_SIZE)
+            ]
+            f_ex = ThreadPoolExecutor(max_workers=min(_FILTER_MAX_WORKERS, len(filter_batches)))
+            kept_ids: set = set()
+            try:
+                f_futs = [f_ex.submit(_llm_filter_ids, llm, payload) for payload in filter_batches]
+                f_done, f_not_done = wait(f_futs, timeout=_FILTER_TOTAL_TIMEOUT)
+                if f_not_done:
+                    logger.warning(f"[hot-news] LLM 粗筛 {len(f_not_done)}/{len(f_futs)} 批超时"
+                                   f"（>{_FILTER_TOTAL_TIMEOUT:.0f}s），超时批保留全部候选")
+                for payload, fut in zip(filter_batches, f_futs):
+                    if fut not in f_done:
+                        kept_ids.update(p["id"] for p in payload)
+                        continue
+                    try:
+                        ids = fut.result()
+                    except Exception as e:
+                        logger.warning(f"[hot-news] LLM 粗筛批次异常，保留该批候选: {e}")
+                        ids = None
+                    kept_ids.update((p["id"] for p in payload) if ids is None else ids)
+            finally:
+                f_ex.shutdown(wait=False, cancel_futures=True)
+            stage1_dropped = {idx for idx in range(len(clusters)) if idx not in kept_ids}
+            candidate_ids = [idx for idx in range(len(clusters)) if idx in kept_ids]
+            logger.info(f"[hot-news] LLM 粗筛: {len(clusters)} → {len(candidate_ids)} 条候选")
+        class_batches = [
             [{"id": idx, "title": clusters[idx]["title"],
               "summary": clusters[idx]["content"][:240],
               "sources": sorted(clusters[idx]["sources"])[:4]}
-             for idx in range(start, min(start + _LLM_BATCH_SIZE, len(clusters)))]
-            for start in range(0, len(clusters), _LLM_BATCH_SIZE)
+             for idx in candidate_ids[start:start + _LLM_BATCH_SIZE]]
+            for start in range(0, len(candidate_ids), _LLM_BATCH_SIZE)
         ]
-        ex = ThreadPoolExecutor(max_workers=min(_LLM_MAX_WORKERS, len(batches)))
-        try:
-            futs = [ex.submit(_llm_classify_batch, llm, payload) for payload in batches]
-            done, not_done = wait(futs, timeout=_LLM_TOTAL_TIMEOUT)
-            if not_done:
-                logger.warning(f"[hot-news] LLM 分类 {len(not_done)}/{len(futs)} 批超时"
-                               f"（>{_LLM_TOTAL_TIMEOUT:.0f}s），该批回落规则词典")
-            for fut in done:
-                try:
-                    llm_map.update(fut.result())
-                except Exception as e:
-                    logger.warning(f"[hot-news] LLM 分类批次异常，该批回落规则词典: {e}")
-        finally:
-            ex.shutdown(wait=False, cancel_futures=True)
+        if class_batches:
+            ex = ThreadPoolExecutor(max_workers=min(_LLM_MAX_WORKERS, len(class_batches)))
+            try:
+                futs = [ex.submit(_llm_classify_batch, llm, payload) for payload in class_batches]
+                done, not_done = wait(futs, timeout=_LLM_TOTAL_TIMEOUT)
+                if not_done:
+                    logger.warning(f"[hot-news] LLM 分类 {len(not_done)}/{len(futs)} 批超时"
+                                   f"（>{_LLM_TOTAL_TIMEOUT:.0f}s），该批回落规则词典")
+                for fut in done:
+                    try:
+                        llm_map.update(fut.result())
+                    except Exception as e:
+                        logger.warning(f"[hot-news] LLM 分类批次异常，该批回落规则词典: {e}")
+            finally:
+                ex.shutdown(wait=False, cancel_futures=True)
 
     buckets: Dict[tuple, List[Dict]] = {}
     gray: List[Dict] = []
     ai_events = 0
     for ci, c in enumerate(clusters):
+        if ci in stage1_dropped:
+            continue  # 粗筛明确判定与 AI/芯片/算力产业链无关（语义判断，不回落规则词典）
         cls = llm_map.get(ci)
         t_raw = _squash(c["title"])
         b_raw = _squash(c["content"][:160])
@@ -826,6 +1094,9 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             matched = _verbatim_terms(cls.get("terms"), c["title"] + " " + c["content"])
             ai_all = matched[:3]
             cats = cls.get("categories") or _classify_categories(c["title"], c["content"])
+            authority = cls.get("authority") or _AUTHORITY_DEFAULT
+            content_type = cls.get("content_type") or _CONTENT_TYPE_DEFAULT
+            recycled = bool(cls.get("recycled"))
             # 灰区合法出口（2026-12-23）：方向不可判（neutral）或低置信（low）不占 4 槽，
             # 进 gray 透出供审计；宁空槽不塞假判
             gray_why = "方向不可判（neutral）" if cls["sentiment"] == "neutral" else (
@@ -867,17 +1138,16 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             conf = ""
             event = ""
             cats = _classify_categories(c["title"], c["content"])
-        age_h = max(0.0, (now - c["latest"]).total_seconds() / 3600.0)
-        fresh = 2.0 if age_h <= 12 else (1.0 if age_h <= 24 else 0.0)
+            authority = _AUTHORITY_DEFAULT
+            content_type = _CONTENT_TYPE_DEFAULT
+            recycled = False
         raw_sources = {s.split("财经")[0].strip() or s for s in c["sources"]}
-        heat = (
-            3.0 * max(0, len(raw_sources) - 1)
-            + 0.5 * strength
-            + 1.0 * min(3, len(ai_all))
-            + fresh
-            + (0.5 if len(c["content"]) >= 40 else 0.0)
+        heat, rank_parts, rank_why = _rank_candidate(
+            strength, len(ai_all), cats, c["sources"], c["latest"], now,
+            time_verified=c.get("time_verified", True), conf=conf,
+            authority=authority, content_type=content_type, recycled=recycled,
         )
-        why = []
+        why = [rank_why]
         if len(raw_sources) > 1:
             why.append(f"{len(raw_sources)} 源共现")
         if classifier == "llm":
@@ -891,8 +1161,9 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             if ai_all:
                 why.append("AI/芯片 " + "/".join(ai_all[:2]))
         c.update({
-            "region": region, "sentiment": sent, "heat": round(heat, 1),
-            "heat_why": " · ".join(why) or "今日发布",
+            "region": region, "sentiment": sent, "heat": heat,
+            "heat_why": " · ".join(why) or rank_why,
+            "rank_parts": rank_parts,
             "classifier": classifier,
             "confidence": conf if classifier == "llm" else "",
             "categories": cats,
@@ -933,6 +1204,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
                     "sentiment": sent,
                     "heat": chosen["heat"],
                     "heat_why": chosen["heat_why"],
+                    "rank_parts": chosen.get("rank_parts") or {},
                     "classifier": chosen.get("classifier", "rule"),
                     "confidence": chosen.get("confidence", ""),
                     "categories": chosen.get("categories") or [],
@@ -966,7 +1238,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         logger.info(f"[hot-news] 原始 {len(parsed)} 条 → 聚类 {len(clusters) + market_action_filtered} 事件（过滤市场表现 {market_action_filtered}）→ "
                     f"有效候选 {len(clusters)} → AI/芯片 {ai_events} 条 → "
                     f"{data['scored_size']} 条带方向 · 灰区 {len(gray)} 条 → {sum(1 for s in slots if s['item'])}/4 槽命中"
-                    f"（分类器={data['classifier']}，LLM 判定 {len(llm_map)}/{len(clusters)}）")
+                    f"（分类器={data['classifier']}，LLM 判定 {len(llm_map)}/{len(clusters)}，粗筛剔除 {len(stage1_dropped)}）")
     with _CACHE_LOCK:
         _CACHE["ts"] = now_ts
         # 全批失败不标记 llm 缓存（降级结果不占 10 分钟缓存，下次请求可重试）

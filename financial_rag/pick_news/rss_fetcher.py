@@ -2,11 +2,14 @@
 RSS 新闻获取模块
 
 功能:
-- AI/科技媒体 RSS（2026-12 起作为「今日热门四条」数据源）：量子位 / IT之家 /
-  TechCrunch AI / The Verge AI / OpenAI News / Hacker News（已实测可达）
+- 第一手权威快讯（2026-12-24 加入热门主池）：新浪财经 7×24 直播快讯（直连 Sina zhibo API，
+  时间到秒）/ 财联社电报 + 华尔街见闻快讯（newsnow 公共聚合 API，带原文 url）/ 金十快讯
+  （直连 flash-api，带 important 标记）
+- AI/科技媒体 RSS（热门池保底）：量子位 / IT之家 / TechCrunch AI / The Verge AI /
+  OpenAI News / Hacker News（已实测可达）
+- 新浪财经: 国内财经新闻（直连 Sina Roll API，2026-12-24 回热门主池；带真实 ctime）
 - 同花顺: 实时财经资讯（直连 10jqka API，原热门源，接口 403 已下线出热门池）
-- 新浪财经: 国内财经新闻（直连 Sina Roll API，原热门源，泛财经噪声大已出热门池）
-- 东方财富: 按关键词搜索新闻（直连 Eastmoney Search API，供事件检索工具用）
+- 东方财富: 按关键词搜索新闻（直连 Eastmoney Search API，供事件检索工具与热门主池用）
 """
 import json
 import logging
@@ -160,14 +163,72 @@ def fetch_sina_finance(max_news: int = 30) -> List[Dict]:
         return []
 
 
+# ===================== 新浪财经 7×24 直播快讯直连 API =====================
+
+def fetch_sina_zhibo(max_news: int = 80) -> List[Dict]:
+    """新浪财经 7×24 直播快讯 — 实时财经电报（政策 / 公司公告 / 行业快讯，时间到秒）
+
+    API: https://zhibo.sina.com.cn/api/zhibo/feed?zhibo_id=152
+    """
+    if not HAS_HTTPX:
+        logger.warning("请安装 httpx: pip install httpx")
+        return []
+
+    try:
+        url = "https://zhibo.sina.com.cn/api/zhibo/feed"
+        params = {
+            "page": 1,
+            "page_size": min(100, max_news),
+            "zhibo_id": 152,
+            "tag_id": 0,
+            "dire": "f",
+            "dpc": 1,
+        }
+        resp = httpx.get(url, params=params, headers=_HEADERS, timeout=_TIMEOUT)
+        if resp.status_code != 200:
+            logger.warning(f"新浪7x24 API 返回 {resp.status_code}")
+            return []
+
+        data = resp.json()
+        raw_list = ((data.get("result", {}).get("data", {}) or {})
+                    .get("feed", {}) or {}).get("list", []) or []
+        items = []
+        for x in raw_list[:max_news]:
+            if not isinstance(x, dict):
+                continue
+            text = _strip_html(str(x.get("rich_text") or x.get("content") or ""))
+            if not text:
+                continue
+            m = re.match(r"^【([^】]{4,80})】", text)
+            title = m.group(1).strip() if m else text.split("。")[0][:60]
+            if not title:
+                continue
+            items.append({
+                "title": title,
+                "content": text[:500],
+                "source": "新浪财经",
+                "publish_time": str(x.get("create_time") or "").strip(),
+                "url": f"https://finance.sina.com.cn/7x24/?id={x.get('id', '')}",
+                "sentiment": _guess_sentiment(title),
+            })
+
+        logger.info(f"新浪7x24: {len(items)} 条")
+        return items
+
+    except Exception as e:
+        logger.error(f"新浪7x24获取失败: {e}")
+        return []
+
+
 # ===================== 东方财富直连 API =====================
 
-def fetch_eastmoney_search(keyword: str, max_news: int = 30) -> List[Dict]:
+def fetch_eastmoney_search(keyword: str, max_news: int = 30, sort: str = "default") -> List[Dict]:
     """
     东方财富搜索 API — 按关键词搜索财经新闻
 
     API: https://search-api-web.eastmoney.com/search/jsonp
     使用 JSON param 格式发送请求，返回 JSONP 包装数据
+    sort: "default" 相关度排序；"time" 按时间倒序（热门主池用当天最新）
     """
     if not HAS_HTTPX:
         logger.warning("请安装 httpx: pip install httpx")
@@ -186,7 +247,7 @@ def fetch_eastmoney_search(keyword: str, max_news: int = 30) -> List[Dict]:
             "param": {
                 "cmsArticleWebOld": {
                     "searchScope": "default",
-                    "sort": "default",
+                    "sort": sort,
                     "pageIndex": 1,
                     "pageSize": max_news,
                     "preTag": "",
@@ -243,6 +304,120 @@ def fetch_eastmoney_search(keyword: str, max_news: int = 30) -> List[Dict]:
 
     except Exception as e:
         logger.error(f"东方财富搜索获取失败: {e}")
+        return []
+
+
+# ===================== 权威第一手快讯：newsnow 聚合 / 金十直连（2026-12-24 加） =====================
+
+_NEWSNOW_BASE = "https://newsnow.busiyi.world/api/s"
+_NEWSNOW_TIMEOUT = 5.0  # 公共聚合实例偶发 TLS 卡顿，超时宁可丢弃不拖主池
+# newsnow 公共聚合实例的源 id（实测可达）：财联社电报（约 30 分钟缓存延迟）/ 华尔街见闻快讯
+NEWSNOW_SOURCES = [
+    ("财联社", "cls-telegraph"),
+    ("华尔街见闻", "wallstreetcn"),
+]
+
+
+def _newsnow_time(x: Dict) -> str:
+    """newsnow 条目时间：pubDate/timestamp 毫秒，或 extra.date / extra.extra.date（华尔街见闻嵌套）"""
+    ts = x.get("pubDate") or x.get("timestamp")
+    if not ts and isinstance(x.get("extra"), dict):
+        extra = x["extra"]
+        ts = extra.get("date") or ((extra.get("extra") or {}).get("date")
+                                    if isinstance(extra.get("extra"), dict) else None)
+    try:
+        v = float(ts)
+        if v > 1e12:
+            v /= 1000.0
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(v))
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def fetch_newsnow(source: str, source_id: str, max_news: int = 30) -> List[Dict]:
+    """newsnow 公共聚合 API — 取财联社电报 / 华尔街见闻快讯（带原文 url 与毫秒时间戳）
+
+    API: https://newsnow.busiyi.world/api/s?id=<source_id>
+    """
+    if not HAS_HTTPX:
+        logger.warning("请安装 httpx: pip install httpx")
+        return []
+    try:
+        resp = httpx.get(_NEWSNOW_BASE, params={"id": source_id}, headers=_HEADERS,
+                         timeout=_NEWSNOW_TIMEOUT, follow_redirects=True)
+        if resp.status_code != 200:
+            logger.warning(f"newsnow:{source_id} 返回 {resp.status_code}")
+            return []
+        data = resp.json()
+        items = []
+        for x in (data.get("items") or [])[:max_news]:
+            if not isinstance(x, dict):
+                continue
+            title = re.sub(r"\s+", " ", _strip_html(str(x.get("title") or ""))).strip()
+            if not title:
+                continue
+            items.append({
+                "title": title,
+                "content": title[:500],
+                "source": source,
+                "publish_time": _newsnow_time(x),
+                "url": str(x.get("url") or ""),
+                "sentiment": _guess_sentiment(title),
+            })
+        logger.info(f"{source}(newsnow:{source_id}): {len(items)} 条")
+        return items
+    except Exception as e:
+        logger.error(f"newsnow:{source_id} 获取失败: {e}")
+        return []
+
+
+def fetch_jin10_flash(max_news: int = 30) -> List[Dict]:
+    """金十数据快讯（官方 flash-api 直连，带 important 标记 / 秒级时间 / 正文）
+
+    API: https://flash-api.jin10.com/get_flash_list?channel=-8200&vip=1
+    """
+    if not HAS_HTTPX:
+        logger.warning("请安装 httpx: pip install httpx")
+        return []
+    try:
+        headers = {
+            **_HEADERS,
+            "x-app-id": "bVBF4FyRTn5NJF5n",
+            "x-version": "1.0.0",
+            "Referer": "https://www.jin10.com/",
+        }
+        resp = httpx.get("https://flash-api.jin10.com/get_flash_list",
+                         params={"channel": "-8200", "vip": "1"},
+                         headers=headers, timeout=_TIMEOUT)
+        if resp.status_code != 200:
+            logger.warning(f"金十 API 返回 {resp.status_code}")
+            return []
+        items = []
+        for x in (resp.json().get("data") or [])[:max_news]:
+            if not isinstance(x, dict):
+                continue
+            d = x.get("data") or {}
+            content = _strip_html(str(d.get("content") or ""))
+            title = _strip_html(str(d.get("title") or ""))
+            if not title:
+                m = re.match(r"^【([^】]{4,80})】", content)
+                title = m.group(1).strip() if m else content.split("。")[0][:60]
+            if not title:
+                continue  # 纯图示/无文字快讯
+            item_id = x.get("id") or ""
+            items.append({
+                "title": title,
+                "content": (content or title)[:500],
+                "source": "金十数据",
+                "publish_time": str(x.get("time") or "").strip(),
+                "url": f"https://flash.jin10.com/detail/{item_id}" if item_id else "",
+                "important": bool(x.get("important")),
+                "sentiment": _guess_sentiment(title),
+            })
+        logger.info(f"金十快讯: {len(items)} 条")
+        return items
+    except Exception as e:
+        logger.error(f"金十快讯获取失败: {e}")
         return []
 
 

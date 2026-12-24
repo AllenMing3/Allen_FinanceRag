@@ -60,6 +60,13 @@ const HEDGE_TYPE_META = {
 
 // 阶段提示用用户语言（定时推进的软进度，不宣称与后端实际步骤一一对应）；内部机制（检索/融合/护栏）不暴露
 const NEWS_STEPS = ['正在读懂新闻，找出关键信息...', '正在核对历史同类研判与市场环境...', '正在形成影响研判...', '正在整理结论与验证窗口...'];
+// 热门四条抓取阶段提示（多源并发采集 → 联网补充 → 两阶段 AI 分类 → 排序选槽）
+const HOT_STEPS = [
+  '正在抓取权威快讯（财联社 / 金十 / 华尔街见闻 / 新浪 7×24 / AI 垂媒）...',
+  '正在联网补充当天权威报道并校验发布时间...',
+  '正在让 AI 粗筛 AI/芯片/算力产业链候选并逐条判断方向与强度...',
+  '正在按热度综合排序，选出国内/国际 × 利好/利空四条...',
+];
 
 // Hero 底色按结论着色（var() 无法拼 alpha，这里用真实 hex）
 const VERDICT_HEX = { bullish: '#6bcb77', bearish: '#ff6b6b', neutral: '#8b8fa3', unknown: '#f59e0b' };
@@ -115,7 +122,7 @@ export const AnalyzePanel = {
     const newsError = ref('');
 
     // AI/芯片热门四条：国内/国际 × 利好/利空 各 1 条，点卡片自动填入
-    const hot = reactive({ loading: false, error: '', slots: [], gray: [], date: '', window: '' });
+    const hot = reactive({ loading: false, error: '', step: '', elapsed: 0, slots: [], gray: [], date: '', window: '' });
     const hotPickKey = ref('');
     // 新闻源接口只返回平台概要（非全文）：记录本次填入的概要，提示用户补全原文
     const hotFill = ref(null);   // { key, url, chars, source, label }
@@ -177,10 +184,28 @@ export const AnalyzePanel = {
       newsLoading.value = false;
     }
 
+    let hotStepTimer = null;
+    let hotTickTimer = null;
+    function stopHotTimers() {
+      if (hotStepTimer) { clearInterval(hotStepTimer); hotStepTimer = null; }
+      if (hotTickTimer) { clearInterval(hotTickTimer); hotTickTimer = null; }
+    }
+
     async function loadHot() {
       if (hot.loading) return;
       hot.loading = true;
       hot.error = '';
+      hot.elapsed = 0;
+      const t0 = Date.now();
+      const elapsedSecs = () => ((Date.now() - t0) / 1000).toFixed(1);
+      let si = 0;
+      hot.step = HOT_STEPS[0];
+      stopHotTimers();
+      hotStepTimer = setInterval(() => {
+        si = Math.min(si + 1, HOT_STEPS.length - 1);
+        hot.step = HOT_STEPS[si];
+      }, 3500);
+      hotTickTimer = setInterval(() => { hot.elapsed = elapsedSecs(); }, 200);
       try {
         const d = await apiGet('/api/analyze/hot-quad' + (hot.slots.length ? '?refresh=1' : ''));
         hot.slots = d.slots || [];
@@ -190,13 +215,16 @@ export const AnalyzePanel = {
         hotPickKey.value = '';
         const hit = hot.slots.filter((s) => s.item).length;
         const grayTip = hot.gray.length ? ` · 灰区待观察 ${hot.gray.length} 条（不占槽）` : '';
-        if (hit) toast(`已抓到 AI/芯片 热门 ${hit}/4 条${grayTip}，点卡片填入`, 'success');
-        else toast(`今天暂未抓到 AI/芯片方向达标的四条${grayTip}，可稍后重试或直接粘贴新闻`, 'warning');
+        if (hit) toast(`已抓到 AI/芯片 热门 ${hit}/4 条${grayTip}（耗时 ${elapsedSecs()}s），点卡片填入`, 'success');
+        else toast(`今天暂未抓到 AI/芯片方向达标的四条${grayTip}（耗时 ${elapsedSecs()}s），可稍后重试或直接粘贴新闻`, 'warning');
       } catch (e) {
         hot.error = e.message;
         toast('抓取热门新闻失败: ' + e.message, 'error');
+      } finally {
+        stopHotTimers();
+        hot.loading = false;
+        hot.step = '';
       }
-      hot.loading = false;
     }
 
     function pickHot(s) {
@@ -247,7 +275,7 @@ export const AnalyzePanel = {
     watch(() => store.learningReload, loadHistory);
     onActivated(() => { loadHistory(); if (newsResult.value) loadMarket(); });
     onMounted(() => { if (newsResult.value) loadMarket(); });
-    onUnmounted(stopSteps);
+    onUnmounted(() => { stopSteps(); stopHotTimers(); });
 
     // ── 展示助手 ──
     const sOf = (d) => (d && d.structured) || {};
@@ -597,13 +625,28 @@ export const AnalyzePanel = {
       <div class="az-input-body">
         <div class="az-hot">
           <div class="az-hot-bar">
-            <button class="btn az-hot-btn" type="button" :disabled="hot.loading" @click="loadHot">{{ hot.loading ? '正在抓 AI/芯片热闻...' : (hot.slots.length ? '🔄 重抓 AI·芯片热门四条' : '🔥 抓 AI·芯片热门四条') }}</button>
+            <button class="btn az-hot-btn" type="button" :disabled="hot.loading" @click="loadHot">{{ hot.loading ? '⏳ 正在抓取 AI/芯片热闻…' : (hot.slots.length ? '🔄 重抓 AI·芯片热门四条' : '🔥 抓 AI·芯片热门四条') }}</button>
             <span v-if="hot.date" class="az-hot-meta">{{ hot.window }} · 国内/国际 × 利好/利空 各 1 条 · 点卡片自动填入下方 ↧</span>
             <span v-else class="az-hot-meta">一键抓当天 AI / 芯片 / 算力方向最热新闻：国内·利好 / 国内·利空 / 国际·利好 / 国际·利空，各挑 1 条，点卡片自动填入</span>
           </div>
+          <div v-if="hot.loading" class="az-hot-status">
+            <span class="spinner az-hot-spinner"></span>
+            <div class="az-hot-status-txt">
+              <span class="az-hot-status-stage">{{ hot.step }}</span>
+              <span class="az-hot-status-sub">已等待 {{ hot.elapsed }}s · 多源并发抓取 + AI 筛选通常 15~30 秒，完成后自动展示四条<template v-if="hot.slots.length">（下方为上一次结果，刷新后替换）</template></span>
+            </div>
+          </div>
           <div class="az-hot-note">⚠️ 抓取接口只返回<b>标题 + 平台概要（通常几十字）</b>，不是新闻全文。点卡片填入后，请点「原文 ↗」看完整报道，把全文粘贴替换到下方再分析，结论才不易失真。</div>
           <div v-if="hot.error" class="az-hot-err"><span class="tag tag-fail">Error</span> {{ hot.error }}</div>
-          <div v-if="hot.slots.length" class="az-hot-grid">
+          <div v-if="hot.loading && !hot.slots.length" class="az-hot-grid az-hot-grid-skel" aria-hidden="true">
+            <div v-for="n in 4" :key="'hsk' + n" class="az-hot-card az-hot-empty az-hot-skel">
+              <span class="az-hot-skel-tag skeleton"></span>
+              <span class="az-hot-skel-line skeleton"></span>
+              <span class="az-hot-skel-line skeleton short"></span>
+              <span class="az-hot-skel-foot skeleton"></span>
+            </div>
+          </div>
+          <div v-if="hot.slots.length" class="az-hot-grid" :class="{ 'az-hot-refreshing': hot.loading }">
             <div v-for="s in hot.slots" :key="s.key" class="az-hot-card" :class="[s.item ? 'az-hot-' + s.sentiment : 'az-hot-empty', { on: hotPickKey === s.key }]" :role="s.item ? 'button' : null" :tabindex="s.item ? 0 : -1" :title="s.item ? (s.item.heat_why || '') : ''" @click="s.item && pickHot(s)" @keydown.enter.self="s.item && pickHot(s)">
               <span class="az-hot-tag"><i class="az-hot-dot" :class="s.sentiment"></i>{{ s.label }}<em v-if="s.item" class="az-hot-heat">🔥 {{ s.item.heat }}</em></span>
               <template v-if="s.item">

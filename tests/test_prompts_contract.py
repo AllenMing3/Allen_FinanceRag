@@ -233,6 +233,15 @@ class TestHotNewsClassifyPrompt:
         assert "更直接受影响的一方" in tpl
         assert "出口管制现代化法案" in tpl
 
+    def test_rank_semantic_fields(self):
+        """排序语义字段契约：来源权威/内容性质/旧闻重炒由 LLM 语义判断，不靠关键词表。"""
+        tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
+        for field in ("authority", "content_type", "recycled"):
+            assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
+        for enum_v in ("official", "finance_media", "ai_tech_media", "portal", "unknown",
+                       "primary", "commentary", "rumor", "clickbait"):
+            assert enum_v in tpl, f"HOT_NEWS_CLASSIFY 缺枚举 {enum_v}"
+
     def test_confidence_and_gray_zone(self):
         """线 1 边界感：confidence 三档 + 灰区合法出口（neutral/low 不占槽）+ 原则锚例。"""
         tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
@@ -242,6 +251,21 @@ class TestHotNewsClassifyPrompt:
         assert "灰区" in tpl
         assert "不占" in tpl
         assert "巴克莱" in tpl and "高盛" in tpl  # 软词误伤锚例（调查 ≠ 利空）
+
+
+class TestHotNewsFilterPrompt:
+    """一阶段粗筛 prompt（2026-12-24 压耗时）：只回 ids，宁多勿漏。"""
+
+    def test_user_formats(self):
+        out = prompts.HOT_NEWS_FILTER_USER.format(items="[]")
+        assert "[]" in out
+
+    def test_ids_only_and_keep_uncertain(self):
+        tpl = prompts.HOT_NEWS_FILTER_SYSTEM
+        assert "ids" in tpl
+        assert "宁多勿漏" in tpl
+        assert "AI/芯片/算力" in tpl
+        assert "不得输出解释" in tpl
 
 
 # ===================== 研判方向锚定契约（2026-12 错判修复） =====================
