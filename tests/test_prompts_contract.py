@@ -290,7 +290,10 @@ class TestAssessmentDirectionContract:
 
     def test_verdict_grading_direction_anchor(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
-        assert "方向锚定：管制/制裁/断供类事件以被管制、被断供方" in tpl
+        assert "方向锚定（通用）" in tpl
+        assert "直接受影响主体的净损益" in tpl
+        assert "对华管制以被管制、被断供方即国内产业链/科创板权重股的受损为准→bearish" in tpl
+        assert "只作结构性对冲，不能据此把方向翻成相反" in tpl
 
     def test_chain_relation_reinforce_same_direction(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM

@@ -11,7 +11,8 @@ Functions:
     _normalize_chain_relation — 事件链关系规范化（id 真实性由台账建档时校验）
     _normalize_next_node   — 下一个重要节点规范化（含空转节点识别与依据维度校验）
     _check_star50_impact   — 科创50 幅度区间校验
-    _check_probabilities   — 概率输出层校验（p_hit / p_big_move，全软错 clamp + 警告）
+    _check_probabilities      — 概率输出层校验（p_hit / p_big_move，全软错 clamp + 警告）
+    _direction_anchor_warning — 方向锚定软校验（制裁类判利好 + 高置信/重大 → 警告文案，不翻转）
     _check_news_meta       — 信息时效/来源/对冲核验规范化（event_time/freshness/source_grade/claim_type/hedge_level/hedge_type/hedge_evidence）
     _repairable_warnings   — 筛出值得重跑一轮修复的软错（其余软错只警告）
     _default_verification  — 诚实默认验证窗口
@@ -520,6 +521,29 @@ def _check_verdict_grade(data: dict, warns: list, kind: str = "news",
             warns.append("verdict_grade=major 但 key_signals 无 severity≥4，强度与证据脱节")
     if unconfirmed and grade in ("major", "moderate"):
         warns.append(f"新闻处于传闻/拟议等未正式落地语境，verdict_grade 最高应为 minor（当前 {grade}）")
+
+
+def _direction_anchor_warning(event_type: str, data: dict) -> str:
+    """方向锚定软校验（2026-12-24）：制裁/管制/断供类事件以被管制方受损为准定方向。
+
+    事件类型为 sanction_restrict 但 verdict=bullish 且 confidence=high 或 grade=major
+    时返回警告文案（留痕不翻转方向、不阻断主链路，也不改 confidence）；否则空串。
+    对应 prompt <verdict_grading> 方向锚定：间接受益（国产替代/竞品/出清收益等共振
+    叙事）仅结构性对冲，不得把方向翻成相反；若仍判相反方向须说明理由且 confidence
+    不得 high。
+    """
+    if (event_type or "").strip() != "sanction_restrict":
+        return ""
+    if (data.get("verdict") or "") != "bullish":
+        return ""
+    conf = data.get("confidence", "")
+    grade = data.get("verdict_grade")
+    if conf != "high" and grade != "major":
+        return ""
+    return ("方向锚定校验：事件类型为制裁/管制（sanction_restrict）却判 bullish"
+            f"（confidence={conf}, grade={grade}）；该类事件以被管制/被断供方受损为准"
+            "（对华管制→bearish），间接受益仅结构性对冲；若确有新硬事实支撑受益主导"
+            "须说明理由且 confidence 不得 high，请人工复核")
 
 
 def _check_probabilities(data: dict, warns: list) -> None:

@@ -221,7 +221,7 @@ graph TD
    - 覆盖 `structured.star50_impact`；未达门槛则删除该字段（不伪造幅度）；
    - 前后置重大性结论翻转 → `judgment_trace.gate_mismatch` 留痕 + `validation_warnings`。
 8. **next_node 兜底**：LLM 未给或 `dimension=none` → 优先提升 `watch_next` 首条，否则回落验证窗口到期节点（`source=fallback` + `dimension=fallback`）。
-9. **软校验**：`_validate_assessment`（全软错：clamp / 回落 / 告警，不阻断）——`_normalize_verification`（trading 3–10）/ `_normalize_fermentation`（固定 30、固定 calendar、basis 截断 200 字）/ `_normalize_next_node`（绝对日期告警、空转节点判无效、`news_stated` 需原文逐字 evidence）/ `_check_star50_impact` / `_check_probabilities`（`p_big_move` 与幅度区间自洽，终局阈值 3%）。
+9. **软校验**：`_validate_assessment`（全软错：clamp / 回落 / 告警，不阻断）——`_normalize_verification`（trading 3–10）/ `_normalize_fermentation`（固定 30、固定 calendar、basis 截断 200 字）/ `_normalize_next_node`（绝对日期告警、空转节点判无效、`news_stated` 需原文逐字 evidence）/ `_check_star50_impact` / `_check_probabilities`（`p_big_move` 与幅度区间自洽，终局阈值 3%）/ `_direction_anchor_warning`（方向锚定软校验：制裁/管制类判 bullish 且 confidence=high 或 grade=major → `validation_warnings` 留痕，不翻转方向）。
 
 ### 3.3 结构化输出契约
 

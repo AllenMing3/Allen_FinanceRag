@@ -11,6 +11,7 @@
 import pytest
 
 from financial_rag.evidence.analysis_context import _build_star50_context
+from financial_rag.judge.analysis_contract import _direction_anchor_warning
 from financial_rag.judge.judgment.rules import (
     _grade_information, _strip_market_moves, score_materiality)
 
@@ -103,3 +104,39 @@ class TestInformationGrading:
         out = score_materiality(INDUSTRY_NEWS, {}, "price_change")
         ctx = _build_star50_context(out)
         assert "二级信息" not in ctx
+
+
+class TestDirectionAnchorGuard:
+    """程序层方向锚定软校验：制裁类判 bullish 且 high/major 才留痕警告，不翻转方向。"""
+
+    def test_sanction_bullish_high_warns(self):
+        w = _direction_anchor_warning(
+            "sanction_restrict",
+            {"verdict": "bullish", "confidence": "high", "verdict_grade": "major"},
+        )
+        assert "方向锚定校验" in w and "sanction_restrict" in w
+
+    def test_sanction_bullish_major_low_confidence_warns(self):
+        w = _direction_anchor_warning(
+            "sanction_restrict",
+            {"verdict": "bullish", "confidence": "low", "verdict_grade": "major"},
+        )
+        assert w
+
+    def test_sanction_bearish_no_warning(self):
+        assert _direction_anchor_warning(
+            "sanction_restrict",
+            {"verdict": "bearish", "confidence": "high", "verdict_grade": "major"},
+        ) == ""
+
+    def test_sanction_bullish_minor_low_no_warning(self):
+        assert _direction_anchor_warning(
+            "sanction_restrict",
+            {"verdict": "bullish", "confidence": "medium", "verdict_grade": "minor"},
+        ) == ""
+
+    def test_other_event_type_no_warning(self):
+        assert _direction_anchor_warning(
+            "policy_regulation",
+            {"verdict": "bullish", "confidence": "high", "verdict_grade": "major"},
+        ) == ""

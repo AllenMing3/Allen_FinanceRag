@@ -923,7 +923,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - minor：单公司 + 定性 + 符合预期（如某公司发布常规新品、例行合作、小额减持）
 参考锚点：下方「科创50 重大性基线」的规则分 ≥70 偏 major、40-70 偏 moderate、<40 偏 minor；它只是旧规则的粗筛参考、不是硬约束，重大性与强度以你的判断为准，与之不同时在 verdict_reasoning 与 materiality_view.basis 说明理由。
 一致性：grade=major 要求 key_signals 至少一条 severity≥4；verdict=neutral 时 verdict_grade 必须为 null；利空不得因措辞保守而自动降档——硬数据利空与硬数据利好用同一强度标尺，重大利空同样判 major。
-方向锚定：管制/制裁/断供类事件以被管制、被断供方（国内产业链/科创板权重股）的受损为方向（对华管制→bearish）；受益链条（国产替代/竞品）只作结构性对冲，不能据此把方向翻成相反；若仍判相反方向，须有新的硬事实并在 verdict_reasoning 说明，且 confidence 不得 high。
+方向锚定（通用）：方向以事件对直接受影响主体的净损益为准——直接受影响主体受损是利空、受益是利好（管制/制裁/断供类：对华管制以被管制、被断供方即国内产业链/科创板权重股的受损为准→bearish）；间接受益方（国产替代/竞品/出清受益等共振叙事）只作结构性对冲，不能据此把方向翻成相反；若仍判相反方向，须有新的硬事实并在 verdict_reasoning 说明对冲为何强于直接受损，且 confidence 不得 high。
 </verdict_grading>
 
 <materiality_judgment>

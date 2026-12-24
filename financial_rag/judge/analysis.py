@@ -18,7 +18,9 @@ import logging
 
 from financial_rag.judge.assessment import _llm_news_assessment
 from financial_rag.judge.assessment_fallback import _heuristic_assessment
-from financial_rag.judge.analysis_contract import _fallback_next_node
+from financial_rag.judge.analysis_contract import (
+    _fallback_next_node, _direction_anchor_warning,
+)
 from financial_rag.evidence.analysis_context import (
     _build_star50_context, _build_historical_cases, _build_market_context,
     _build_active_events,
@@ -237,6 +239,10 @@ def analyze_news_text(
         assessment_stats["validation_warnings"].append(
             f"verdict_grade=major 但重大性仅 {pre_materiality['score']}分"
             f"(<{pre_threshold})，强度分层与规则锚点不一致，以 LLM 判断为准")
+    # 方向锚定软校验（2026-12-24）：制裁/管制类判利好且高置信/重大 → 留痕警告（不翻转方向）
+    _anchor_warn = _direction_anchor_warning(judged["materiality"].get("event_type"), structured)
+    if _anchor_warn:
+        assessment_stats.setdefault("validation_warnings", []).append(_anchor_warn)
     structured["event_type"] = judged["materiality"]["event_type"]
     if judged["star50_impact"]:
         # 融合后的温度覆盖 LLM 原始估计（原始值留在 judgment_trace.magnitude.llm_range）
@@ -301,6 +307,7 @@ from financial_rag.judge.analysis_contract import (  # noqa: F401, E402
     _VERDICT_ENUM, _GRADE_ENUM, _CONFIDENCE_ENUM, _HORIZON_TYPE_ENUM, _VERIFICATION_DEFAULT_DAYS,
     _ABS_DATE_RE, _SPIN_NODE_RE,
     _check_star50_impact, _check_materiality_view, _check_verdict_grade, _default_verification, _normalize_verification,
+    _direction_anchor_warning,
     _fallback_next_node, _normalize_next_node, _validate_assessment,
 )
 from financial_rag.evidence.analysis_context import (  # noqa: F401, E402
