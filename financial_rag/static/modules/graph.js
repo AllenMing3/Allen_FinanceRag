@@ -533,6 +533,32 @@ export const GraphPanel = {
         focusSpan: fspan, focusCenter: flo - 7 * DAY + fspan * DAY / 2,
       };
     });
+    // 可浏览时间边界：点位 + 里程碑 + 锚点/结算日 + 今日（外扩 3 天）。
+    // 缩放/平移统一夹在边界内，避免拖一下/滚一下把视野用到空白区、找不到自己在哪。
+    const timeBounds = computed(() => {
+      const ts = [];
+      const a = anchor.value, tg = target.value;
+      if (a) ts.push(a.t);
+      if (tg && tg.dueT !== null && tg.dueT !== undefined) ts.push(tg.dueT);
+      for (const m of milestones.value) ts.push(m.t);
+      for (const r of series.value) ts.push(r.t);
+      ts.push(todayT.value);
+      const lo = Math.min(...ts) - 3 * DAY, hi = Math.max(...ts) + 3 * DAY;
+      return { lo, hi };
+    });
+    function clampView() {
+      const b = timeBounds.value;
+      view.span = Math.max(14, Math.min(240, view.span));
+      if (!b) return;
+      const full = Math.max(14, (b.hi - b.lo) / DAY);
+      if (view.span > full) view.span = Math.min(240, full);
+      const half = view.span * DAY / 2;
+      if (b.hi - b.lo <= view.span * DAY) {
+        view.center = (b.lo + b.hi) / 2;
+      } else {
+        view.center = Math.max(b.lo + half, Math.min(b.hi - half, view.center));
+      }
+    }
     const domain = computed(() => {
       const half = Math.max(7, view.span) * DAY / 2;
       return { t0: view.center - half, t1: view.center + half };
@@ -895,6 +921,7 @@ export const GraphPanel = {
       const over = a.span > 240;
       view.span = Math.min(240, Math.max(14, over ? a.focusSpan : a.span));
       view.center = over ? a.focusCenter : a.center;
+      clampView();
       view.yMode = 'auto';
       pinned.value = null;
       tip.show = false;
@@ -907,7 +934,19 @@ export const GraphPanel = {
     }
     function toggle(k) { view[k] = !view[k]; }
 
-    function onSpan(v) { view.span = Math.max(14, Math.min(240, Number(v) || 60)); }
+    function onSpan(v) { view.span = Math.max(14, Math.min(240, Number(v) || 60)); clampView(); }
+
+    // K 线式视角操作：按钮/键盘围绕视野中心缩放（不跳轴），左右按视野比例步进；都夹在数据边界内
+    function zoomBy(f) {
+      view.span = Math.max(14, Math.min(240, view.span * f));
+      clampView();
+      tip.show = false;
+    }
+    function panBy(dir, frac = 0.25) {
+      view.center += dir * view.span * DAY * frac;
+      clampView();
+      tip.show = false;
+    }
 
     // ── 交互：滚轮缩放（以光标为锚）/ 拖拽平移 / 悬停十字线 / 点击固定 ──
     let drag = null;
@@ -921,11 +960,14 @@ export const GraphPanel = {
     function onWheel(ev) {
       const sx = toSvgX(ev.clientX);
       const tAt = svgXToT(sx);
-      const k = ev.deltaY > 0 ? 1.18 : 1 / 1.18;
+      // 平滑缩放：按滚轮增量取连续倍率（夹在 0.8~1.25），避免一次滚格就跳太远
+      const k = Math.max(0.8, Math.min(1.25, Math.exp((ev.deltaY || 0) * 0.0015)));
       const span = Math.max(14, Math.min(240, view.span * k));
-      const frac = (sx - P.x0) / (P.x1 - P.x0);
+      const frac = Math.max(0, Math.min(1, (sx - P.x0) / (P.x1 - P.x0)));
       view.center = tAt + (0.5 - frac) * span * DAY;
       view.span = span;
+      clampView();
+      tip.show = false;
     }
     function onDown(ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
@@ -938,9 +980,10 @@ export const GraphPanel = {
       const sx = toSvgX(ev.clientX);
       if (drag) {
         const dxSvg = sx - toSvgX(drag.sx);
-        if (Math.abs(dxSvg) > 2) drag.moved = true;
+        if (Math.abs(dxSvg) > 4) drag.moved = true;
         if (drag.moved) {
           view.center = drag.center - dxSvg / (P.x1 - P.x0) * (domain.value.t1 - domain.value.t0);
+          clampView();
           tip.show = false;
           return;
         }
@@ -999,13 +1042,17 @@ export const GraphPanel = {
     function onLeave() { drag = null; tip.show = false; hover.value = null; crossY.value = null; }
     function onKey(ev) {
       const k = ev.key;
-      const shift = view.span * DAY * 0.12;
-      if (k === 'ArrowLeft') { view.center -= shift; ev.preventDefault(); }
-      else if (k === 'ArrowRight') { view.center += shift; ev.preventDefault(); }
-      else if (k === '+' || k === '=') { view.span = Math.max(14, view.span / 1.2); ev.preventDefault(); }
-      else if (k === '-' || k === '_') { view.span = Math.min(240, view.span * 1.2); ev.preventDefault(); }
-      else if (k === '0') { resetView(); ev.preventDefault(); }
+      if (k === 'ArrowLeft') { panBy(-1, 0.12); ev.preventDefault(); }
+      else if (k === 'ArrowRight') { panBy(1, 0.12); ev.preventDefault(); }
+      else if (k === '+' || k === '=') { zoomBy(1 / 1.25); ev.preventDefault(); }
+      else if (k === '-' || k === '_') { zoomBy(1.25); ev.preventDefault(); }
+      else if (k === '0' || k === 'Home') { resetView(); ev.preventDefault(); }
       else if (k === 'Escape') { pinned.value = null; }
+    }
+    function onDblClick(ev) {
+      const t = ev.target;
+      if (t && t.closest && t.closest('.gp-flag')) return;   // 双击旗标不误触复位
+      resetView();
     }
     function pickFlag(id) { pinned.value = pinned.value && pinned.value.id === id ? null : { kind: 'flag', id }; }
     function gotoEntry(id) {
@@ -1137,7 +1184,7 @@ export const GraphPanel = {
       domain, yDomain, xTicks, yTicks, stats, notes, detail, pinned, hover, tip, svgEl, canvasEl,
       crossX, crossY, source, isMock, todayT, lastPost,
       showGuide, moreOpen, showImpact, showChain,
-      loadAll, select, resetView, resetAll, toggle, onSpan, onWheel, onDown, onMove, onUp, onLeave, onKey,
+      loadAll, select, resetView, resetAll, toggle, onSpan, zoomBy, panBy, onWheel, onDown, onMove, onUp, onLeave, onKey, onDblClick,
       pickFlag, gotoEntry, gotoData, exportSVG, copySVG, optionLabel, groupLabel, verdictTone, meansChips,
       decompOf,
       fromUTC, md, price, signed, clip, eventName, newsHead, VERDICT, GRADE, RELATION, REVIEW, DIMS,
@@ -1243,11 +1290,25 @@ export const GraphPanel = {
       </div>
 
       <div class="gp-stage">
+        <div class="gp-chart-bar">
+          <span class="gp-chart-range">视野 <b>{{ fromUTC(domain.t0) }} → {{ fromUTC(domain.t1) }}</b> · {{ Math.round(view.span) }} 天</span>
+          <span class="gp-chart-bar-hint">按钮或方向键平移 · 按钮 / 滚轮缩放 · 双击画布复位</span>
+          <div class="gp-toolbar" role="toolbar" aria-label="走势图视野控制">
+            <button class="gp-tool" @click="panBy(-1)" title="左移视野（←）" aria-label="左移视野">◀ 左移</button>
+            <button class="gp-tool" @click="panBy(1)" title="右移视野（→）" aria-label="右移视野">右移 ▶</button>
+            <span class="gp-tool-sep"></span>
+            <button class="gp-tool" @click="zoomBy(1 / 1.25)" title="放大（+ / 滚轮向上）" aria-label="放大">＋ 放大</button>
+            <button class="gp-tool" @click="zoomBy(1.25)" title="缩小（- / 滚轮向下）" aria-label="缩小">－ 缩小</button>
+            <span class="gp-tool-sep"></span>
+            <button class="gp-tool" @click="resetView" title="复位到默认视野（0 / Home / 双击画布）" aria-label="复位视野">⤢ 复位</button>
+          </div>
+        </div>
         <div class="gp-canvas" ref="canvasEl">
           <svg ref="svgEl" class="gp-svg" :viewBox="'0 0 ' + VBW + ' ' + VBH" preserveAspectRatio="xMidYMid meet"
                :font-family="'Segoe UI,PingFang SC,Microsoft YaHei,system-ui,sans-serif'" tabindex="0"
                @wheel.prevent="onWheel" @pointerdown="onDown" @pointermove="onMove"
-               @pointerup="onUp" @pointercancel="onLeave" @pointerleave="onLeave" @keydown="onKey">
+               @pointerup="onUp" @pointercancel="onLeave" @pointerleave="onLeave" @keydown="onKey"
+               @dblclick="onDblClick">
             <defs>
               <linearGradient id="gpLine" x1="0" y1="0" x2="1" y2="0">
                 <stop offset="0%" :stop-color="C.line"></stop>
@@ -1422,7 +1483,7 @@ export const GraphPanel = {
             <div class="gp-tip-r" v-if="tip.pts !== null">相对锚点 <b :class="tip.pts > 0 ? 'up' : tip.pts < 0 ? 'down' : ''">{{ signed(tip.pts) }} 点 / {{ signed(tip.pct) }}%</b></div>
             <div class="gp-tip-b" v-if="tip.band">目标带 {{ tip.band }}</div>
           </div>
-          <div class="gp-canvas-hint">滚轮缩放 · 拖拽平移 · 悬停看点位 · 点旗标 / 圆点固定详情</div>
+          <div class="gp-canvas-hint">拖拽平移（已限数据范围）· 滚轮以光标为中心缩放 · 悬停看点位 · 点旗标 / 圆点固定详情</div>
         </div>
 
         <div class="gp-readout" :class="{ idle: !detail }">

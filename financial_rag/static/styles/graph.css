@@ -154,6 +154,30 @@
 
 /* ── 画布 ── */
 .gp-stage { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+/* K 线式视野工具条：当前视野日期 + 左移/右移/放大/缩小/复位按钮 */
+.gp-chart-bar { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: 0 2px; }
+.gp-chart-range { font-size: var(--fs-1); color: var(--text3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gp-chart-range b { color: var(--gp-cyan); font-weight: 600; }
+.gp-chart-bar-hint { font-size: var(--fs-1); color: var(--text3); }
+.gp-toolbar {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  padding: 3px;
+  background: rgba(13,17,25,.92);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.gp-tool {
+  height: 26px; padding: 0 10px;
+  background: transparent; border: 1px solid transparent; border-radius: 7px;
+  color: var(--text2); font-size: var(--fs-1); font-family: inherit;
+  cursor: pointer; white-space: nowrap;
+  transition: color var(--transition), background var(--transition), border-color var(--transition);
+}
+.gp-tool:hover { color: var(--text); background: rgba(56,189,248,.10); border-color: rgba(56,189,248,.35); }
+.gp-tool:active { background: rgba(56,189,248,.18); }
+.gp-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gp-tool-sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; }
 .gp-canvas {
   position: relative;
   background: #0a0d13;
@@ -489,6 +513,7 @@
   .gp-head { flex-direction: column; }
   .gp-ctl-entry, .gp-ctl, .gp-ctl-sel { flex: 1 1 100%; min-width: 0; }
   .gp-more-btn { margin-left: 0; }
+  .gp-toolbar { margin-left: 0; }
   .gp-cards { grid-template-columns: 1fr; }
   .gp-readout { flex-wrap: wrap; }
   .gp-ro-act { flex-direction: row; }
