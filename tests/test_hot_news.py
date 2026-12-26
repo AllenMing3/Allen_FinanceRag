@@ -329,34 +329,13 @@ class TestWebSearchCollect:
         data = hot_news.fetch_hot_quad(refresh=True, llm=None)
         assert data["raw_count"] == 1
 
-    def test_web_search_uses_native_endpoint(self, monkeypatch):
-        from financial_rag.llm import dashscope_client
-        from financial_rag.llm.dashscope_client import DashScopeLLM, _NATIVE_GEN_URL
+    def test_deepseek_client_has_no_web_search_capability(self):
+        """DeepSeek 无联网搜索能力：客户端无 web_search 方法 → 联网补充路自动跳过（回落主池）。"""
+        from financial_rag.llm.dashscope_client import DeepSeekLLM
 
-        seen = {}
-
-        class _Resp:
-            status_code = 200
-
-            def json(self):
-                return {"output": {"search_info": {"search_results": [
-                    {"url": "https://www.example-news.cn/a/1.html", "title": "台积电上调资本开支",
-                     "index": 1, "site_name": "新华网"},
-                    "bad-item",
-                ]}}}
-
-        def fake_post(url, **kwargs):
-            seen["url"] = url
-            seen["json"] = kwargs.get("json")
-            return _Resp()
-
-        monkeypatch.setattr(dashscope_client.httpx, "post", fake_post)
-        llm = DashScopeLLM(api_key="test-key")
-        res = llm.web_search("今天 AI 芯片新闻")
-        assert seen["url"] == _NATIVE_GEN_URL
-        assert seen["json"]["parameters"]["enable_search"] is True
-        assert res == [{"url": "https://www.example-news.cn/a/1.html",
-                        "title": "台积电上调资本开支", "site_name": "新华网"}]
+        llm = DeepSeekLLM(api_key="test-key")
+        assert not hasattr(llm, "web_search")
+        assert hot_news._collect_web(llm) == []
 
     def test_collect_web_time_verified_and_old_news_not_squeezed(self, monkeypatch):
         """压时间修复：拿不到时间/异常标 time_verified=False；>36h 旧文保留真实时间，不再冒充刚发布。"""

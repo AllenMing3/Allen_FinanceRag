@@ -1,5 +1,5 @@
 """
-LLMCaller — 智能调用层，封装 DashScopeLLM 并添加:
+LLMCaller — 智能调用层，封装 DeepSeekLLM 并添加: 
 
 1. 重试机制 (指数退避)
 2. 结构化 JSON 输出 (自动解析 + 解析失败自动重试)
@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Union
 
-from .dashscope_client import DashScopeLLM, LLMResponse
+from .dashscope_client import DeepSeekLLM, LLMResponse
 
 # 可观测性埋点（横切关注点，默认关闭时 observe_span 透传 yield None，零副作用）
 from financial_rag.observability import observe_span, set_attrs
@@ -60,7 +60,7 @@ _SPAN_TEXT_LIMIT = 4000
 def _record_llm_response(span, resp: Optional["LLMResponse"], cache_hit: bool = False) -> None:
     """把 LLMResponse 的 output/model/token/finish_reason 写入 span（span=None 时 no-op）。
 
-    usage 来自 DashScope resp.usage.__dict__，兼容 input_tokens/output_tokens
+    usage 来自 OpenAI 兼容响应 JSON 的 usage 字段，兼容 input_tokens/output_tokens
     与 openai 风格 prompt_tokens/completion_tokens 两种键名。
     """
     if span is None or resp is None:
@@ -195,10 +195,10 @@ class _CacheEntry:
 # ===================== LLMCaller =====================
 
 class LLMCaller:
-    """智能 LLM 调用器 — 在 DashScopeLLM 之上叠加保护层。
+    """智能 LLM 调用器 — 在 DeepSeekLLM 之上叠加保护层。
 
     Args:
-        llm: DashScopeLLM 实例
+        llm: DeepSeekLLM 实例
         max_retries: 最大重试次数（API 调用失败时）
         cache_ttl: 缓存有效期（秒），0 表示不缓存
         max_input_chars: 输入字符数警告阈值
@@ -208,7 +208,7 @@ class LLMCaller:
 
     def __init__(
         self,
-        llm: DashScopeLLM,
+        llm: DeepSeekLLM,
         max_retries: int = 2,
         cache_ttl: int = 300,
         max_input_chars: int = 30000,
@@ -261,7 +261,7 @@ class LLMCaller:
                     return cached
 
             # 4. 带重试的 API 调用（传 full_messages：system 已并入列表，
-            #    否则 DashScopeLLM.chat 在 messages 为 list 时会忽略 system 参数）
+            #    否则 DeepSeekLLM.chat 在 messages 为 list 时会忽略 system 参数）
             resp = self._call_with_retry(full_messages, effective_system, **kwargs)
 
             # 5. 写入缓存
@@ -542,6 +542,6 @@ class LLMCaller:
 
 # ===================== 便捷工厂 =====================
 
-def get_caller(llm: DashScopeLLM, **kwargs) -> LLMCaller:
+def get_caller(llm: DeepSeekLLM, **kwargs) -> LLMCaller:
     """快速构造 LLMCaller"""
     return LLMCaller(llm, **kwargs)

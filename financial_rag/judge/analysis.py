@@ -47,7 +47,7 @@ def analyze_news_text(
     Args:
         text: raw news text
         query: 保留兼容（KB 检索已摘除，不再使用）
-        llm: DashScope LLM instance (None → rule-based fallback)
+        llm: DeepSeek LLM instance (None → rule-based fallback)
         retriever: 保留兼容（KB 检索已摘除，不再使用）
         kb_built: 保留兼容（KB 检索已摘除，不再使用）
         source_region: 新闻来源地域 domestic/international，透传 synthesize 乘地域幅度因子；缺省中性

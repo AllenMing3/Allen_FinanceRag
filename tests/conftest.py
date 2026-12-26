@@ -17,7 +17,7 @@ from financial_rag.datasources.mock_data import MOCK_LONG_ARTICLES
 # setdefault 会被 config 导入期的 load_dotenv(override=True) 用 .env 的值覆盖：
 # 若本地 .env 设了 PHOENIX_ENABLED=true，测试会误启用埋点。故导入后强制关闭并
 # 复位缓存，让“测试永不启用 Phoenix”这一契约与本地 .env 开关彻底解耦
-# （与下方 _force_local_retrieval 对抗 DASHSCOPE_API_KEY 同理）。仅测试层生效。
+# （与下方 _force_local_retrieval 对抗 DEEPSEEK_API_KEY 同理）。仅测试层生效。
 _config.observability.enable = False
 _tracing._reset_cache()
 
@@ -111,12 +111,13 @@ HumanEval等benchmark评测中，我们的模型（70B参数）在推理任务�
 
 @pytest.fixture(autouse=True)
 def _force_local_retrieval(monkeypatch):
-    """测试期删除 DASHSCOPE_API_KEY，不碰真实 LLM/embedding/rerank API。
+    """测试期删除 DEEPSEEK_API_KEY（及旧 DASHSCOPE_API_KEY），不碰真实 LLM API。
 
-    根因：config.py 导入期 load_dotenv(override=True) 会把 .env 里的 DASHSCOPE_API_KEY
+    根因：config.py 导入期 load_dotenv(override=True) 会把 .env 里的 DEEPSEEK_API_KEY
     注入 os.environ，而各客户端在调用时读 env → 测试会误走真实 API。
     此处在每个用例前删除该 key，使测试确定性、离线、可复现。仅测试层生效，不改生产代码。
     """
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
 
 

@@ -16,7 +16,7 @@ export const OverviewPanel = {
           apiGet('/api/kb/status').catch(() => null),
         ]);
         if (cfg) {
-          stats.model = (cfg.llm_model || '-').replace('qwen-', 'QW-');
+          stats.model = cfg.llm_model || '-';
           if (cfg.tool_count) stats.tools = cfg.tool_count;
           if (cfg.agent_count) stats.agents = cfg.agent_count;
         }

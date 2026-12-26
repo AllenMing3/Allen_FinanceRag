@@ -52,7 +52,7 @@
 
 ## 快速开始
 
-需要 Python 3.11+（推荐用 uv 按 `uv.lock` 精确复现）；完整研判与追问需要 `DASHSCOPE_API_KEY`。
+需要 Python 3.11+（推荐用 uv 按 `uv.lock` 精确复现）；完整研判与追问需要 `DEEPSEEK_API_KEY`。
 
 ```bash
 # 1. 克隆
@@ -63,7 +63,7 @@ uv sync --extra dev
 .\.venv\Scripts\Activate.ps1        # Windows PowerShell；macOS/Linux: source .venv/bin/activate
 
 # 3. 配置 API key
-cp .env.example .env                # 编辑 .env 填入 DASHSCOPE_API_KEY
+cp .env.example .env                # 编辑 .env 填入 DEEPSEEK_API_KEY
 
 # 4. 启动 Web UI
 python -m financial_rag.main web    # 打开 http://127.0.0.1:8000
@@ -81,10 +81,11 @@ python -m financial_rag.web                 # 等价启动入口
 
 | 变量 | 说明 |
 |------|------|
-| `DASHSCOPE_API_KEY` | DashScope API Key；研判与追问用（无 Key 时研判走规则兜底，追问不可用；离线测试不需要） |
-| `LLM_MODEL` | 主模型，默认 `qwen3.8-flash` |
+| `DEEPSEEK_API_KEY` | DeepSeek API Key；研判与追问用（无 Key 时研判走规则兜底，追问不可用；离线测试不需要） |
+| `LLM_MODEL` | 主模型，默认 `deepseek-flash`（可选 `deepseek-v4-pro`） |
+| `LLM_BASE_URL` | API 地址，默认 `https://api.deepseek.com`（中转平台可覆盖） |
 | `TUSHARE_TOKEN` | 可选（K 线工具用；无 Token / 无权限自动回落模拟数据并显式标注） |
-| `MOCK_MODE` | `true` 时数据源 API 返回模拟数据；LLM / Embedding / Rerank 不 mock |
+| `MOCK_MODE` | `true` 时数据源 API 返回模拟数据；LLM 不 mock |
 | `MARKET_AUTO_SYNC` | `0` 关闭行情自动同步线程（默认开启） |
 | `PHOENIX_ENABLED` 等 | 可选可观测性（默认关闭，Phoenix 隔离在独立 `.venv-obs`） |
 | `WEB_HOST` / `WEB_PORT` | 监听地址与端口，默认 `127.0.0.1:8000` |
@@ -138,7 +139,7 @@ AgentOrchestrator · 深度分析主线固定 Analysis(news) → Scoring
 |----|------|
 | 后端 | FastAPI + uvicorn；重端点同步 def 进线程池，orchestrator 每请求新建 |
 | 前端 | Vue 3 CDN + 原生 JS ES Modules（13 个模块，含 chain.js / az_trend.js，无构建步骤）+ 暗色主题 |
-| LLM | DashScope Qwen（默认 `qwen3.8-flash`，`LLM_MODEL` 可覆盖）· text-embedding-v3 · qwen3-rerank |
+| LLM | DeepSeek 官方 API（默认 `deepseek-flash`，`LLM_MODEL` 可覆盖；OpenAI 兼容 Chat Completions，含 function calling） |
 | 行情与新闻源 | 腾讯公开日线（自动同步，非实时）· 量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News（热门四选 RSS）· Tushare（无权限自动回落） |
 | 可观测性（可选，默认关闭） | Arize Phoenix（OpenInference / OTel，独立 `.venv-obs` + OTLP 外推） |
 | 依赖管理 | uv + `pyproject.toml`（单一真相源）+ `uv.lock`（可复现） |
@@ -161,7 +162,7 @@ python -m pytest -m critical -q     # P0 命脉快跑：静默正确性 / 防幻
 
 用例双维分级：**重要性**（critical 命脉 / 普通）× **执行形态**（unit / integration / regression），收集期门禁强制每个用例带执行形态标记（见 `pytest.ini`）。
 
-测试按能力模块组织；只 mock 数据源 API，conftest 删除 `DASHSCOPE_API_KEY` 避免误触真实 API；LLM / embedding / rerank 仅在测试显式调用时才真实。
+测试按能力模块组织；只 mock 数据源 API，conftest 删除 `DEEPSEEK_API_KEY` 避免误触真实 API；LLM 仅在测试显式调用时才真实。
 
 依赖用 [uv](https://docs.astral.sh/uv/) 管理，`pyproject.toml` 是单一真相源：
 

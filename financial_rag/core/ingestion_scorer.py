@@ -359,7 +359,7 @@ class IngestionScoreCard:
             warnings.append(f"{empty_docs}/{doc_count} 文档为空")
         if not chroma_built:
             warnings.append("ChromaDB 未构建，仅支持 BM25+Jaccard 检索")
-            suggestions.append("配置 DashScope embedding API 以启用语义检索")
+            suggestions.append("配置 embedding 服务以启用语义检索（DeepSeek 不提供 embedding）")
         if not bm25_built:
             warnings.append("BM25 未构建")
 

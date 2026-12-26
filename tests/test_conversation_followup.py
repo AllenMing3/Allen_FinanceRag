@@ -17,7 +17,7 @@
   - LLM 与 Guard 同源：source_items 同一份喂两者
   - 诊断恒返回：context_trace 即使档案无 KB 片段也在
 
-离线约束：conftest 已删 DASHSCOPE_API_KEY + 禁 Phoenix；
+离线约束：conftest 已删 DEEPSEEK_API_KEY（及旧 DASHSCOPE_API_KEY）+ 禁 Phoenix；
 不 mock LLM —— 无 llm 走错误路径，Guard 用 canned answer（同 step7 模式）。
 """
 import os

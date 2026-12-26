@@ -211,16 +211,26 @@ class TestUsageConversionRegression:
 
     def test_usage_passthrough_chat(self, monkeypatch):
         import httpx
-        from financial_rag.llm.dashscope_client import DashScopeLLM
+        from financial_rag.llm.dashscope_client import DeepSeekLLM
 
         payload = {
             "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 9, "completion_tokens": 5, "total_tokens": 14},
         }
         fake_resp = SimpleNamespace(status_code=200, json=lambda: payload)
-        monkeypatch.setattr(httpx, "post", lambda *a, **kw: fake_resp)
-        llm = DashScopeLLM(api_key="test-key")
+        seen = {}
+
+        def fake_post(url, **kw):
+            seen["url"] = url
+            seen["json"] = kw.get("json")
+            return fake_resp
+
+        monkeypatch.setattr(httpx, "post", fake_post)
+        llm = DeepSeekLLM(api_key="test-key")
         resp = llm.chat("hi")
+        assert seen["url"].endswith("/chat/completions")
+        # deepseek-flash 默认开思考会挤占 max_tokens，传输层默认关 thinking
+        assert seen["json"]["thinking"] == {"type": "disabled"}
         assert resp.usage["prompt_tokens"] == 9
         assert resp.usage["completion_tokens"] == 5
         assert resp.usage["total_tokens"] == 14

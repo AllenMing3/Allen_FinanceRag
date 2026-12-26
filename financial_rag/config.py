@@ -1,5 +1,5 @@
 """
-Financial RAG 配置 — 与业务完全脱钩，默认使用阿里百炼 DashScope API
+Financial RAG 配置 — 与业务完全脱钩，默认使用 DeepSeek API
 """
 import os
 from pathlib import Path
@@ -14,15 +14,19 @@ load_dotenv(dotenv_path=_project_root / ".env", override=True)
 
 @dataclass
 class LLMConfig:
-    """LLM 配置 — 阿里百炼 DashScope"""
-    # 阿里百炼 API（默认）
-    api_key: str = field(default_factory=lambda: os.getenv("DASHSCOPE_API_KEY", ""))
-    provider: str = "dashscope"                                   # dashscope | openai（兼容）
+    """LLM 配置 — DeepSeek API"""
+    # DeepSeek 官方 API（默认）
+    api_key: str = field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY", ""))
+    provider: str = "deepseek"                                    # deepseek（OpenAI 兼容协议）
+    base_url: str = field(
+        default_factory=lambda: os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
+    )
 
-    # 模型选择（2026-12 用户指定 qwen3.8-flash；可用 LLM_MODEL 环境变量覆盖）
-    model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "qwen3.8-flash"))
-    embedding_model: str = "text-embedding-v3"                    # 1024 维
-    rerank_model: str = "qwen3-rerank"                             # 重排序模型
+    # 模型选择（2026-12 用户指定 deepseek-flash；可用 LLM_MODEL 环境变量覆盖，如 deepseek-v4-pro）
+    model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "deepseek-flash"))
+    # DeepSeek 不提供 embedding / rerank（KB 混合检索已下线，字段保留供配置接口兼容）
+    embedding_model: str = ""
+    rerank_model: str = ""
 
     # 生成参数
     temperature: float = 0.0

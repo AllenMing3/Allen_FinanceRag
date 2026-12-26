@@ -27,7 +27,7 @@ def create_orchestrator(retriever=None, llm=None) -> AgentOrchestrator:
 
     Args:
         retriever: 可选的知识库检索器 (注入分析工具)
-        llm: 可选的 DashScopeLLM (注入抽取工具)
+        llm: 可选的 DeepSeekLLM (注入抽取工具)
     """
     from financial_rag.agents.ingestion_agent import IngestionAgent
     from financial_rag.agents.analysis_agent import AnalysisAgent
@@ -72,9 +72,9 @@ def setup_environment() -> bool:
 
     has_key = bool(_cfg.llm.api_key)
     if not has_key:
-        logger.warning("未设置 DASHSCOPE_API_KEY，使用纯本地模式")
+        logger.warning("未设置 DEEPSEEK_API_KEY，使用纯本地模式")
     else:
-        logger.debug(f"DashScope API 已配置，模型: {_cfg.llm.model}")
+        logger.debug(f"DeepSeek API 已配置，模型: {_cfg.llm.model}（{_cfg.llm.base_url}）")
 
     # 可观测性：PHOENIX_ENABLED=true 时进程内拉起 Phoenix（懒加载，失败不阻断主流程）
     if _cfg.observability.enable:

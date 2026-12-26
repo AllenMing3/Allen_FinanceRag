@@ -124,7 +124,7 @@ def _followup_impl(cm, session, session_id: str, message: str) -> Dict[str, Any]
 
     llm = bound_llm()
     if llm is None:
-        err = "追问需要 LLM（未配置 DASHSCOPE_API_KEY）"
+        err = "追问需要 LLM（未配置 DEEPSEEK_API_KEY）"
         # 错误也落盘：档案与 UI 一致，不留悬空 user 问句
         cm.add_message(session_id, "assistant", err, metadata={"error": True})
         return {"error": err}

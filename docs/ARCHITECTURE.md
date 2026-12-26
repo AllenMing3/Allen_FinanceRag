@@ -40,7 +40,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 
 - **Web 5 页签**（侧栏三组）：核心研判（深度分析 / 研判复盘 / 时间线）· 数据（数据层）· 支撑工具（系统概览）；默认落在深度分析。
 - **已下线（2026-12，不属当前系统）**：「数据管理」「智能查询」页签及其后端端点（`api/ingest_router.py`、`api/query_router.py`、`core/pipeline.py`、`core/router.py`、`output/`、`tools/data/news_tools.py`）、5 阶段 Pipeline、旧 CLI 子命令（仅保留 `web`）。「质量评估」示例页签（mock）与混合检索引擎 / 离线评估（`eval/`）已移除，KB 问答 / 管理 Web 入口移除，零命中弃权逻辑不变。
-- **技术栈**：FastAPI + DashScope Qwen + 自研 judgment 评判机制；前端 Vue 3 CDN + 原生 ES Modules；真相源为本地 JSON（PostgreSQL 迁移见 §11）。
+- **技术栈**：FastAPI + DeepSeek API + 自研 judgment 评判机制；前端 Vue 3 CDN + 原生 ES Modules；真相源为本地 JSON（PostgreSQL 迁移见 §11）。
 
 ---
 
@@ -85,7 +85,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 │ shared/       共享支撑：lexicon（词表）· calibration（数值口径）  │
 │               · conversation（追问会话）· data_layer（只读巡检）  │
 ├─ 基础设施 ────────────────────────────────────────────────────────┤
-│ guard/ L1-L4 护栏 · llm/ DashScope · prompts/ · observability/   │
+│ guard/ L1-L4 护栏 · llm/ DeepSeek · prompts/ · observability/    │
 │ retrievers/ 词典 · datasources/ 外部数据源（tushare / mock）      │
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -107,7 +107,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `review/` | ⑤ 复盘回流：`verdict.py`（建档 / 到期 / 裁决 / 统计 / 事件链 + 历史回流 `find_similar_verdicts` / `base_rate` / `find_active_related`） |
 | `shared/` | 共享资产与支撑：`lexicon.py`（语义词表）· `calibration.py`（数值口径）· `conversation.py`（追问会话）· `data_layer.py`（数据层只读巡检） |
 | `guard/` | `service.py`（ReliabilityService 统一入口）· `reflector.py`（引擎）· `rule_layers.py`（L1-L4）· `serializer.py` |
-| `llm/` | `dashscope_client.py` · `caller.py`（重试 / 缓存 / JSON 解析） |
+| `llm/` | `dashscope_client.py`（DeepSeek 客户端，沿用历史文件名）· `caller.py`（重试 / 缓存 / JSON 解析） |
 | `prompts/` | 全系统 prompt 唯一来源（`domain.py` + 门面） |
 | `retrievers/` | jieba 领域词典注册（dictionaries / dictionary_registry）；事件/情绪等语义词表已归 `shared/lexicon.py`；混合检索主链路已移除；证据 grounding 组装已移至 `evidence/context_builder.py` |
 | `datasources/` | 外部数据源封装：tushare_client（K 线）、mock_data（兜底）；新闻 RSS 源已移至 `pick_news/rss_fetcher.py` |
@@ -143,7 +143,7 @@ graph TD
         MARKET[("chart/market<br/>行情 feed")]
         SYNC["chart/market_sync<br/>腾讯日线自动同步"]
         HOT["pick_news/hot_news<br/>热门四条"]
-        LLM["DashScope Qwen"]
+        LLM["DeepSeek API"]
         GUARD["ReliabilityService<br/>L1-L4 护栏"]
     end
 
@@ -254,7 +254,7 @@ graph TD
 ### 3.5 追问对话（`/api/chat/*`）
 
 - 5 个端点：会话列表 / 创建 / 详情 / 删除 / `POST /api/chat/followup`。
-- `followup` 委托注册工具 `answer_followup`：会话档案组装（`shared/conversation.py`，会话 JSON 持久化在 `state/conversations/`）+ LLM 回答 + L1-L4 防护校验（回答带 `[N]` 引用）。需 `DASHSCOPE_API_KEY`。
+- `followup` 委托注册工具 `answer_followup`：会话档案组装（`shared/conversation.py`，会话 JSON 持久化在 `state/conversations/`）+ LLM 回答 + L1-L4 防护校验（回答带 `[N]` 引用）。需 `DEEPSEEK_API_KEY`。
 
 ---
 
@@ -478,9 +478,9 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 
 ### 7.8 `llm/` · `prompts/` · `observability/`
 
-- **llm/**：`DashScopeLLM` + `LLMCaller`（重试 / 缓存 / JSON 平衡括号解析）+ `hook.py`（全局单点绑定 `bind_llm` / `bound_llm`，统一调用封装 `llm_call` / `llm_json`，显式 llm 优先、无 LLM 返回 None）。主模型 `qwen3.8-flash`（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`）。Chat 走 OpenAI 兼容端点（httpx，`enable_thinking` 默认关，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）；Embedding / Rerank / 图片理解仍走原生 SDK 端点。
+- **llm/**：`DeepSeekLLM`（`dashscope_client.py`，兼容别名 `DashScopeLLM`）+ `LLMCaller`（重试 / 缓存 / JSON 平衡括号解析）+ `hook.py`（全局单点绑定 `bind_llm` / `bound_llm`，统一调用封装 `llm_call` / `llm_json`，显式 llm 优先、无 LLM 返回 None）。主模型 `deepseek-flash`（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`；`LLM_BASE_URL` 默认 `https://api.deepseek.com`）。Chat 走 DeepSeek OpenAI 兼容端点（httpx，代码内 `enable_thinking` 默认关，请求时翻译为 `thinking: {"type": "disabled"}`，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）。DeepSeek 仅提供 Chat（含 function calling）：无 Embedding / Rerank / 联网搜索 / 图片理解；`hot_news._collect_web` 无联网能力时自动跳过，`describe_image_file` 捕获异常降级。
 - **prompts/**：全系统 LLM prompt 唯一来源，内容在 `domain.py`，`__init__.py` 门面保证 `from financial_rag.prompts import X` 不变；占位符与输出 schema 由 `tests/test_prompts_contract.py` 锁定。含 `EVENT_REASONING_FRAMEWORK` / `NEXT_NODE_PLAYBOOK` / `TERMINAL_PLAYBOOK` 三套按事件类型渲染的常识清单（常识候选非事实，禁编造日期）。
-- **observability/**：`tracing.observe_span` 收口 Phoenix/OpenInference 埋点（默认关闭走 no-op，未装 OTLP 导出器不报错）；覆盖 LLM、embedding/rerank；挂载在 `core/factory.setup_environment`；Phoenix 隔离在独立 `.venv-obs`。
+- **observability/**：`tracing.observe_span` 收口 Phoenix/OpenInference 埋点（默认关闭走 no-op，未装 OTLP 导出器不报错）；覆盖 LLM 调用；挂载在 `core/factory.setup_environment`；Phoenix 隔离在独立 `.venv-obs`。
 
 ### 7.9 `datasources/`
 
@@ -540,8 +540,9 @@ python -m financial_rag.main web          # http://127.0.0.1:8000（默认命令
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `DASHSCOPE_API_KEY` | 空 | LLM / Embedding / Rerank 凭证；无 Key 时研判走规则兜底、追问不可用 |
-| `LLM_MODEL` | `qwen3.8-flash` | 主模型 |
+| `DEEPSEEK_API_KEY` | 空 | DeepSeek API 凭证（LLM Chat）；无 Key 时研判走规则兜底、追问不可用 |
+| `LLM_MODEL` | `deepseek-flash` | 主模型 |
+| `LLM_BASE_URL` | `https://api.deepseek.com` | DeepSeek 兼容端点基址 |
 | `TUSHARE_TOKEN` | 空 | Tushare Token（无权限自动回落 mock） |
 | `MOCK_MODE` | `false` | 数据源 API 全面 mock（LLM 不 mock） |
 | `MARKET_AUTO_SYNC` | `1` | `0` 关闭行情自动同步线程 |
@@ -556,7 +557,7 @@ pytest -m critical -q                     # P0 命脉快跑（重要性维度，
 ```
 
 - **用例分级**（`pytest.ini`）：执行形态 `unit` / `integration` / `regression` / `slow`，重要性 `critical`；`--strict-markers` + `tests/conftest.py` 收集期门禁（每个用例必须带至少一个执行形态 marker）。
-- **Mock 约定**：只 mock 数据源 API（Tushare / RSS / 指数行情）；conftest autouse fixture `_force_local_retrieval` 删除 `DASHSCOPE_API_KEY`，避免误触真实 API，保证确定性、离线、可复现。LLM / Embedding / Rerank 仅在测试显式调用时才真实。
+- **Mock 约定**：只 mock 数据源 API（Tushare / RSS / 指数行情）；conftest autouse fixture `_force_local_retrieval` 删除 `DEEPSEEK_API_KEY`（及旧 `DASHSCOPE_API_KEY`），避免误触真实 API，保证确定性、离线、可复现。LLM 仅在测试显式调用时才真实。
 - **契约锁**：prompt 占位符与输出 schema 由 `tests/test_prompts_contract.py` 钉死；台账口径由 `tests/test_verdict_ledger.py` 钉死；幅度语义由 `tests/test_judgment_magnitude.py` 钉死。
 - **迭代期约定**：不把全量 `pytest` 当改动门禁；需要验证时对正在改的通路做轻量探针（导入 / 冒烟 + 一次性端到端探针）。
 

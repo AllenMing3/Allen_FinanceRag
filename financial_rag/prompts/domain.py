@@ -17,7 +17,7 @@ Prompt 按任务类型组织（XML 结构化标签）：
 
 占位符与输出 schema 字段名是调用方契约，由 tests/test_prompts_contract.py 锁定。
 
-LLM 调用统一使用 DashScopeLLM (qwen-plus)。
+LLM 调用统一使用 DeepSeekLLM (deepseek-flash)。
 """
 
 # ===================== 元数据自动提取 =====================

@@ -44,7 +44,9 @@ def _ensure_init():
 
         _state["cfg"] = _cfg
         _state["has_key"] = bool(_cfg.llm.api_key)
-        _state["llm"] = get_llm(api_key=_cfg.llm.api_key, model=_cfg.llm.model) if _state["has_key"] else None
+        _state["llm"] = get_llm(
+            api_key=_cfg.llm.api_key, model=_cfg.llm.model, base_url=_cfg.llm.base_url
+        ) if _state["has_key"] else None
 
         # 可观测性：PHOENIX_ENABLED=true 时配置 OTLP 导出器（幂等、失败不阻断）。
         # 与 factory.setup_environment() 的 CLI 路径对齐，让 `python -m financial_rag.web`

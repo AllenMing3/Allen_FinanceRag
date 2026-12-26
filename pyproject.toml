@@ -4,8 +4,7 @@ version = "0.1.0"
 description = "FinRAG — 自研金融领域 RAG 多智能体系统（自定义栈，非 LlamaIndex/LangChain）"
 requires-python = ">=3.11"
 dependencies = [
-    # DashScope：LLM / embedding / rerank
-    "dashscope>=1.20.0",
+    # DeepSeek：LLM Chat（OpenAI 兼容端点，直接用 httpx，无额外 SDK）
     # 文档解析（PDF）
     "PyMuPDF>=1.25.0",
     # 金融数据 / RSS / HTTP

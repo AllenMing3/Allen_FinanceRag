@@ -39,7 +39,7 @@ class FunctionDef:
     tags: List[str] = field(default_factory=list)
 
     def to_openai_schema(self) -> Dict:
-        """转换为 OpenAI/DashScope 兼容的 tool schema"""
+        """转换为 OpenAI 兼容的 tool schema"""
         return {
             "type": "function",
             "function": {
@@ -177,7 +177,7 @@ class FunctionRegistry:
         return name in self._functions
 
     def to_openai_schemas(self) -> List[Dict]:
-        """导出为 DashScope/OpenAI 兼容的 tools 参数"""
+        """导出为 OpenAI 兼容的 tools 参数"""
         return [f.to_openai_schema() for f in self._functions.values()]
 
     @property
@@ -333,7 +333,7 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
 
     Args:
         retriever: 可选的知识库检索器实例 (注入分析工具)
-        llm: 可选的 DashScopeLLM 实例 (单点绑定到 llm.hook，供各工具统一取用)
+        llm: 可选的 DeepSeekLLM 实例 (单点绑定到 llm.hook，供各工具统一取用)
     """
     from financial_rag.llm.hook import bind_llm
     bind_llm(llm)

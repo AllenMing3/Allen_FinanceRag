@@ -379,7 +379,7 @@ def run_kline_pipeline(
     所有业务逻辑内聚在此函数中。
 
     Args:
-        llm: DashScope LLM 实例（可选，无则跳过参数提取和技术分析）
+        llm: DeepSeek LLM 实例（可选，无则跳过参数提取和技术分析）
         query: 用户原始查询（用于 LLM 提取参数）
         keyword: ETF 主题关键词（空则从 query 提取）
         days: 回溯交易天数

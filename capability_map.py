@@ -89,14 +89,14 @@ CAPABILITY_MAP = {
     "文档解析（PDF/图片）": {
         "tools": ["parse_pdf_file", "describe_image_file"],
         "入口": "financial_rag/tools/extraction/document_parse_tools.py",
-        "实现": "PyMuPDF(PDF) + qwen-vl-plus(图片)",
-        "说明": "非文本文件 → 文本。PDF用PyMuPDF本地解析，图片走多模态API",
+        "实现": "PyMuPDF(PDF)；图片理解当前 DeepSeek 文本模型不支持（describe_image_file 降级报错）",
+        "说明": "非文本文件 → 文本。PDF用PyMuPDF本地解析；DeepSeek 仅文本 Chat，图片解析不可用",
     },
     "LLM客户端": {
         "tools": ["(基础设施，不注册为tool)"],
-        "入口": "financial_rag/llm/dashscope_client.py",
+        "入口": "financial_rag/llm/dashscope_client.py（DeepSeek 客户端，沿用历史文件名）",
         "实现": "同上 + llm/caller.py",
-        "说明": "改模型/参数 → config.py; 改调用逻辑 → dashscope_client.py",
+        "说明": "改模型/参数 → config.py; 改调用逻辑 → dashscope_client.py（DeepSeekLLM，OpenAI 兼容端点）",
     },
     "Agent编排": {
         "tools": ["(路由不是tool，见 core/agent_router.py)"],

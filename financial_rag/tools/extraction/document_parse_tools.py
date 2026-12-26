@@ -11,7 +11,7 @@ Document Parse Tools — 非文本文档解析能力池
     4. Confidence signaling — 每个结果标注 parse_type + _confidence
 
 工具列表:
-    - describe_image_file: 用 qwen-vl 多模态模型解析图片为结构化文本
+    - describe_image_file: 用多模态模型解析图片为结构化文本（当前 DeepSeek 主模型不支持，会返回不可用错误）
     - parse_pdf_file: 用 PyMuPDF 解析 PDF 为纯文本
 """
 import logging
@@ -27,7 +27,9 @@ logger = logging.getLogger(__name__)
 # ===================== Tool 1: 图片多模态理解 =====================
 
 def describe_image_file(image_path: str) -> Dict[str, Any]:
-    """用多模态大模型（qwen-vl）解析图片内容，返回结构化文本描述。
+    """用多模态大模型解析图片内容，返回结构化文本描述。
+
+    注意：当前主模型 DeepSeek 仅支持文本 Chat，调用会返回不可用错误（优雅降级）。
 
     支持财务报表截图、K线走势图、数据表格、架构图等 AI/科技行业常见图片类型。
 
@@ -153,7 +155,7 @@ def parse_pdf_file(pdf_path: str) -> Dict[str, Any]:
 DOCUMENT_PARSE_TOOLS: List[FunctionDef] = [
     FunctionDef(
         name="describe_image_file",
-        description="用多模态大模型（qwen-vl）解析图片内容。"
+        description="用多模态大模型解析图片内容（需多模态模型支持；当前 DeepSeek 文本模型不可用）。"
                     "支持财务报表截图、K线走势图、数据表格、架构图等 AI/科技行业常见图片类型。"
                     "返回结构化文本描述，包含关键数据、图表分析、文字转录等。"
                     "当需要从图片中提取信息时使用。",

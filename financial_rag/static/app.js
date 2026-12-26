@@ -59,7 +59,8 @@ const Root = {
     });
     const modelInfo = computed(() => {
       const c = store.config;
-      return c ? `${c.llm_model} | ${c.embedding_model} | ${c.rerank_model}` : 'Loading...';
+      if (!c) return 'Loading...';
+      return [c.llm_model, c.embedding_model, c.rerank_model].filter(Boolean).join(' | ');
     });
 
     // ── 健康横幅（config.kb_status + init_errors；kb_build 错误已由 kb_status 覆盖，跳过避免重复）──

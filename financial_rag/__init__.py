@@ -12,7 +12,7 @@ FinRAG — 重大新闻 → 科创50 影响研判
   shared/       共享支撑    — lexicon（词表）· calibration（数值口径）· conversation（追问会话）· data_layer（只读巡检）
 
 技术底座:
-  api/ 路由 · agents/ 3 个 Agent · tools/ 工具 · core/ 调度编排 · guard/ L1-L4 护栏 · llm/ DashScope
+  api/ 路由 · agents/ 3 个 Agent · tools/ 工具 · core/ 调度编排 · guard/ L1-L4 护栏 · llm/ DeepSeek
   prompts/ prompt 唯一来源 · retrievers/ 词典 · datasources/ 外部源 · observability/ 追踪 · static/ 前端
 
 架构分层 (core/):

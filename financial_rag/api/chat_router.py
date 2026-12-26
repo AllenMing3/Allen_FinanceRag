@@ -77,7 +77,7 @@ async def api_chat_followup(req: ChatFollowupRequest):
     """Send a follow-up message and get LLM response"""
     await asyncio.to_thread(_ensure_init)
     if not _state.get("has_key"):
-        raise HTTPException(400, "追问需要 DASHSCOPE_API_KEY")
+        raise HTTPException(400, "追问需要 DEEPSEEK_API_KEY")
     cm = _state.get("conversation_manager")
     if not cm:
         raise HTTPException(500, "ConversationManager not initialized")

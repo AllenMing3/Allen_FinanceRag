@@ -257,7 +257,9 @@ def api_analyze_hot_quad(refresh: int = 0):
     llm = _state.get("llm") if _state.get("has_key") else None
     if llm is None and not _state.get("has_key"):
         # 未走过 _ensure_init 也可用 LLM：get_llm 是进程级单例（仅建客户端，不触发 KB 索引加载）
-        llm = get_llm(api_key=_cfg.llm.api_key, model=_cfg.llm.model) if _cfg.llm.api_key else None
+        llm = get_llm(
+            api_key=_cfg.llm.api_key, model=_cfg.llm.model, base_url=_cfg.llm.base_url
+        ) if _cfg.llm.api_key else None
     return fetch_hot_quad(refresh=bool(refresh), llm=llm)
 
 

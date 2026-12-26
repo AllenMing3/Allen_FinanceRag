@@ -2,9 +2,9 @@
 
 数据源（2026-12-24 改）：主池为权威第一手快讯 + 东财时间序 + AI 垂媒 RSS 并发（新浪财经 7×24 /
 金十快讯 / 财联社电报 / 华尔街见闻快讯 / 新浪财经滚动 / 东方财富搜索时间序 / AI 垂媒 RSS，
-见 rss_fetcher）；LLM 联网搜索降为补充（DashScope 原生端点 qwen-plus-latest 的
-search_info.search_results，4 条 site: 限定权威财经站 query，只收 time_verified=True 的当天稿
-并追加在主池后）；两路并发采集合并 → 过滤黑名单/UGC 自媒体/聚合页/首页/重复链接 → 聚类 →
+见 rss_fetcher）；LLM 联网搜索降为补充（若模型客户端提供 web_search，则用其原生
+search_results，4 条 site: 限定权威财经站 query，只收 time_verified=True 的当天稿
+并追加在主池后；DeepSeek 无联网搜索能力时自动跳过该路，仅用主池）；两路并发采集合并 → 过滤黑名单/UGC 自媒体/聚合页/首页/重复链接 → 聚类 →
 LLM 分类 → 选槽。
 不用兼容端点 enable_search：它只回正文不返回来源，模型自报 url 会编造。
 UGC/自媒体/聚合域名过滤（搜狐号/百家号/东财财富号/网易号/风闻等）见 _UGC_HOST_PATHS。
@@ -753,7 +753,7 @@ def _fetch_web_page(url: str):
 
 
 def _collect_web(llm) -> List[Dict]:
-    """联网搜索采集：DashScope 原生 search_results 真实链接候选池 + 原文页 meta 丰富。
+    """联网搜索采集（可选能力）：模型客户端提供 web_search 时才生效（DeepSeek 无此能力直接返回 []）。
 
     流程：4 条定向 query 并发 llm.web_search（每条 query 结果带真实 url/title/site_name）→
     黑名单/聚合页/首页/畸形链接/重复链接过滤 → 并发抓原文页 meta description 与发布时间。
