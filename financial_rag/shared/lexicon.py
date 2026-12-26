@@ -27,8 +27,7 @@ LEXICON_PATH = os.path.normpath(os.path.join(
 
 _REQUIRED_KEYS = (
     "event_types", "sector_level_events", "sector_wording", "moot",
-    "unconfirmed", "clarification", "first_hand", "contradiction",
-    "hot_news", "fallback",
+    "clarification", "hot_news", "fallback",
 )
 
 
@@ -114,27 +113,11 @@ MOOT_EN_PATTERNS = list(_MOOT.get("en_patterns") or [])
 MOOT_RE = _with_en(list(MOOT_PHRASES) + _prefix_alternatives(MOOT_PREFIX_VERBS),
                    MOOT_EN_PATTERNS)
 
-_UNCONFIRMED = _RAW["unconfirmed"]
-UNCONFIRMED_PHRASES = list(_UNCONFIRMED.get("phrases") or [])
-UNCONFIRMED_EN_PATTERNS = list(_UNCONFIRMED.get("en_patterns") or [])
-# 强未证实语境（传闻/拟议/草案/征求意见）：契约侧要求 verdict_grade 最高 minor、置信度降档
-UNCONFIRMED_RE = _with_en(UNCONFIRMED_PHRASES, UNCONFIRMED_EN_PATTERNS)
-
 _CLARIFICATION = _RAW["clarification"]
 CLARIFICATION_PHRASES = list(_CLARIFICATION.get("phrases") or [])
 CLARIFICATION_EN_PATTERNS = list(_CLARIFICATION.get("en_patterns") or [])
 # 澄清/否认/传闻语境：事件未经证实，重大性应降级（"公司澄清被制裁传闻" ≠ 制裁落地）
 CLARIFICATION_RE = _with_en(CLARIFICATION_PHRASES, CLARIFICATION_EN_PATTERNS)
-
-FIRST_HAND_KEYWORDS = list(_RAW["first_hand"])
-FIRST_HAND_RE = re.compile("|".join(FIRST_HAND_KEYWORDS))
-
-_CONTRADICTION = _RAW["contradiction"]
-CONTRADICTION_POSITIVE = list(_CONTRADICTION.get("positive") or [])
-CONTRADICTION_NEGATIVE = list(_CONTRADICTION.get("negative") or [])
-# KB 与新闻方向矛盾判定用的正负面词（只降置信度，不翻转方向）
-CONTRADICTION_POS_RE = re.compile("|".join(CONTRADICTION_POSITIVE))
-CONTRADICTION_NEG_RE = re.compile("|".join(CONTRADICTION_NEGATIVE))
 
 
 # ---------------------------------------------------------------------------

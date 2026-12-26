@@ -94,16 +94,22 @@ class TestInformationGrading:
         assert "15%" in graded["tier1_text"]
         assert graded["tier2"] == []
 
-    def test_star50_context_injects_tier2_reference(self):
+    def test_star50_context_is_semantic_no_rule_score_or_tier2(self):
+        """2026-12 拆墙：注入上下文只给语义口径（materiality_view/impact_scope/confidence），
+        不再注入旧规则粗筛分、事件类型或二级信息（盘面行情）摘录。"""
         out = score_materiality(NEWS_20261223, {"涨幅": {"value": 3}}, "sanction_restrict")
         ctx = _build_star50_context(out)
-        assert "二级信息" in ctx and "3%" in ctx
-        assert "不得作方向/强度/量化依据" in ctx
+        assert "二级信息" not in ctx
+        assert "3%" not in ctx
+        assert "materiality_view" in ctx and "impact_scope" in ctx and "confidence" in ctx
+        assert "不再用关键词词表或规则分" in ctx
 
-    def test_star50_context_no_tier2_line_when_clean(self):
+    def test_star50_context_ignores_legacy_materiality_arg(self):
+        """兼容旧调用签名：传 materiality 也不注入旧规则分/事件类型（上下文与无参恒等）。"""
         out = score_materiality(INDUSTRY_NEWS, {}, "price_change")
         ctx = _build_star50_context(out)
         assert "二级信息" not in ctx
+        assert ctx == _build_star50_context()
 
 
 class TestDirectionAnchorGuard:

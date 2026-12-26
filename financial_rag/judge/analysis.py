@@ -29,6 +29,33 @@ from financial_rag.evidence.analysis_context import (
 logger = logging.getLogger(__name__)
 
 
+def _preclassify_event_llm(llm, text: str) -> str:
+    """LLM 轻量事件预分类（12 类，极小 JSON 调用）—— 替代词表 classify_event。
+
+    仅用于选择金融常识框架/节点候选/历史同类路由，不参与重大性/幅度判定。
+    失败/非法一律回落 "other"（不阻断主链路，不抛错）。
+    """
+    from financial_rag.judge.judgment import EVENT_TYPES
+    from financial_rag.llm.hook import llm_json
+    from financial_rag.prompts import NEWS_EVENT_CLASSIFY_SYSTEM, NEWS_EVENT_CLASSIFY_USER
+
+    try:
+        data = llm_json(
+            NEWS_EVENT_CLASSIFY_USER.format(text=(text or "")[:2000]),
+            llm=llm, system=NEWS_EVENT_CLASSIFY_SYSTEM,
+            max_tokens=80, temperature=0.0, use_cache=True,
+        )
+    except Exception as exc:  # noqa: BLE001 — 预分类是增强，失败不阻断主研判
+        logger.warning(f"[analyze_news] LLM 事件预分类失败，回落 other: {exc}")
+        return "other"
+    raw = data.get("event_type") if isinstance(data, dict) else None
+    et = raw.strip() if isinstance(raw, str) else ""
+    if et not in EVENT_TYPES:
+        logger.info(f"[analyze_news] LLM 事件预分类非法/缺失 {et!r}，回落 other")
+        return "other"
+    return et
+
+
 # ---------------------------------------------------------------------------
 # News text analysis (user pastes text → structured extraction + verdict)
 # ---------------------------------------------------------------------------
@@ -92,15 +119,19 @@ def analyze_news_text(
                     f"{news_facts_stats.get('n_kept')}条 (丢弃{news_facts_stats.get('n_dropped')}, "
                     f"available={news_facts_stats.get('available')})")
 
-    # 1b. 自研评判前置：重大性硬门槛（不做个股映射，只看指数）
-    #     门槛决定要不要向 LLM 要幅度（小新闻不追求准确率，不做温度）
+    # 1b. 事件预分类 + 研判口径（2026-12 拆墙：主链路不再用关键词词表做分类/重大性门槛）
+    #     有 LLM：轻量语义预分类（12 类）选事件框架/节点候选/历史同类路由，
+    #     重大性全交主研判 materiality_view；无 LLM：离线降级走 rule_only（词表仅此路径使用）
     from financial_rag.judge import judgment
-    pre_event, _ = judgment.classify_event(text)
-    pre_materiality = judgment.score_materiality(text, metrics_clean, pre_event)
-    star50_context = _build_star50_context(pre_materiality)
-    logger.info(f"[analyze_news] 重大性前置: {pre_materiality['score']}分 "
-                f"material={pre_materiality['is_material']} 事件={pre_event} "
-                f"传导={judgment.transmission_factor(pre_event, pre_materiality)}")
+    if llm:
+        pre_event = _preclassify_event_llm(llm, text)
+        mat_policy = None
+    else:
+        pre_event, _ = judgment.classify_event(text)
+        mat_policy = "rule_only"
+    star50_context = _build_star50_context()
+    logger.info(f"[analyze_news] 事件预分类: 事件={pre_event} "
+                f"策略={mat_policy or '默认(llm_primary)'}")
 
     # 1c. 判断增强：重大事件金融常识框架 + 历史同类研判佐证（台账实证，零编造）
     #     框架告诉 LLM 判断出重大新闻后该从什么维度看；历史佐证用台账真实样本校准幅度
@@ -172,73 +203,23 @@ def analyze_news_text(
     # Extract plain-text analysis from structured dict
     analysis_text = structured.get("analysis", "") if isinstance(structured, dict) else str(structured)
 
-    # 4. 自研评判机制合成：KB 侧 20%（零命中弃权）+ （规则质量 + LLM 判断）侧 80%
-    #    方向不翻转，KB 矛盾只降置信度；温度只对重大新闻给
+    # 4. 自研评判机制合成（llm_primary 主链路纯语义；无 LLM 离线降级走 rule_only）
+    #    方向不翻转；温度只对重大新闻给
     if not isinstance(structured, dict):
         structured = {}
     judged = judgment.synthesize(
         text, structured, assessment, confidence,
         metrics=metrics_clean, entities=entities_clean,
         source_region=source_region, market_regime=regime_state,
-        market_turnover=turnover_state)
-    # 重大性决策告警（2026-12 有限放权）：放行/翻案/规则底线/拦截全部落告警留痕，不静默
+        market_turnover=turnover_state, policy=mat_policy)
+    # 重大性决策留痕（2026-12 拆墙）：llm_primary 无规则对照，不再有放行/翻案/锚点告警；
+    # 诚实降级（缺独立视图）与 rule_only 口径不一致仅记日志，不污染 validation_warnings
     trace = judged["judgment_trace"]
     decision = trace.get("decision") or {}
-    mismatch = trace.get("gate_mismatch")
-    if decision.get("source") == "llm_review":
-        rule_d, final_d = decision.get("rule") or {}, decision.get("final") or {}
-        assessment_stats["validation_warnings"].append(
-            f"重大性复核放行（{decision.get('policy')}）：规则「{rule_d.get('event_type')}」"
-            f"{rule_d.get('score')}分(material={rule_d.get('is_material')}) 未达门槛，"
-            f"LLM 高置信+有事实依据放行，后置「{final_d.get('event_type')}」"
-            f"{final_d.get('score')}分(material={final_d.get('is_material')})；事件与幅度以后置为准")
-    elif decision.get("source") == "llm_primary" and decision.get("flipped"):
-        rule_d, final_d = decision.get("rule") or {}, decision.get("final") or {}
-        assessment_stats["validation_warnings"].append(
-            f"重大性决策翻转（llm_primary）：规则「{rule_d.get('event_type')}」"
-            f"{rule_d.get('score')}分(material={rule_d.get('is_material')}) → "
-            f"最终「{final_d.get('event_type')}」{final_d.get('score')}分"
-            f"(material={final_d.get('is_material')})；{decision.get('reason', '')}")
-    elif mismatch:
-        # final_* = 最终结论，llm_event_* = LLM 提议的事件改写（旧台账无 llm_event_* 时回落 final_* 兼容）
-        llm_ev = mismatch.get("llm_event", mismatch.get("final_event"))
-        llm_sc = mismatch.get("llm_event_score", mismatch.get("final_score"))
-        llm_mat = mismatch.get("llm_event_material", mismatch.get("final_material"))
-        if mismatch.get("blocked_flip"):
-            assessment_stats["validation_warnings"].append(
-                f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
-                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
-                f"LLM 改写事件「{llm_ev}」{llm_sc}分"
-                f"(material={llm_mat}) 绕过门槛已被拦截，回退规则分类")
-        elif mismatch.get("resolution") == "rule_floor":
-            assessment_stats["validation_warnings"].append(
-                f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
-                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
-                f"LLM 改写事件「{llm_ev}」{llm_sc}分"
-                f"(material={llm_mat})；规则判重大为底线，仅留痕，维持规则分类与重大结论")
-        elif mismatch.get("resolution") == "llm_primary":
-            assessment_stats["validation_warnings"].append(
-                f"重大性前后置口径不一致（llm_primary）：前置规则「{mismatch['rule_event']}」"
-                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
-                f"LLM 改写事件「{llm_ev}」{llm_sc}分"
-                f"(material={llm_mat})；最终「{mismatch['final_event']}」{mismatch['final_score']}分"
-                f"(material={mismatch['final_material']})以 LLM 独立视图为准")
-        else:
-            assessment_stats["validation_warnings"].append(
-                f"重大性前后置口径不一致：前置规则「{mismatch['rule_event']}」"
-                f"{mismatch['rule_score']}分(material={mismatch['rule_material']})，"
-                f"后置采纳 LLM 事件「{mismatch['final_event']}」{mismatch['final_score']}分"
-                f"(material={mismatch['final_material']})；幅度与建档以后置为准")
-    elif decision.get("llm_disagrees") or decision.get("flipped"):
-        assessment_stats["validation_warnings"].append(
-            f"重大性决策留痕（{decision.get('policy')}·来源 {decision.get('source')}）："
-            f"{decision.get('reason') or 'LLM 视图与规则结论分歧'}")
-    # grade 与重大性参考锚点脱节（major 但重大性未达门槛）→ 留痕不翻转，方向与强度仍以 LLM 为准
-    pre_threshold = pre_materiality.get("threshold", judgment.MATERIALITY_THRESHOLD)
-    if structured.get("verdict_grade") == "major" and pre_materiality["score"] < pre_threshold:
-        assessment_stats["validation_warnings"].append(
-            f"verdict_grade=major 但重大性仅 {pre_materiality['score']}分"
-            f"(<{pre_threshold})，强度分层与规则锚点不一致，以 LLM 判断为准")
+    if decision.get("source") == "llm_missing_view":
+        logger.warning(f"[analyze_news] {decision.get('reason', '')}")
+    elif decision.get("policy") == "rule_only" and trace.get("gate_mismatch"):
+        logger.info(f"[analyze_news] rule_only 前后置口径不一致: {trace['gate_mismatch']}")
     # 方向锚定软校验（2026-12-24）：制裁/管制类判利好且高置信/重大 → 留痕警告（不翻转方向）
     _anchor_warn = _direction_anchor_warning(judged["materiality"].get("event_type"), structured)
     if _anchor_warn:

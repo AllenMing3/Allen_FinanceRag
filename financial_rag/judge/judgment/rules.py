@@ -4,18 +4,15 @@
 """
 import re
 
-from financial_rag.shared.calibration import MATERIALITY_NON_SECTOR_OFFSET
+from financial_rag.shared.calibration import (
+    IMPACT_SCOPE_DEFAULT, IMPACT_SCOPE_TRANSMISSION, MATERIALITY_NON_SECTOR_OFFSET,
+)
 from financial_rag.judge.judgment.assets import (
     EVENT_TYPES, MATERIALITY_THRESHOLD, _EVENT_PATTERNS, _MOOT_RE, _SECTOR_LEVEL,
     _SECTOR_WORDING_RE,
 )
-# 一手数据词 / 澄清语境 / 矛盾正负面词统一来自词表资产（data/dictionaries/lexicon.json）
-from financial_rag.shared.lexicon import (
-    CLARIFICATION_RE as _CLARIFICATION_RE,
-    CONTRADICTION_NEG_RE as _CONTRADICTION_NEG_RE,
-    CONTRADICTION_POS_RE as _CONTRADICTION_POS_RE,
-    FIRST_HAND_RE as _FIRST_HAND_RE,
-)
+# 澄清语境统一来自词表资产（data/dictionaries/lexicon.json），仅 rule_only 离线降级使用
+from financial_rag.shared.lexicon import CLARIFICATION_RE as _CLARIFICATION_RE
 
 # 量化数据识别（金额 / 比例 / 倍数与产能，中英双语：$35.1 billion / 5 billion yuan / 30,000 wafers 等）
 # 裸「万」收窄：排除「200万token / 50万台 / 30万字」等非金额单位（2026-12 拦截侧修复）
@@ -111,7 +108,6 @@ _MULTIPLE_RE = re.compile(
     r"\d+(?:\.\d+)?\s*(?:倍|纳米|nm|GW|MW|万片|万台|万套|颗|PFLOPS|TOPS"
     r"|wafers?|TFLOPS|GHz|MHz|fold|times|x)",
     re.IGNORECASE)
-_NUM_RE = re.compile(r"\d")
 
 # ---------------------------------------------------------------------------
 # 事件分类与重大性硬门槛
@@ -285,11 +281,14 @@ def score_materiality(text: str, metrics: dict = None,
 def transmission_factor(event_type: str, materiality: dict) -> float:
     """事件影响面 → 传导系数（可解释、有界，不依赖成分股清单）。
 
-    板块级事件（政策/制裁/价格战）影响整个科创板 → 满档 1.0；
-    硬数据（量化分 ≥10）或行业级措辞 → 0.8（2026-12 校准：影响面超出单公司，
-    旧 0.6 把重大利好压到 0.5% 量级）；其余 → 0.5。
+    llm_primary 主链路：优先读 LLM 语义字段 impact_scope（sector 1.0 / industry 0.8 /
+    company 0.5，未知按 0.5）；无该字段时（rule_only 离线降级）走旧规则分档：
+    板块级事件满档 1.0；硬数据（量化分 ≥10）或行业级措辞 → 0.8；其余 → 0.5。
     粗粒度分档不区分龙头与尾部公司，此局限在 magnitude_basis 明示。
     """
+    scope = (materiality or {}).get("impact_scope")
+    if scope:
+        return IMPACT_SCOPE_TRANSMISSION.get(str(scope).strip().lower(), IMPACT_SCOPE_DEFAULT)
     if event_type in _SECTOR_LEVEL:
         return 1.0
     quant = materiality.get("quant_score", 0) or 0
@@ -335,31 +334,20 @@ def score_kb_support(kb_sources: list = None, kb_search_info: dict = None) -> di
     cnt_bonus = round(20 * min(1.0, count / 3.0))
     score += cnt_bonus
     reasons.append(f"证据条数 {count}（3 条封顶）→ +{cnt_bonus}")
-
-    joined = " ".join(str(s.get("text", ""))[:600] for s in sources[:5])
-    has_data = bool(_NUM_RE.search(joined) and _FIRST_HAND_RE.search(joined))
-    if has_data:
-        score += 20
-        reasons.append("证据含一手财务/经营数据 → +20")
-    else:
-        reasons.append("证据无一手数据 → +0")
+    # 一手数据词表已随词表墙拆除（2026-12）：不再用关键词猜证据是否含一手数据
+    reasons.append("一手数据词表已拆除，不再加分 → +0")
 
     return {"score": max(0, min(100, score)), "count": count, "top_score": round(top, 4),
-            "relevance_ratio": round(ratio, 3), "has_first_hand_data": has_data,
+            "relevance_ratio": round(ratio, 3), "has_first_hand_data": False,
             "reasons": reasons}
 
 
 def detect_contradiction(verdict: str, kb_sources: list = None) -> bool:
-    """KB 与新闻方向是否明显矛盾（只降置信度，不翻转方向）。"""
-    if verdict not in ("bullish", "bearish"):
-        return False
-    joined = " ".join(str(s.get("text", ""))[:800] for s in (kb_sources or [])[:5])
-    if not joined:
-        return False
-    neg = len(_CONTRADICTION_NEG_RE.findall(joined))
-    pos = len(_CONTRADICTION_POS_RE.findall(joined))
-    return (verdict == "bullish" and neg >= 2 and neg > pos) or \
-           (verdict == "bearish" and pos >= 2 and pos > neg)
+    """方向矛盾检测已退役（2026-12 拆墙：正负面词表已删除，KB 通路亦已摘除）。
+
+    保留函数签名与 trace 键以兼容前端/旧调用，恒返回 False。
+    """
+    return False
 
 # ---------------------------------------------------------------------------
 # 自研规则质量分 + LLM 置信度映射（合成侧内各 50%）

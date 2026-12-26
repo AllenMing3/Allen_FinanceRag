@@ -61,13 +61,10 @@ MARKET_TERM_COEF = 0.3
 MARKET_TERM_CAP_PCT = 4.0
 
 # ---- 重大性判决策略 ----
-# rule_only:    门槛只认规则分类打分（LLM 视图仅留痕，不翻案）
-# hybrid:       有限放权——规则判重大为底线；规则未过门槛时，LLM 高置信(high)+
-#               有事实依据(basis 非空)可复核放行并留痕；分歧全部落 trace
-# llm_primary(默认): LLM 独立重大性视图主导（2026-12 用户拍板：哪些词/数字算重大交 LLM
-#               语义判断，规则词表/阈值只做缺视图兜底与 trace 对照）；无视图时回落规则口径
-#               （规则判重大为底线，不因 LLM 事件改写 down-flip）
-MATERIALITY_POLICIES = ("rule_only", "hybrid", "llm_primary")
+# llm_primary(默认): LLM 独立重大性视图主导（2026-12 用户拍板「堵不如疏」彻底拆墙：分类/语境/
+#               影响面/幅度强度全部交 LLM 语义字段，词表不参与主链路）；无视图时诚实降级为非重大
+# rule_only:    无 LLM 离线降级——门槛只认规则词表分类打分（仅 llm 为空时启用）
+MATERIALITY_POLICIES = ("rule_only", "llm_primary")
 _env_policy = (os.getenv("MATERIALITY_POLICY") or "llm_primary").strip().lower()
 if _env_policy not in MATERIALITY_POLICIES:
     logger.warning(f"[calibration] 未知环境变量 MATERIALITY_POLICY={_env_policy!r}，回落 llm_primary")
@@ -84,3 +81,12 @@ def normalize_materiality_policy(policy: str = None) -> str:
         logger.warning(f"[calibration] 未知重大性判决策略 {policy!r}，回落 {MATERIALITY_POLICY}")
         return MATERIALITY_POLICY
     return p
+
+
+# ---- 语义重大性口径（llm_primary 主链路，替代词表打分）----
+# LLM materiality_view.confidence → 强度分（幅度 intensity 用）与不确定度（区间宽度用）
+MATERIALITY_CONF_SCORE = {"high": 85, "medium": 60, "low": 30}
+MATERIALITY_CONF_UNCERTAINTY = {"high": 0.0, "medium": 0.5, "low": 1.0}
+# LLM materiality_view.impact_scope（影响面语义）→ 传导系数；未知按 company 档
+IMPACT_SCOPE_TRANSMISSION = {"sector": 1.0, "industry": 0.8, "company": 0.5}
+IMPACT_SCOPE_DEFAULT = 0.5

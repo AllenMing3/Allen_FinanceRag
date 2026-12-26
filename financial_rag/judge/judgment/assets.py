@@ -36,7 +36,6 @@ from financial_rag.shared.lexicon import (  # noqa: E402
     MOOT_RE as _MOOT_RE,
     SECTOR_LEVEL_EVENTS as _SECTOR_LEVEL,
     SECTOR_WORDING_RE as _SECTOR_WORDING_RE,
-    UNCONFIRMED_RE as _UNCONFIRMED_RE,
 )
 
 _STAR50_CACHE: dict = {}

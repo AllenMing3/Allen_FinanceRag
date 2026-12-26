@@ -75,7 +75,7 @@ _PROB_MIN, _PROB_MAX = 0.05, 0.95
 # 其余软错（窗口越界、条数、措辞类）只警告——为它们多跑一次 LLM 不划算
 _REPAIRABLE_MARKERS = (
     "evidence 未在原文", "probabilities", "star50_impact.basis 为空", "未正式落地语境",
-    "materiality_view.basis 为空", "materiality_view.key_",
+    "materiality_view.basis 为空", "materiality_view.key_", "materiality_view.impact_scope",
 )
 
 
@@ -90,7 +90,7 @@ def _check_star50_impact(data: dict, warns: list) -> None:
 
     et = (data.get("event_type") or "").strip()
     if et and et not in EVENT_TYPES:
-        warns.append(f"event_type 非法枚举: {et!r}（已回落规则识别）")
+        warns.append(f"event_type 非法枚举: {et!r}（融合层回落 other）")
     impact = data.get("star50_impact")
     if impact is None:
         return
@@ -352,6 +352,7 @@ def _normalize_next_node(data: dict, warns: list, source_text: str = "") -> None
 
 _TREND_VIEW_ENUM = ("pullback", "reversal", "uncertain")
 _MATERIALITY_VIEW_CONF_ENUM = {"high", "medium", "low"}
+_MATERIALITY_VIEW_SCOPE_ENUM = {"sector", "industry", "company"}
 _MATERIALITY_TERM_KIND_ENUM = {"company", "industry", "policy", "tech", "other"}
 
 
@@ -359,7 +360,8 @@ def _check_materiality_view(data: dict, warns: list, source_text: str = "") -> N
     """校验 materiality_view（LLM 独立重大性判断，additive 可选字段，全软错不重试）。
 
     缺失 → 保持 None 不警告（free-text 降级路径与旧输出无此字段）；
-    非法结构/枚举 → 警告 + 置 None（融合层回落规则口径）；
+    非法结构/枚举 → 警告 + 置 None（主链路不猜、不补规则口径：诚实降级为未放行/无幅度）；
+    impact_scope 缺失/非法 → 警告 + 回落 unknown（诚实降级：传导默认 0.5）；
     判重大且 confidence=high 但 basis 为空 → 警告（标记可修复，让修复轮补齐事实依据）。
     LLM 主导（2026-12）：key_terms/key_numbers 是 LLM 自己挑的关键实体与关键数字——
     程序只校形态 + term/value 原文逐字有据（同 evidence 口径），不评判词对不对/数字大不大；
@@ -387,6 +389,12 @@ def _check_materiality_view(data: dict, warns: list, source_text: str = "") -> N
     basis = basis.strip()[:200] if isinstance(basis, str) else ""
     if is_mat and conf == "high" and not basis:
         warns.append("materiality_view.basis 为空，判重大且 confidence=high 的复核放行缺少事实依据")
+    scope_raw = mv.get("impact_scope")
+    scope = scope_raw.strip().lower() if isinstance(scope_raw, str) else ""
+    if scope not in _MATERIALITY_VIEW_SCOPE_ENUM:
+        warns.append(f"materiality_view.impact_scope 缺失或非法: {scope_raw!r}"
+                     "（契约 sector/industry/company），已回落 unknown")
+        scope = "unknown"
 
     src_nows = _norm_ws(source_text)
     key_terms = []
@@ -440,6 +448,7 @@ def _check_materiality_view(data: dict, warns: list, source_text: str = "") -> N
 
     data["materiality_view"] = {
         "is_material": is_mat, "confidence": conf, "basis": basis,
+        "impact_scope": scope,
         "key_terms": key_terms, "key_numbers": key_numbers,
     }
 
@@ -489,13 +498,20 @@ def _check_verdict_grade(data: dict, warns: list, kind: str = "news",
 
     非法枚举→警告+忽略；neutral 带非 null grade→警告+置 null；
     major 但 key_signals 无 severity≥4→警告（grade 与证据强度脱节）；
-    传闻/拟议等未落地语境（2026-12 利空保守修复）：verdict_grade 最高 minor、
-    confidence 不得 high（只警告不翻转，由修复轮纠正）。
+    未落地语境（2026-12 拆墙：语义字段判定，不再用传闻词表扫原文）：
+    LLM 自报 news_meta.freshness=rumor 或 claim_type=expectation/rumor 时，
+    verdict_grade 最高 minor、confidence 不得 high（只警告不翻转，由修复轮纠正）。
     """
     unconfirmed = False
-    if kind == "news" and source_text:
-        from financial_rag.judge.judgment.assets import _UNCONFIRMED_RE
-        unconfirmed = bool(_UNCONFIRMED_RE.search(source_text))
+    if kind == "news":
+        nm = data.get("news_meta")
+        if isinstance(nm, dict):
+            freshness = nm.get("freshness")
+            freshness = freshness.strip().lower() if isinstance(freshness, str) else ""
+            claim_type = nm.get("claim_type")
+            claim_type = claim_type.strip().lower() if isinstance(claim_type, str) else ""
+            unconfirmed = (freshness == "rumor"
+                           or claim_type in ("expectation", "rumor"))
     if unconfirmed and (data.get("confidence") or "") == "high":
         warns.append("新闻处于传闻/拟议等未正式落地语境，confidence 应降档（当前 high）")
     if "verdict_grade" not in data:

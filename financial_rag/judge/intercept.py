@@ -158,8 +158,11 @@ def record(result: dict, session_id: str = "", news_text: str = "", topic: str =
             return {**dup, "deduplicated": True}
         data["entries"][entry["id"]] = entry
         _save_ledger(data, path)
+    mat_brief = (f"{materiality.get('score')}/{materiality.get('threshold')} 分"
+                 if materiality.get("score") is not None
+                 else f"置信 {materiality.get('confidence', '?')}")
     logger.info(f"[Intercept] 拦截留档: {entry['id']} {entry['topic']!r} "
-                f"({materiality.get('score')}/{materiality.get('threshold')} 分, 窗口至 {deadline})")
+                f"({mat_brief}, 窗口至 {deadline})")
     return dict(entry)
 
 

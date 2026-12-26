@@ -10,12 +10,12 @@
 FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕一条主线运转：
 
 ```
-重大新闻 → 深度分析（规则 + LLM）→ 自动建档 → 到期行情验证 → 机器 + 人工裁决 → 统计与事件链 → 历史回流
+重大新闻 → 深度分析（LLM 语义主导 + 规则基线）→ 自动建档 → 到期行情验证 → 机器 + 人工裁决 → 统计与事件链 → 历史回流
 ```
 
 - 预测标的只有**科创50 指数（000688.SH）**，不做个股映射。
 - 研判主体是**自研评判规则 + LLM**（80%）；知识库只作**辅助证据源**（20% 权重，零命中弃权），当前无 Web 入口。
-- 只有通过**重大性硬门槛**（`MATERIALITY_THRESHOLD=40`）的新闻才给幅度区间并建档复盘；小新闻只给方向与简析。
+- 重大性由 LLM 独立语义视图主导（默认 `MATERIALITY_POLICY=llm_primary`：`materiality_view` 的 `is_material` / `confidence` / `impact_scope` / `basis`）；判重大才给幅度区间并建档复盘，未达门槛只给方向与简析（无 LLM 离线降级 `rule_only` 才回落规则门槛 `MATERIALITY_THRESHOLD=40`）。
 
 ### 1.1 预测口径
 
@@ -24,7 +24,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 - **主预测** = 到终局结算窗截止日的**累计方向 + 累计幅度区间**；裁决与统计只在终局日做。
 - **终局窗** = `fermentation`（固定 30 自然日，缺失补默认 30，固定 calendar），复用到期日 / 行情快照 / 裁决链路。
 - **过程观察窗** = `verification`（trading 3–10 交易日），只看市场是否即时定价，**不计对错、不做幅度对照**。
-- **终局幅度** = 短期规则基线 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`，封顶 3.0 防撞 `MAGNITUDE_CAP`；经验设定、非实测，明示在 `magnitude_basis`。
+- **终局幅度** = 短期经验基线 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`，封顶 3.0 防撞 `MAGNITUDE_CAP`；经验设定、非实测，明示在 `magnitude_basis`。
 - **幅度可归因分解**（2026-12）：事件项 α（上面融合结果）+ 市场项 g（建档时行情分档，`g = clip(0.3 × 近20交易日涨跌%, ±4%)` 动量延续项，加法非乘法，缺省/行情不足时 g=0）；落 `star50_impact.decomposition` 与 `judgment_trace.magnitude`；超额裁决对照取事件项 α（市场项 g 已单列）。经验初值、待 `by_regime` 分桶战绩校准。
 - **口径分列**：新条目 `caliber="terminal"`；存量旧条目读取时推导为 `reaction_v1`（不回写历史文件）；统计按口径分列、不跨口径混算。
 
@@ -32,7 +32,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 
 - 融合权重：KB 佐证 **20%**（零命中弃权：不占权重、不校准幅度）+ 自研评判与 LLM **80%**（侧内规则与 LLM 各半）。
 - 只看科创50 这一个指标，**不做个股映射**（不拆成分股、不给个股权重与幅度）；成分股清单只用于词典注入与指数元信息。
-- 只有通过**重大性硬门槛**（40 分）的新闻才给幅度区间并建档复盘；小新闻只给方向与简析。
+- 只有判**重大**（LLM 独立语义视图 `materiality_view.is_material`；无 LLM 离线降级为规则门槛 40 分）的新闻才给幅度区间并建档复盘；未达门槛只给方向与简析。
 - 每次判断给**下一个重要节点** `next_node`（相对窗口 + 事件 + 届时判据，**禁绝对日期**；无真实可期事件则 `null`，禁止把窗口包装成节点）。
 - 诚实边界：涨跌 ≠ 判断对错（`direction_match` 仅参考），机器只给证据；到期窗口走完 + 真实行情可自动收集机器裁决（`source="machine"`），但人工裁决优先、随时可改判覆盖；拿不到行情只给 reason，不填 0、不猜代码。
 
@@ -82,7 +82,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 │ ④ evidence/   依据：analysis_context（历史佐证/基率/前情/环境）   │
 │               + context_builder（grounding 组装）+ persistence（KB）│
 │ ⑤ review/     复盘回流：verdict（台账/到期/裁决/统计/历史回流）   │
-│ shared/       共享支撑：lexicon（词表）· calibration（数值口径）  │
+│ shared/       共享支撑：lexicon（离线词表）· calibration（数值口径）  │
 │               · conversation（追问会话）· data_layer（只读巡检）  │
 ├─ 基础设施 ────────────────────────────────────────────────────────┤
 │ guard/ L1-L4 护栏 · llm/ DeepSeek · prompts/ · observability/    │
@@ -105,7 +105,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `chart/` | ③ 出图（后端作图供数）：`market.py`（指数日线 + 两市成交额 + 交易日历 + 状态）· `market_sync.py`（同花顺日线同步）；供 `GET /api/market/index` → graph.js / az_trend.js |
 | `evidence/` | ④ 依据：`analysis_context.py`（历史同类 / 基率 / 在途前情 / 市场环境 + `build_full_analysis_text`）· `context_builder.py`（证据 grounding 组装）· `persistence.py`（KB 存储） |
 | `review/` | ⑤ 复盘回流：`verdict.py`（建档 / 到期 / 裁决 / 统计 / 事件链 + 历史回流 `find_similar_verdicts` / `base_rate` / `find_active_related`） |
-| `shared/` | 共享资产与支撑：`lexicon.py`（语义词表）· `calibration.py`（数值口径）· `conversation.py`（追问会话）· `data_layer.py`（数据层只读巡检） |
+| `shared/` | 共享资产与支撑：`lexicon.py`（语义词表，主链路不参与、仅 `rule_only` 降级与热门兜底）· `calibration.py`（数值口径）· `conversation.py`（追问会话）· `data_layer.py`（数据层只读巡检） |
 | `guard/` | `service.py`（ReliabilityService 统一入口）· `reflector.py`（引擎）· `rule_layers.py`（L1-L4）· `serializer.py` |
 | `llm/` | `dashscope_client.py`（DeepSeek 客户端，沿用历史文件名）· `caller.py`（重试 / 缓存 / JSON 解析） |
 | `prompts/` | 全系统 prompt 唯一来源（`domain.py` + 门面） |
@@ -205,7 +205,7 @@ graph TD
 ### 3.2 研判内部阶段（`judge/analysis.analyze_news_text`）
 
 1. **抽取**：`detect_document_type` + `ThreadPoolExecutor` 并行 `extract_financial_metrics ‖ extract_entities`。
-2. **自研评判前置**：`judgment.classify_event` + `score_materiality` → `_build_star50_context`（指数口径 / 传导分档 / 门槛结论 / 要不要给幅度）。门槛决定要不要向 LLM 要幅度：小新闻不追求准确率，不做温度。
+2. **事件预分类 + 语义口径上下文**：有 LLM → `_preclassify_event_llm`（轻量语义预分类 12 类，仅用于选事件框架 / 节点候选 / 历史同类路由，失败回落 `other`），重大性全交主研判 `materiality_view`；无 LLM → `judgment.classify_event` 离线降级且 `policy=rule_only`（词表仅此路径使用）。`_build_star50_context` 改注入语义口径（`materiality_view` / `impact_scope` / `confidence` 判定指引，不再注入规则分或二级信息）。
 3. **判断增强（零编造）**：
    - `prompts.render_event_framework`：按事件类型给金融常识框架；
    - `prompts.render_next_node_playbook`：后续节点候选清单 + 何时给 null；
@@ -215,13 +215,14 @@ graph TD
 4. **市场环境**：`market.market_environment`（regime 分档 + turnover 两市成交额 + index_volume 自身量能 + external 关联市场）→ `_build_market_context`（仅 `user_feed` 真实数据才渲染数字；mock 显式标「不可用」；自身量能最新交易日未登记成交量时诚实缺席）。
 5. **KB 检索段已摘除**：重大新闻大概率不在 KB、恒零命中；混合检索引擎已于 2026-12 移除，judgment 侧零命中弃权逻辑不变。
 6. **LLM 结构化研判**：`_llm_news_assessment`（JSON 主路径 + 修复一轮 + free-text 降级）；无 LLM → `_heuristic_assessment`。
-7. **规则融合**：`judgment.synthesize`：
+7. **语义融合**：`judgment.synthesize`（默认 `policy=llm_primary`）：
+   - 重大性只认 LLM 独立视图 `materiality_view`（`is_material` / `confidence` / `impact_scope` / `basis` / `key_terms` / `key_numbers`；`intensity_score` 由置信度档映射 `MATERIALITY_CONF_SCORE`，传导按 `IMPACT_SCOPE_TRANSMISSION`）；无视图（缺失/非法）→ 诚实降级 `llm_missing_view` 判未达门槛、不给幅度，不回落规则词表；`rule_only` 仅无 LLM 离线降级（规则词表 + 40 分门槛）；
    - KB 佐证 20%（零命中弃权）+（规则质量 50% + LLM 置信 50%）80% → 置信度标签；
-   - 幅度 = 规则基线 × 强度 × 影响面分档 × grade 乘数 × 窗口系数（终局锚定）→ KB 校准（零命中不校准）→ 与 LLM 预期加权融合 → ±`MAGNITUDE_CAP` 夹取 → 叠市场项 g（加法，`clip(0.3 × 近20交易日涨跌%, ±4%)`，缺省/行情不足为 0）→ `star50_impact.decomposition`；
+   - 幅度 = 经验基线 × 强度 × 影响面传导 × grade 乘数 × 窗口系数（终局锚定）→ KB 校准（零命中不校准）→ 与 LLM 预期加权融合 → ±`MAGNITUDE_CAP` 夹取 → 叠市场项 g（加法，`clip(0.3 × 近20交易日涨跌%, ±4%)`，缺省/行情不足为 0）→ `star50_impact.decomposition`；
    - 覆盖 `structured.star50_impact`；未达门槛则删除该字段（不伪造幅度）；
-   - 前后置重大性结论翻转 → `judgment_trace.gate_mismatch` 留痕 + `validation_warnings`。
+   - `gate_mismatch` 仅 `rule_only` 降级路径可能产生（`llm_primary` 恒 None），只记日志不写 `validation_warnings`。
 8. **next_node 兜底**：LLM 未给或 `dimension=none` → 优先提升 `watch_next` 首条，否则回落验证窗口到期节点（`source=fallback` + `dimension=fallback`）。
-9. **软校验**：`_validate_assessment`（全软错：clamp / 回落 / 告警，不阻断）——`_normalize_verification`（trading 3–10）/ `_normalize_fermentation`（固定 30、固定 calendar、basis 截断 200 字）/ `_normalize_next_node`（绝对日期告警、空转节点判无效、`news_stated` 需原文逐字 evidence）/ `_check_star50_impact` / `_check_probabilities`（`p_big_move` 与幅度区间自洽，终局阈值 3%）/ `_direction_anchor_warning`（方向锚定软校验：制裁/管制类判 bullish 且 confidence=high 或 grade=major → `validation_warnings` 留痕，不翻转方向）。
+9. **软校验**：`_validate_assessment`（全软错：clamp / 回落 / 告警，不阻断）——`_normalize_verification`（trading 3–10）/ `_normalize_fermentation`（固定 30、固定 calendar、basis 截断 200 字）/ `_normalize_next_node`（绝对日期告警、空转节点判无效、`news_stated` 需原文逐字 evidence）/ `_check_materiality_view`（`is_material` / `confidence` / `impact_scope` 枚举规范化，非法回落 unknown；`key_terms` / `key_numbers` 形态校验；语境未落地改按 `news_meta` 语义字段：`freshness=rumor` 或 `claim_type=expectation/rumor`）/ `_check_star50_impact` / `_check_probabilities`（`p_big_move` 与幅度区间自洽，终局阈值 3%）/ `_direction_anchor_warning`（方向锚定软校验：制裁/管制类判 bullish 且 confidence=high 或 grade=major → `validation_warnings` 留痕，不翻转方向）。
 
 ### 3.3 结构化输出契约
 
@@ -229,12 +230,13 @@ graph TD
 - `key_signals` / `impact`（industry / company / tech / market）
 - `risks` / `watch_next` / `verdict_reasoning` / `confidence_reasoning` / `reasoning_plan`
 - `event_type`
+- `materiality_view`：LLM 独立重大性语义视图——`is_material` / `confidence`（high/medium/low）/ `impact_scope`（sector/industry/company）/ `basis` / `key_terms` / `key_numbers`
 - `star50_impact`：`magnitude_pct`（总幅度 α+g）/ `decomposition`（`event_pct` / `market_pct` / `total_pct`）/ `basis` / `transmission`；终局锚定后 `horizon_days` / `horizon_type` 取自终局窗
 - `verification`（过程观察窗）/ `fermentation`（终局结算窗）
 - `next_node`：`dimension` / `in_days` / `horizon_type` / `event` / `criteria` / `basis` / `evidence`，或 `null`
 - `probabilities`：`p_hit` / `p_big_move`
 - `chain_relation`：reinforce / weaken / override / independent，或 `null`
-- 顶层还包含：`materiality`（门槛结论与原因）、`judgment_trace`（决策与幅度流水线）、`historical_cases`、`base_rate`（同类基率，按口径分列）、`active_events`（在途前情）、`action_plan`、`verdict_id` / `verdict_skipped` / `verdict_reused` / `intercept_id` 等。
+- 顶层还包含：`materiality`（重大性结论：语义字段或离线规则分数与原因）、`judgment_trace`（决策与幅度流水线）、`historical_cases`、`base_rate`（同类基率，按口径分列）、`active_events`（在途前情）、`action_plan`、`verdict_id` / `verdict_skipped` / `verdict_reused` / `intercept_id` 等。
 
 ### 3.4 热门四选（`GET /api/analyze/hot-quad`）
 
@@ -328,7 +330,7 @@ graph TD
 被重大性门槛拦下的新闻不入研判台账，但「拦截是否精准」不能只靠感觉：深度分析页底部「拦截观察」展示全部被拦信号，到期用真实行情回验，为后续校准门槛积累样本。
 
 - **存储**：`data/knowledge_base/source/intercept_ledger.json`（source 层 · 不可再生：拦截时判定与后续行情观测是观测事实），单文件 JSON + RLock + 原子写，与 verdict_ledger 同模式。
-- **留档 `record()`**：拦截时的 `materiality`（分数 / 门槛 / 原因 / 事件类型）+ `gate` 决策全貌（policy / source / reason / flipped / rule / llm / final / mismatch）+ 判定方向 / 置信度 / 摘要前 300 字 / 指纹 / 地域 / 市场分档；去重口径同 verdict（精确指纹 + 10-gram shingle 包含度 ≥ 0.55），同资料重析复用既有条并保留首次拦截日锚点（`reanalyze_count+1`）。
+- **留档 `record()`**：拦截时的 `materiality`（语义重大性：置信度 / 影响面 / 依据，离线降级为分数 / 门槛；原因 / 事件类型）+ `gate` 决策全貌（policy / source / reason / flipped / rule / llm / final / mismatch）+ 判定方向 / 置信度 / 摘要前 300 字 / 指纹 / 地域 / 市场分档；去重口径同 verdict（精确指纹 + 10-gram shingle 包含度 ≥ 0.55），同资料重析复用既有条并保留首次拦截日锚点（`reanalyze_count+1`）。
 - **窗口观测 `_observe()`（读取时派生，不落盘）**：拦截日起 30 自然日（与终局结算窗同口径），锚点 → `min(截止日, 真实 feed 最新交易日)` 科创50 累计涨跌；窗走完且 |涨跌| ≥ 3%（与终局 `p_big_move` 阈值一致）→ `suspected_miss`（疑似误杀）；窗走完未达 → `cleared`（拦截成立）；窗未走完 → `observing`（已现大波动标 `early_warning`）；真实 feed 缺席 → `no_data` 诚实给原因（mock 永不参与）。
 - **汇总 `summarize()`**：走完数 / 疑似误杀数 / 拦截成立数 / 观察中 / 缺席数 / 大波动率（只统计窗走完样本）。
 - **端点**：`GET /api/analyze/intercepts`（前端「深度分析 → 拦截观察」卡片消费）；`POST /api/analyze/news` 非重大时返回 `intercept_id`。
@@ -438,10 +440,10 @@ LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` �
 
 `__init__.py` 薄门面 re-export；子模块：
 
-- **assets.py**：硬口径常量与规则资产——`MATERIALITY_THRESHOLD=40`、`MAGNITUDE_CAP=20.0`、`W_KB=0.2 / W_SELF=0.8 / W_RULE_IN_SELF=0.5`、12 类事件白名单（中英双语关键词，英文词带字母边界防子串误命中）+ 指数幅度经验基线区间、`load_star50()`（只做指数元信息与词典注入）。
-- **rules.py**：`classify_event`（标题 / 导语命中 ×3 + 正文边际递减封顶 3）/ `score_materiality`（板块级事件裸命中即过；其他白名单事件需量化数据或行业级措辞；澄清·否认·传闻语境 −25；盘面行情涨跌幅句与行情类 metric 键不计量化硬分但保留为二级参考——`_grade_information` 三级分级（一级事件硬数据计量化分；二级带数字盘面行情句/行情指标键不计硬分，经 `info_tiers` 注入 prompt 供预期差/已定价参考；无数字盘面情绪归无效噪音），产业量价仍计分）/ `transmission_factor`（板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5）/ `score_kb_support` / `score_rule_quality` / `llm_confidence_score` / `detect_contradiction` / `confidence_label`。
+- **assets.py**：硬口径常量与规则资产——`MATERIALITY_THRESHOLD=40`（仅 `rule_only` 离线降级门槛）、`MAGNITUDE_CAP=20.0`、`W_KB=0.2 / W_SELF=0.8 / W_RULE_IN_SELF=0.5`、12 类事件白名单（中英双语关键词，`llm_primary` 主链路不参与、仅 `rule_only` 降级使用；英文词带字母边界防子串误命中）+ 指数幅度经验基线区间、`load_star50()`（只做指数元信息与词典注入）。
+- **rules.py**（`rule_only` 离线降级用规则）：`classify_event`（标题 / 导语命中 ×3 + 正文边际递减封顶 3）/ `score_materiality`（板块级事件裸命中即过；其他白名单事件需量化数据或行业级措辞；澄清·否认·传闻语境 −25；盘面行情涨跌幅句与行情类 metric 键不计量化硬分但保留为二级参考——`_grade_information` 三级分级（一级事件硬数据计量化分；二级带数字盘面行情句/行情指标键不计硬分，经 `info_tiers` 注入 prompt 供预期差/已定价参考；无数字盘面情绪归无效噪音），产业量价仍计分）/ `transmission_factor`（板块级 1.0 / 多项硬数据 0.8 / 单项硬数据或行业级措辞 0.6 / 其余 0.5）/ `score_kb_support` / `score_rule_quality` / `llm_confidence_score` / `detect_contradiction` / `confidence_label`。
 - **magnitude.py**：`rule_magnitude(event_type, verdict, materiality, uncertainty, grade, window_factor=1.0)`——方向性区间非对称（下限承诺方向恒 0.65×中心，上限随不确定度放宽 0.4c→0.8c；中性对称 ±0.3(1+u)）；grade 乘数 major 2.0 / moderate 1.0 / minor 0.55；`window_factor` 缺省 1.0，非法/非正回落 1.0。另有 `kb_magnitude`（零命中不校准）与 `normalize_llm_magnitude`（非法/越界丢弃，不截断成看似合理的数字）。
-- **synthesize.py**：融合总装。终局锚定：`window_factor = min(3.0, sqrt(终局自然日 / 7))`，终局天数取 `structured.fermentation.horizon_days`、缺失回落 90；`star50_impact.horizon_days / horizon_type` 取自终局窗；`magnitude_basis` 明示窗口系数为经验设定；`trace.magnitude` 记 `window_factor` / `terminal_days` / `grade_factor`；前后置重大性结论翻转留痕 `gate_mismatch`。
+- **synthesize.py**：融合总装。重大性策略：`llm_primary`（默认）只认 `materiality_view` 语义视图（`is_material` / `confidence`→`intensity_score` / `impact_scope`→传导；无视图诚实降级 `llm_missing_view` 不给幅度）；`rule_only` 仅无 LLM 离线降级。终局锚定：`window_factor = min(3.0, sqrt(终局自然日 / 7))`，终局天数取 `structured.fermentation.horizon_days`、缺失回落 30；`star50_impact.horizon_days / horizon_type` 取自终局窗；`magnitude_basis` 明示窗口系数为经验设定；`trace.magnitude` 记 `window_factor` / `terminal_days` / `grade_factor`；`gate_mismatch` 仅 `rule_only` 产生（`llm_primary` 恒 None）。
 - **action.py**：`build_action_plan`——关注窗口 / 兑现条件 / 离场条件三段式操作节奏参考（纯规则、不含价位、不编造日期）；未达重大门槛或方向中性 → 诚实缺席返回 `None`。
 
 ### 7.2 `judge/analysis*`（新闻研判编排）
@@ -465,7 +467,7 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 ### 7.5 `pick_news/hot_news.py` · `shared/lexicon.py` · `shared/calibration.py`
 
 - **hot_news**：今日热门四条（详见 §3.4）；边界样本集与离线对照评分见 `eval/`（`hot_news_eval.py` + `golden/hot_news_boundary.json`）。
-- **lexicon**：关键词 / 公司名 / 行业名语义词表统一配置（读 `data/dictionaries/lexicon.json`），加词只改 JSON。
+- **lexicon**：关键词 / 公司名 / 行业名语义词表统一配置（读 `data/dictionaries/lexicon.json`），加词只改 JSON；`llm_primary` 主链路不再消费（仅 `rule_only` 离线降级与热门四条兜底）。
 - **calibration**：数值口径统一配置。
 
 ### 7.6 `shared/data_layer.py`
@@ -502,7 +504,7 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 另有：
 
 - **行情 feed**：`data/market/market_daily.json`（指数 OHLCV + 两市成交额，按日期 upsert；独立于 KB 分层，是复盘指数验证与时间线的真实源）。
-- **词典资产**：`data/dictionaries/`——`lexicon.json`（语义词表：12 类事件关键词与幅度基线 / 板块级措辞 / 未落地·未证实·澄清语境 / 一手数据词 / 矛盾正负面词 / 热门兜底 AI·地域·情绪词，由 `shared/lexicon.py` 直接读取）、`stocks_extended.json`（`review/verdict.resolve_target` 标的解析 名→ts_code 映射 + 同义词组）、`star50_members.json`（成分股 + meta 诚实口径 `authoritative=false`；`judgment.load_star50()` 只取指数元信息并把成员名运行时注入 jieba，不参与重大性计分与传导系数）。`dictionary_registry.load_external` 只读取各 JSON 的 `jieba_words` 键（领域词热扩展）。
+- **词典资产**：`data/dictionaries/`——`lexicon.json`（语义词表：12 类事件关键词与幅度基线 / 板块级措辞 / 未落地（moot）·澄清语境 / 热门兜底 AI·地域·情绪词 / 降级启发式正负词，由 `shared/lexicon.py` 直接读取；主链路不参与、仅 `rule_only` 离线降级与热门兜底使用）、`stocks_extended.json`（`review/verdict.resolve_target` 标的解析 名→ts_code 映射 + 同义词组）、`star50_members.json`（成分股 + meta 诚实口径 `authoritative=false`；`judgment.load_star50()` 只取指数元信息并把成员名运行时注入 jieba，不参与重大性计分与传导系数）。`dictionary_registry.load_external` 只读取各 JSON 的 `jieba_words` 键（领域词热扩展）。
 - **输入区**：`data/financial/`（人工资料目录，代码只读不写；旧数据管理入口已下线）。
 
 ### 8.2 写入与一致性
@@ -540,7 +542,7 @@ python -m financial_rag.main web          # http://127.0.0.1:8000（默认命令
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `DEEPSEEK_API_KEY` | 空 | DeepSeek API 凭证（LLM Chat）；无 Key 时研判走规则兜底、追问不可用 |
+| `DEEPSEEK_API_KEY` | 空 | DeepSeek API 凭证（LLM Chat）；无 Key 时研判走规则离线降级（rule_only）、追问不可用 |
 | `LLM_MODEL` | `deepseek-flash` | 主模型 |
 | `LLM_BASE_URL` | `https://api.deepseek.com` | DeepSeek 兼容端点基址 |
 | `TUSHARE_TOKEN` | 空 | Tushare Token（无权限自动回落 mock） |
@@ -553,7 +555,7 @@ python -m financial_rag.main web          # http://127.0.0.1:8000（默认命令
 ### 10.3 测试与评估
 
 ```cmd
-pytest -q                                 # 272 用例 / 16 个测试文件，离线
+pytest -q                                 # 385 用例 / 19 个测试文件，离线
 pytest -m critical -q                     # P0 命脉快跑（重要性维度，与执行形态正交）
 ```
 

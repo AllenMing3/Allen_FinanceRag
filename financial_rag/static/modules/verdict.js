@@ -31,6 +31,8 @@ const CHAIN_MAP = {
 };
 const STATUS_MAP = { pending: '窗口内', due: '已到期待裁决', reviewed: '已裁决', deprecated: '已废弃' };
 const MARKET_MAP = { A: 'A股', HK: '港股', UNLISTED: '未上市', UNKNOWN: '未识别标的' };
+// 重大性影响面（2026-12 拆墙）：llm_primary 纯语义口径无规则分，改用置信度 + 影响面展示
+const MAT_SCOPE_MAP = { sector: '影响板块整体', industry: '影响细分赛道', company: '影响单一公司', unknown: '影响面未知' };
 const FILTERS = [
   { status: 'all', label: '全部' },
   { status: 'due', label: '已到期待裁决' },
@@ -621,7 +623,7 @@ export const VerdictPanel = {
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
       MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange, decompOf,
       regionRows, regionLabel, regimeRows, regimeLabel, TREND_VIEW_LABELS,
-      FILTERS, STATUS_MAP, MARKET_MAP, CHAIN_MAP, openChat,
+      FILTERS, STATUS_MAP, MARKET_MAP, MAT_SCOPE_MAP, CHAIN_MAP, openChat,
       cardOpen, statsOpen, toggleCard, day, filterCount, refState,
       secOpen, toggleSec, secIsOpen, expandAll,
       oneLine, magShort, dueText, fermentText, priceShort, cardAct, runCardAct,
@@ -1011,6 +1013,7 @@ export const VerdictPanel = {
         · <template v-if="isTerminal(e)">终局窗 {{ (e.fermentation || {}).horizon_days || 30 }} 自然日 · 到期 <code>{{ adjDue(e) || '' }}</code></template><template v-else>窗口 {{ (e.verification || {}).horizon_days || 5 }} {{ (e.verification || {}).horizon_type === 'calendar' ? '自然日' : '交易日' }} · 到期 <code>{{ e.due_at || '' }}</code></template>
         <template v-if="!e.review && !isGuarded(e)"> · <span class="vd-due-left">{{ dueText(e) }}</span></template>
         <template v-if="e.materiality && e.materiality.score != null"> · 重大性 <strong>{{ e.materiality.score }}/{{ e.materiality.threshold }}</strong></template>
+        <template v-else-if="e.materiality && e.materiality.confidence"> · 重大性 <strong>置信 {{ e.materiality.confidence }}</strong><template v-if="e.materiality.impact_scope"> · {{ MAT_SCOPE_MAP[e.materiality.impact_scope] || e.materiality.impact_scope }}</template></template>
         <template v-if="e.degraded"> · <span style="color:var(--warn)">降级解析</span></template>
         <div class="vd-meta-sub">
           <span :style="{ color: isTerminal(e) ? 'var(--ok)' : 'var(--text3)' }">{{ isTerminal(e) ? '🏁 终局口径' : '🕰 旧短期口径' }}</span>

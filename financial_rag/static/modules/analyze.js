@@ -25,6 +25,8 @@ const IMPACT_DIMS = [
 // trend_view 只在单边上涨且本条为利空/回调信号时非空
 const REGIME_LABELS = { up: '📈 单边上涨', range: '〰️ 常规震荡', down: '📉 单边下跌' };
 const TREND_VIEW_LABELS = { pullback: '↩️ 回调·二次启动', reversal: '⚠️ 趋势反转', uncertain: '❓ 证据不足' };
+// 重大性影响面（2026-12 拆墙）：llm_primary 纯语义口径无规则分，用置信度 + 影响面传导档位展示
+const MAT_SCOPE_LABELS = { sector: '影响板块整体', industry: '影响细分赛道', company: '影响单一公司', unknown: '影响面未知' };
 
 // 信息时效与来源（2026-12 反提线木偶）：LLM 核验的事件时间线/新鲜度/来源层级/事实类型；
 // 旧闻重炒/传闻/匿名信源会被后端自动折扣幅度与置信度（折扣已写进幅度依据）
@@ -599,7 +601,7 @@ export const AnalyzePanel = {
       newsText, newsQuery, newsRegion, newsLoading, newsStep, newsResult, newsError, analyzeNews, clearNews,
       hot, hotPickKey, hotFill, hotFillDraft, loadHot, pickHot,
       history, historyError, loadHistory, market, board, eventSteps, nextNodeDate,
-      IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS,
+      IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS, MAT_SCOPE_LABELS,
       FRESHNESS_META, SOURCE_META, CLAIM_META, HEDGE_META, HEDGE_TYPE_META, metaOf,
       sOf, magOf, decompOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
       chainRelOf, chainMeta, chainPrior,
@@ -719,7 +721,7 @@ export const AnalyzePanel = {
           <div class="az-verdict-row">
             <span class="az-chip" style="color:var(--text3)">非重大信息</span>
             <span v-if="newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
-            <span class="az-chip" style="color:var(--text3)">影响力 {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
+            <span class="az-chip" style="color:var(--text3)"><template v-if="newsResult.materiality.score != null">影响力 {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</template><template v-else>重大性置信 {{ newsResult.materiality.confidence || '—' }}<template v-if="newsResult.materiality.impact_scope"> · {{ MAT_SCOPE_LABELS[newsResult.materiality.impact_scope] || newsResult.materiality.impact_scope }}</template></template></span>
           </div>
           <div class="az-minor-note">影响力未达重大门槛 → 不参与结论卡片与幅度预测（小新闻不进复盘台账，不消耗研判与复盘统计）；已记入底部「拦截观察」，到期用科创50真实行情检验是否误杀</div>
           <div v-if="((newsResult.materiality || {}).reasons || []).length" class="az-block" style="margin-bottom:0">
@@ -735,7 +737,7 @@ export const AnalyzePanel = {
           <div class="az-verdict-row">
             <verdict-badge :value="newsResult.assessment" :grade="sOf(newsResult).verdict_grade || ''"></verdict-badge>
             <span v-if="newsResult.materiality && newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
-            <span v-if="newsResult.materiality" class="az-chip" :style="{ color: newsResult.materiality.is_material ? 'var(--ok)' : 'var(--text3)' }">{{ newsResult.materiality.is_material ? '重大节点' : '非重大' }} {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</span>
+            <span v-if="newsResult.materiality" class="az-chip" :style="{ color: newsResult.materiality.is_material ? 'var(--ok)' : 'var(--text3)' }">{{ newsResult.materiality.is_material ? '重大节点' : '非重大' }}<template v-if="newsResult.materiality.score != null"> {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</template><template v-else> · 置信 {{ newsResult.materiality.confidence || '—' }}<template v-if="newsResult.materiality.impact_scope"> · {{ MAT_SCOPE_LABELS[newsResult.materiality.impact_scope] || newsResult.materiality.impact_scope }}</template></template></span>
             <span v-if="regimeOf(newsResult)" class="az-chip" :style="{ color: regimeOf(newsResult) === 'down' ? 'var(--danger)' : regimeOf(newsResult) === 'up' ? 'var(--ok)' : 'var(--text3)' }" title="建档时行情分档（近20日涨跌±10%）；单边下跌建议仓位封顶 25%">{{ REGIME_LABELS[regimeOf(newsResult)] }}</span>
           </div>
           <div v-if="metaOf(newsResult)" class="az-meta-strip" style="margin:0 0 10px">
@@ -1038,7 +1040,7 @@ export const AnalyzePanel = {
           <div v-if="newsResult.judgment_trace || (newsResult.star50_impact || {}).magnitude_basis" class="az-tech-sec">
             <div class="az-tech-sec-title">⚖️ 融合过程与幅度口径</div>
             <template v-if="newsResult.judgment_trace && newsResult.judgment_trace.decision">
-              <div>重大性决策：[{{ newsResult.judgment_trace.decision.policy }}] 来源 {{ newsResult.judgment_trace.decision.source }} · 规则 {{ newsResult.judgment_trace.decision.rule.score }}/{{ newsResult.judgment_trace.decision.rule.threshold }}({{ newsResult.judgment_trace.decision.rule.is_material ? '重大' : '非重大' }}) → 最终 {{ newsResult.judgment_trace.decision.final.score }}/{{ newsResult.judgment_trace.decision.final.threshold }}({{ newsResult.judgment_trace.decision.final.is_material ? '重大' : '非重大' }})<template v-if="newsResult.judgment_trace.decision.reason"> · {{ newsResult.judgment_trace.decision.reason }}</template></div>
+              <div>重大性决策：[{{ newsResult.judgment_trace.decision.policy }}] 来源 {{ newsResult.judgment_trace.decision.source }}<template v-if="newsResult.judgment_trace.decision.rule"> · 规则 {{ newsResult.judgment_trace.decision.rule.score }}/{{ newsResult.judgment_trace.decision.rule.threshold }}({{ newsResult.judgment_trace.decision.rule.is_material ? '重大' : '非重大' }}) → 最终 {{ newsResult.judgment_trace.decision.final.score }}/{{ newsResult.judgment_trace.decision.final.threshold }}({{ newsResult.judgment_trace.decision.final.is_material ? '重大' : '非重大' }})</template><template v-else> · 最终 {{ newsResult.judgment_trace.decision.final.event_type || '—' }}（{{ newsResult.judgment_trace.decision.final.is_material ? '重大' : '非重大' }}<template v-if="newsResult.judgment_trace.decision.final.impact_scope"> · {{ MAT_SCOPE_LABELS[newsResult.judgment_trace.decision.final.impact_scope] || newsResult.judgment_trace.decision.final.impact_scope }}</template>）</template><template v-if="newsResult.judgment_trace.decision.reason"> · {{ newsResult.judgment_trace.decision.reason }}</template></div>
             </template>
             <template v-if="(newsResult.judgment_trace || {}).magnitude">
               <div>规则基线 {{ fmtRange(newsResult.judgment_trace.magnitude.rule_range) }} → KB 校准 {{ fmtRange(newsResult.judgment_trace.magnitude.kb_range) }}；LLM 预期 {{ fmtRange(newsResult.judgment_trace.magnitude.llm_range) }} → 自研侧 {{ fmtRange(newsResult.judgment_trace.magnitude.self_range) }} → <strong>融合 {{ fmtRange(newsResult.judgment_trace.magnitude.fused_range) }}</strong></div>
@@ -1084,7 +1086,7 @@ export const AnalyzePanel = {
               <span class="history-verdict" :style="{ color: icMeta(item.observation)[1] }">{{ icMeta(item.observation)[0] }}</span>
             </div>
             <div class="ic-meta">
-              影响力 {{ (item.materiality || {}).score }}/{{ (item.materiality || {}).threshold }}
+              <template v-if="(item.materiality || {}).score != null">影响力 {{ item.materiality.score }}/{{ item.materiality.threshold }}</template><template v-else>重大性置信 {{ (item.materiality || {}).confidence || '—' }}<template v-if="(item.materiality || {}).impact_scope"> · {{ MAT_SCOPE_LABELS[(item.materiality || {}).impact_scope] || item.materiality.impact_scope }}</template></template>
               <template v-if="(item.materiality || {}).event_label"> · {{ item.materiality.event_label }}</template>
               · 当时判定 {{ dirLabel(item.assessment) }}
               · 拦截于 {{ (item.created_at || '').slice(0, 10) }}

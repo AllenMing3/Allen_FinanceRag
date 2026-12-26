@@ -16,41 +16,25 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def _build_star50_context(materiality: dict) -> str:
-    """构造注入 prompt 的科创50 重大性旧规则粗筛参考（仅作对照，不是硬门槛）。
+def _build_star50_context(materiality: dict = None) -> str:
+    """构造注入 prompt 的科创50 研判口径（2026-12 拆墙：不再注入旧规则粗筛分/事件类型/二级信息摘录）。
 
-    不做个股映射：只给指数口径、规则分对照与要不要给幅度的引导；
-    2026-12 LLM 主导：重大性以 LLM materiality_view 为准（规则词表/阈值只做缺视图兜底与 trace 对照），
-    达门槛时须在 key_terms/key_numbers 里标出从原文挑的关键实体与关键数字及分量理由。
+    重大性、事件分类、影响面全部由 LLM 语义字段独立判断（materiality_view + event_type）；
+    系统只给指数口径、影响面传导档位语义与输出纪律。materiality 参数仅为旧调用兼容保留。
     """
-    from financial_rag.judge.judgment import (
-        load_star50, MATERIALITY_THRESHOLD, transmission_factor)
+    from financial_rag.judge.judgment import load_star50
 
     meta = load_star50()["meta"]
-    factor = transmission_factor(materiality.get("event_type", "other"), materiality)
-    info_tiers = materiality.get("info_tiers") or {}
-    tier2_refs = info_tiers.get("tier2_reference") or []
-    tier2_keys = info_tiers.get("tier2_metric_keys") or []
     lines = [
         f"指数：{meta.get('index_name', '科创50')}（{meta.get('index_code', '000688.SH')}）",
         "口径：只看指数这一个指标，不做个股映射（不列成分股、不给个股权重与幅度）",
-        f"传导分档：{factor}（板块级事件 1.0 / 量化分≥10 或行业级措辞 0.8 / 其余 0.5）",
-    ]
-    if tier2_refs or tier2_keys:
-        ref = "；".join(s[:80] for s in tier2_refs[:2])
-        if tier2_keys:
-            ref += ("；" if ref else "") + "行情类指标：" + "/".join(str(k) for k in tier2_keys[:3])
-        lines.append(
-            "信息分级：二级信息（盘面行情，仅作情绪/是否已提前定价参考，"
-            "不得作方向/强度/量化依据）：" + ref)
-    lines += [
-        f"重大性旧规则粗筛参考：{materiality['score']} 分（门槛 {materiality.get('threshold', MATERIALITY_THRESHOLD)}），"
-        f"事件类型「{materiality['event_label']}」→ 仅作对照，不是门槛（以你的 materiality_view 为准）："
-        + ("旧规则粗筛已过门槛；请按自己的独立判断给 verdict_grade、star50_impact 与 materiality_view"
-           if materiality["is_material"] else
-           "旧规则粗筛未过门槛，但重大性由你主导：判断达到门槛时 materiality_view 给 is_material=true、"
-           "confidence=high 并写明可复核的事实依据 basis，系统按你的判断放行；"
-           "判未达门槛时 star50_impact 输出 null，只做方向与简析"),
+        "重大性：由你的 materiality_view 独立语义判断（is_material/confidence/impact_scope/basis/key_terms/key_numbers），"
+        "系统不再用关键词词表或规则分做门槛（旧规则分越宽松/未过门槛均不构成放行依据）",
+        "影响面传导分档（由 materiality_view.impact_scope 语义决定）：sector=影响整个科创板/产业链（传导 1.0）／"
+        "industry=影响细分赛道供需（0.8）／company=主要影响单一公司（0.5）；"
+        "confidence 决定幅度强度与区间不确定度（high/medium/low）",
+        "幅度纪律：materiality_view.is_material=true 时才给 star50_impact 幅度区间；"
+        "判未达门槛时 star50_impact 输出 null，只做方向与简析，禁止硬凑数字",
         "无论是否重大，有真实可期的事件才给 next_node（只给相对窗口，禁止绝对日期）；"
         "没有则输出 null，禁止把验证窗口包装成节点事件",
     ]

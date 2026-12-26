@@ -54,8 +54,15 @@ def record_news_verdict(
     # 重大性硬门槛：只复盘大节点，小新闻不往台账里灌水
     materiality = result.get("materiality") or {}
     if materiality and not materiality.get("is_material"):
-        reason = (f"未达重大性门槛（{materiality.get('score')} < "
-                  f"{materiality.get('threshold')}），只做大节点复盘")
+        if materiality.get("score") is not None:
+            reason = (f"未达重大性门槛（{materiality.get('score')} < "
+                      f"{materiality.get('threshold')}），只做大节点复盘")
+        else:
+            # llm_primary 纯语义口径：无规则分，展示 LLM 重大性置信度与依据
+            conf = materiality.get("confidence") or "unknown"
+            basis = (materiality.get("basis") or "").strip()[:80]
+            detail = f"，{basis}" if basis else ""
+            reason = f"未达重大性门槛（LLM 重大性置信度 {conf}{detail}），只做大节点复盘"
         out = {"skipped": True, "reason": reason}
         # 拦截≠正确：记入拦截观察簿，到期用科创50真实行情检验是否误杀
         try:

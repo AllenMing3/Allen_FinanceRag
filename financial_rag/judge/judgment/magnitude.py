@@ -91,7 +91,11 @@ def rule_magnitude(event_type: str, verdict: str, materiality: dict,
     """
     lo, hi = EVENT_TYPES.get(event_type, EVENT_TYPES["other"])[2]
     mid = (lo + hi) / 2.0
-    intensity = 0.6 + 0.7 * (materiality.get("score", 0) / 100.0)
+    # llm_primary 语义口径用 intensity_score（confidence → 强度分）；rule_only 无该字段时回落 score
+    strength = materiality.get("intensity_score")
+    if strength is None:
+        strength = materiality.get("score", 0)
+    intensity = 0.6 + 0.7 * (strength / 100.0)
     factor = transmission_factor(event_type, materiality)
     grade_factor = _GRADE_MAG_FACTOR.get(grade, 1.0)
     u = max(0.0, min(1.0, uncertainty))

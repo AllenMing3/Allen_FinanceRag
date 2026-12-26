@@ -47,6 +47,9 @@ class _StubCaller:
         pass
 
     def call_json(self, user, **kwargs):
+        # 事件预分类（轻量小调用）：短路返回，不占用研判调用序列、不计 prompts/json_calls
+        if "金融新闻事件分类器" in (kwargs.get("system") or ""):
+            return {"event_type": "other"}
         _StubCaller.prompts.append(user)
         _StubCaller.json_calls += 1
         if self.json_error:
@@ -358,12 +361,15 @@ class TestVerdictGrade:
         assert not any("verdict_grade" in w
                        for w in r["assessment_stats"]["validation_warnings"])
 
-    def test_grade_mismatch_materiality_warns(self, stub_caller):
+    def test_no_rule_anchor_warning_after_wall_removal(self, stub_caller):
+        """2026-12 拆墙：不再有「规则锚点不一致」告警（无 materiality_view 时诚实降级仅留日志）。"""
         stub_caller.json_results = [_valid_data(verdict_grade="major")]
         r = svc.analyze_news_text("某公司宣布例行合作。", llm=object(),
                                   retriever=None, kb_built=False)
-        assert any("强度分层与规则锚点不一致" in w
-                   for w in r["assessment_stats"]["validation_warnings"])
+        assert r["materiality"]["is_material"] is False
+        assert r["judgment_trace"]["decision"]["source"] == "llm_missing_view"
+        assert not any("规则锚点" in w
+                       for w in r["assessment_stats"]["validation_warnings"])
 
     def test_parse_grade_labels(self):
         pg = svc._parse_verdict_grade
@@ -391,3 +397,40 @@ class TestVerdictGrade:
     def test_heuristic_neutral_no_grade(self):
         a, s = svc._heuristic_assessment("例行公告", "新闻", {}, {})
         assert a == "neutral" and "verdict_grade" not in s
+
+
+# ======================================================================
+# 语义语境 + 影响面：拆墙后不再用词表扫原文
+# ======================================================================
+
+class TestSemanticContextAndScope:
+    """语境未落地改由 news_meta 语义字段判定；impact_scope 进 materiality_view 契约。"""
+
+    def test_rumor_news_meta_triggers_unconfirmed_warnings(self):
+        data = _valid_data(confidence="high", verdict_grade="major",
+                           news_meta={"freshness": "rumor", "claim_type": "rumor"})
+        _, warns = svc._validate_assessment(data, _NEWS_TEXT)
+        assert any("未正式落地语境" in w for w in warns)
+
+    def test_plain_speculative_words_no_longer_wordlist_unconfirmed(self):
+        """原文含「传闻/拟议」等词但 news_meta 未标 rumor/expectation → 不触发语境警告。"""
+        data = _valid_data(confidence="high", verdict_grade="major",
+                           news_meta={"freshness": "new", "source_grade": "media",
+                                      "claim_type": "fact"})
+        _, warns = svc._validate_assessment(data, "传闻公司拟议合作。" + _NEWS_TEXT)
+        assert not any("未正式落地语境" in w for w in warns)
+
+    def test_materiality_view_impact_scope_normalized(self):
+        data = _valid_data(materiality_view={
+            "is_material": True, "confidence": "high", "impact_scope": "SECTOR",
+            "basis": "政策覆盖全板块", "key_terms": [], "key_numbers": []})
+        svc._validate_assessment(data, _NEWS_TEXT)
+        assert data["materiality_view"]["impact_scope"] == "sector"
+
+    def test_materiality_view_invalid_scope_falls_back_unknown(self):
+        data = _valid_data(materiality_view={
+            "is_material": False, "confidence": "low", "impact_scope": "galaxy",
+            "basis": "", "key_terms": [], "key_numbers": []})
+        _, warns = svc._validate_assessment(data, _NEWS_TEXT)
+        assert data["materiality_view"]["impact_scope"] == "unknown"
+        assert any("impact_scope" in w for w in warns)

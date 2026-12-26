@@ -26,8 +26,16 @@ from financial_rag.prompts.domain import NEWS_ASSESSMENT_SYSTEM
 
 pytestmark = pytest.mark.unit
 
-_MAT = {"score": 45}  # 政策板块级裸命中过门槛口径
+_MAT = {"score": 45}  # 规则侧裸口径（rule_only / rule_magnitude 直接调用）
 _CENTER = 1.65 * (0.6 + 0.7 * 0.45)  # policy 基线 mid × 强度系数（传导满档 1.0）
+
+
+def _view(**over):
+    """llm_primary 主链路必需输入：LLM 独立重大性语义视图（2026-12 拆墙）。"""
+    v = {"is_material": True, "confidence": "high", "impact_scope": "sector",
+         "basis": "板块级硬事实，影响全产业链"}
+    v.update(over)
+    return v
 
 
 def _mid(r):
@@ -84,7 +92,8 @@ class TestSynthesizeGradeSeparation:
 
         def run(grade):
             structured = {"verdict": "bullish", "verdict_grade": grade,
-                          "event_type": "policy_regulation"}
+                          "event_type": "policy_regulation",
+                          "materiality_view": _view()}
             out = judgment.synthesize(text, structured, "bullish", "high")
             assert out["star50_impact"] is not None  # 板块级政策裸命中过门槛
             return out
@@ -130,6 +139,7 @@ class TestTerminalWindowAnchoring:
         def run(days):
             structured = {"verdict": "bullish", "verdict_grade": "moderate",
                           "event_type": "policy_regulation",
+                          "materiality_view": _view(),
                           "fermentation": {"horizon_days": days}}
             out = judgment.synthesize(text, structured, "bullish", "high")
             assert out["star50_impact"] is not None
@@ -150,7 +160,8 @@ class TestTerminalWindowAnchoring:
         """终局天数缺失 → 回落固定 30 自然日（2026-12 用户拍板），不静默当短期窗。"""
         text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
         out = judgment.synthesize(text, {"verdict": "bullish", "verdict_grade": "moderate",
-                                        "event_type": "policy_regulation"},
+                                        "event_type": "policy_regulation",
+                                        "materiality_view": _view()},
                                   "bullish", "high")
         m = out["judgment_trace"]["magnitude"]
         assert m["terminal_days"] == 30 and m["window_factor"] == pytest.approx(2.07, abs=0.001)
@@ -167,35 +178,72 @@ class TestPromptMagnitudeGuidance:
 
 
 class TestLLMPrimaryDecisionConsistency:
-    """llm_primary 决策口径回归锁（2026-12 review M1/M2）：
-    - 无 materiality_view 时回落规则口径：规则判重大为底线，LLM 改写事件仅留痕不 down-flip
-    - gate_mismatch.final_* 与最终结论（materiality / decision.final）一致，LLM 提议值另存 llm_event_*
+    """llm_primary 纯语义决策口径回归锁（2026-12 拆墙）：
+    - 无 materiality_view：诚实降级不做重大性放行（无幅度），不回落规则词表
+    - 有 view：is_material/confidence/impact_scope 驱动决策、传导与幅度；gate_mismatch 恒 None
+    - rule_only 仅作无 LLM 离线降级（词表仅此路径使用）
     """
 
     text = "国务院发布人工智能产业新政，部署全产业链补贴与试点。"
 
-    def test_no_view_keeps_rule_floor_not_down_flip(self):
+    def test_no_view_honest_degrade_no_rule_fallback(self):
         out = judgment.synthesize(
             self.text, {"event_type": "other"}, "bullish", "high", policy="llm_primary")
-        mat, gm = out["materiality"], out["judgment_trace"]["gate_mismatch"]
-        assert mat["is_material"] is True
-        assert mat["event_type"] == "policy_regulation"
-        assert gm["resolution"] == "rule_floor"
-        assert gm["final_event"] == "policy_regulation" and gm["final_material"] is True
-        assert gm["llm_event"] == "other" and gm["llm_event_material"] is False
+        mat, trace = out["materiality"], out["judgment_trace"]
+        assert mat["is_material"] is False
+        assert mat["decided_by"] == "llm_primary"
+        assert mat["impact_scope"] == "unknown"
+        assert mat["intensity_score"] == 0
+        assert out["star50_impact"] is None
+        assert trace["decision"]["source"] == "llm_missing_view"
+        assert trace["gate_mismatch"] is None
+        assert any("materiality_view" in r for r in mat["reasons"])
 
-    def test_view_not_material_overrides_and_final_consistent(self):
+    def test_view_drives_materiality_scope_and_magnitude(self):
         structured = {
-            "event_type": "other",
-            "materiality_view": {"is_material": False, "confidence": "low", "basis": "仅例行表态"},
+            "event_type": "policy_regulation",
+            "materiality_view": _view(is_material=True, confidence="medium",
+                                      impact_scope="industry", basis="板块政策"),
         }
         out = judgment.synthesize(self.text, structured, "bullish", "high", policy="llm_primary")
-        mat, gm = out["materiality"], out["judgment_trace"]["gate_mismatch"]
+        mat, trace = out["materiality"], out["judgment_trace"]
+        assert mat["is_material"] is True
+        assert mat["decided_by"] == "llm_primary"
+        assert mat["confidence"] == "medium"
+        assert mat["impact_scope"] == "industry"
+        assert mat["intensity_score"] == 60          # calibration 语义口径（medium=60）
+        assert "score" not in mat and "threshold" not in mat
+        assert trace["gate_mismatch"] is None
+        assert trace["decision"]["source"] == "llm_primary"
+        assert trace["decision"]["final"]["is_material"] is True
+        assert trace["decision"]["final"]["impact_scope"] == "industry"
+        assert trace["transmission_factor"] == pytest.approx(0.8)   # industry → 0.8
+        assert out["star50_impact"] is not None
+        assert trace["event"]["source"] == "llm"
+
+    def test_view_not_material_no_magnitude(self):
+        structured = {
+            "event_type": "other",
+            "materiality_view": {"is_material": False, "confidence": "low",
+                                 "impact_scope": "company", "basis": "仅例行表态"},
+        }
+        out = judgment.synthesize(self.text, structured, "bullish", "high", policy="llm_primary")
+        mat, trace = out["materiality"], out["judgment_trace"]
         assert mat["is_material"] is False
-        assert gm["resolution"] == "llm_primary"
-        assert gm["final_material"] == mat["is_material"] is False
-        assert gm["final_event"] == mat["event_type"]
-        assert out["judgment_trace"]["decision"]["final"]["is_material"] == gm["final_material"]
+        assert out["star50_impact"] is None
+        assert trace["magnitude"]["skipped"] is True
+        assert trace["gate_mismatch"] is None
+        assert trace["decision"]["final"]["is_material"] is False
+        assert trace["decision"]["final"]["event_type"] == "other"
+
+    def test_rule_only_offline_degradation_still_works(self):
+        """无 LLM 离线降级：词表只在此路径使用，规则门槛照常出幅度。"""
+        out = judgment.synthesize(self.text, {"verdict": "bullish"}, "bullish", "high",
+                                  policy="rule_only")
+        assert out["materiality"]["is_material"] is True
+        assert out["materiality"]["decided_by"] == "rule"
+        assert out["star50_impact"] is not None
+        assert out["judgment_trace"]["decision"]["policy"] == "rule_only"
 
 
 class TestMarketTermDecomposition:
@@ -205,7 +253,8 @@ class TestMarketTermDecomposition:
 
     def _run(self, regime):
         structured = {"verdict": "bullish", "verdict_grade": "moderate",
-                      "event_type": "policy_regulation"}
+                      "event_type": "policy_regulation",
+                      "materiality_view": _view()}
         out = judgment.synthesize(self.text, structured, "bullish", "high",
                                   market_regime=regime)
         assert out["star50_impact"] is not None
@@ -284,7 +333,8 @@ class TestRegionFactor:
 
     def test_synthesize_scales_and_traces(self):
         structured = {"verdict": "bullish", "verdict_grade": "moderate",
-                      "event_type": "policy_regulation"}
+                      "event_type": "policy_regulation",
+                      "materiality_view": _view()}
         dom = judgment.synthesize(self.text, structured, "bullish", "high",
                                   source_region="domestic")
         assert dom["judgment_trace"]["magnitude"]["region_factor"] == 0.65
@@ -313,7 +363,8 @@ class TestTurnoverFactor:
                "sustained_days": 5, "sustained_ratio_pct": -17.8}
         for verdict in ("bullish", "bearish"):
             structured = {"verdict": verdict, "verdict_grade": "major",
-                          "event_type": "policy_regulation"}
+                          "event_type": "policy_regulation",
+                          "materiality_view": _view()}
             base = judgment.synthesize(self.text, structured, verdict, "high")
             out = judgment.synthesize(self.text, structured, verdict, "high",
                                       market_turnover=low)
