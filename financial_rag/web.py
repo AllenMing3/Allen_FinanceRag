@@ -43,7 +43,7 @@ def _background_init():
 
 
 def _market_sync_worker():
-    """行情自动同步：启动补录一次 + 交易日收盘后（>=15:05）自动同步（腾讯公开日线）。
+    """行情自动同步：启动补录一次 + 交易日收盘后（>=15:05）自动同步（同花顺官方金融数据）。
 
     只在已收盘时采信当日 bar（见 market_sync._cutoff_date），盘中只补历史；
     服务未运行期间缺的日子下次启动补录。失败只记日志不阻断服务。
@@ -75,7 +75,7 @@ async def lifespan(app: FastAPI):
     # Start init in background thread on startup
     t = threading.Thread(target=_background_init, daemon=True)
     t.start()
-    # 行情自动同步（启动补录 + 每交易日收盘后自动拉腾讯日线）；MARKET_AUTO_SYNC=0 可关
+    # 行情自动同步（启动补录 + 每交易日收盘后自动拉同花顺日线）；MARKET_AUTO_SYNC=0 可关
     if os.getenv("MARKET_AUTO_SYNC", "1") != "0":
         threading.Thread(target=_market_sync_worker, name="market-sync", daemon=True).start()
     logger.info("[Startup] Server ready, background init running...")

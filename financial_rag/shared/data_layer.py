@@ -135,7 +135,7 @@ FLOW_MAP = [
              "date 与 close/amount 必填，非法行跳过不伪造；登记后指数与成交额转 user_feed"},
     {"id": "sync_market_feed", "name": "行情自动同步", "trigger": "服务启动补录 / 交易日收盘后自动（15:05 起）/ 数据层「自动同步最新」",
      "writes_to": ["market_feed"],
-     "note": "market_sync：腾讯公开日线（指数 OHLCV + 成交额）→ append_* 按日期 upsert；"
+     "note": "market_sync：同花顺官方金融数据（指数/ETF OHLCV + 成交额）→ append_* 按日期 upsert；"
              "只写已收盘交易日（不采盘中半截 bar），未变化行不重写；MARKET_AUTO_SYNC=0 可关"},
 ]
 

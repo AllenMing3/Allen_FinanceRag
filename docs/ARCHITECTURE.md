@@ -78,7 +78,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 │ ② judge/      判别涨跌幅：analysis*（编排/契约/LLM评估/规则兜底）│
 │               + judgment/（重大性·幅度·融合·操作节奏）+ intercept │
 │ ③ chart/      出图供数：market（指数日线/成交额/日历/状态）       │
-│               + market_sync（腾讯日线自动同步）                   │
+│               + market_sync（同花顺日线自动同步）               │
 │ ④ evidence/   依据：analysis_context（历史佐证/基率/前情/环境）   │
 │               + context_builder（grounding 组装）+ persistence（KB）│
 │ ⑤ review/     复盘回流：verdict（台账/到期/裁决/统计/历史回流）   │
@@ -102,7 +102,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `pick_news/` | ① 筛选新闻：`hot_news.py`（今日热门四条：抓取 → 市场表现噪声过滤 → 分类 → 2×2 选槽）· `rss_fetcher.py`（权威快讯直连：新浪 7×24 / 金十 / 财联社电报·华尔街见闻聚合 + AI/科技媒体 RSS + 东方财富搜索） |
 | `eval/` | 评测资产：`golden/hot_news_boundary.json`（热门四条边界样本集）· `hot_news_eval.py`（离线对照评分：过滤层 + LLM 分类字段/灰区） |
 | `judge/` | ② 判别涨跌幅：`analysis.py`（研判编排入口）· `assessment.py`（LLM 评判）· `assessment_fallback.py`（规则兜底）· `analysis_contract.py`（输出契约）· `judgment/`（重大性 / 幅度 / 融合 / 操作节奏）· `intercept.py`（拦截观察簿） |
-| `chart/` | ③ 出图（后端作图供数）：`market.py`（指数日线 + 两市成交额 + 交易日历 + 状态）· `market_sync.py`（腾讯日线同步）；供 `GET /api/market/index` → graph.js / az_trend.js |
+| `chart/` | ③ 出图（后端作图供数）：`market.py`（指数日线 + 两市成交额 + 交易日历 + 状态）· `market_sync.py`（同花顺日线同步）；供 `GET /api/market/index` → graph.js / az_trend.js |
 | `evidence/` | ④ 依据：`analysis_context.py`（历史同类 / 基率 / 在途前情 / 市场环境 + `build_full_analysis_text`）· `context_builder.py`（证据 grounding 组装）· `persistence.py`（KB 存储） |
 | `review/` | ⑤ 复盘回流：`verdict.py`（建档 / 到期 / 裁决 / 统计 / 事件链 + 历史回流 `find_similar_verdicts` / `base_rate` / `find_active_related`） |
 | `shared/` | 共享资产与支撑：`lexicon.py`（语义词表）· `calibration.py`（数值口径）· `conversation.py`（追问会话）· `data_layer.py`（数据层只读巡检） |
@@ -141,7 +141,7 @@ graph TD
         LEDGER[("review/verdict<br/>研判台账")]
         ICEPT[("judge/intercept<br/>拦截观察簿")]
         MARKET[("chart/market<br/>行情 feed")]
-        SYNC["chart/market_sync<br/>腾讯日线自动同步"]
+        SYNC["chart/market_sync<br/>同花顺日线自动同步"]
         HOT["pick_news/hot_news<br/>热门四条"]
         LLM["DeepSeek API"]
         GUARD["ReliabilityService<br/>L1-L4 护栏"]
@@ -282,7 +282,7 @@ graph TD
 
 - `compute_due(created_at, window, calendar, max_days)`：`calendar` 精确加天数；`trading` 用交易日历（`market.trading_calendar`，指数 K 线行反推）数真实交易日；`user_feed` 覆盖到期日 → 精确；mock 日历 / 无日历 → `ceil(days*7/5)+1` 近似 + `due_is_estimate` 标记。`max_days` 默认 60（过程观察窗），终局窗传 `_TERMINAL_MAX_DAYS`（固定 30）。
 - 行情来源：`chart/market.py` 用户每日 feed → mock 兜底，显式标 `data_source`。feed 文件 `data/market/market_daily.json`（指数 OHLCV + 两市成交额，按日期 upsert）。
-- 自动同步：`chart/market_sync.py` 用腾讯公开日线（`newfqkline`，无需 token）抓指数 OHLCV + 两市成交额（上证指数 + 深证综指成交额之和）→ `append_index_rows` / `append_turnover_rows` 写入同一 feed；`web.py` 后台线程启动补录 + 每 5 分钟轮询（交易日 15:05 后每日同步一次；`MARKET_AUTO_SYNC=0` 可关）；另有 `POST /api/market-feed/sync` 与 `python -m financial_rag.chart.market_sync`。盘中不采今天半截 bar、未变化行不重写。
+- 自动同步：`chart/market_sync.py` 用同花顺官方金融数据 API（`fuyao.aicubes.cn`，需 `HITHINK_FINANCE_API_KEY`）抓指数/ETF 日线 + 两市成交额（上证指数 + 深证综指成交额之和；volume 股÷100→手、turnover→amount 元）→ `append_index_rows` / `append_turnover_rows` 写入同一 feed；`web.py` 后台线程启动补录 + 每 5 分钟轮询（交易日 15:05 后每日同步一次；`MARKET_AUTO_SYNC=0` 可关）；另有 `POST /api/market-feed/sync` 与 `python -m financial_rag.chart.market_sync`。盘中不采今天半截 bar、未变化行不重写。
 - `POST /api/verdicts/{id}/price-ref` → `fetch_verdict_price_ref`（`phase=reaction|fermentation`）补到期行情快照。
 - `POST /api/verdicts/{id}/window` → `update_window(target=observation|terminal)`：缺省按条目口径，终局窗固定自然日、固定 30 天，留 `original_fermentation` 作证；人工裁决拒改；机器收集裁决改窗即作废待重收。
 - `POST /api/verdicts/auto-adjudicate` → `auto_adjudicate_verdicts`：到期未裁决自动补当前口径行情 + 自动收集机器裁决（同步 def 进线程池）。
@@ -357,7 +357,7 @@ graph TD
 | `data_router` | `GET /api/data-layer` | 数据层全景（存储归属 / 数据流 / 元数据覆盖率，严格只读） |
 | | `GET /api/market/index` | 指数点位序列 + 交易日历（只读，供时间线） |
 | | `POST /api/market-feed` | 行情每日登记（指数 OHLCV + 两市成交额，按日期 upsert） |
-| | `POST /api/market-feed/sync` | 腾讯公开日线自动同步最近交易日 |
+| | `POST /api/market-feed/sync` | 同花顺官方金融数据自动同步最近交易日 |
 | `kb_router` | `GET /api/kb/status` | 知识库状态（顶栏 / 概览） |
 | | `GET /api/kb/history` | 历史存量学习记录（前端已不消费，保留兼容） |
 
@@ -460,7 +460,7 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 ### 7.4 `chart/market.py` · `market_sync.py`
 
 - `market.py`：指数行情 + 两市成交额，用户每日 feed → mock 兜底，显式标 `data_source`；交易日历由 K 线行反推；`market_environment` 产出 regime 分档 / turnover / index_volume / external 供研判增强。
-- `market_sync.py`：腾讯公开日线自动同步（`newfqkline`）——只写已收盘交易日、未变化不重写、失败不阻断服务。当前限制：Tushare 全接口无权限，东财公开源连续请求即限流，腾讯源非实时。
+- `market_sync.py`：同花顺官方金融数据自动同步（`fuyao.aicubes.cn`；指数走 `/api/a-share-index/prices/historical`，ETF 走 `/api/fund/market/historical`；需 `HITHINK_FINANCE_API_KEY`）——只写已收盘交易日、未变化不重写、失败不阻断服务。当前限制：Tushare 全接口无权限，同花顺指数历史仅近 5 年、无分钟 K；源非实时。
 
 ### 7.5 `pick_news/hot_news.py` · `shared/lexicon.py` · `shared/calibration.py`
 
@@ -544,6 +544,7 @@ python -m financial_rag.main web          # http://127.0.0.1:8000（默认命令
 | `LLM_MODEL` | `deepseek-flash` | 主模型 |
 | `LLM_BASE_URL` | `https://api.deepseek.com` | DeepSeek 兼容端点基址 |
 | `TUSHARE_TOKEN` | 空 | Tushare Token（无权限自动回落 mock） |
+| `HITHINK_FINANCE_API_KEY` | 空 | 同花顺金融数据 API Key（指数日线自动同步；无 Key 时同步显式失败、feed 不受影响） |
 | `MOCK_MODE` | `false` | 数据源 API 全面 mock（LLM 不 mock） |
 | `MARKET_AUTO_SYNC` | `1` | `0` 关闭行情自动同步线程 |
 | `PHOENIX_ENABLED` / `PHOENIX_ENDPOINT` / `PHOENIX_PROJECT` | `false` / `http://localhost:6006` / `financial-rag` | 可观测性（默认关闭） |
@@ -571,7 +572,7 @@ pytest -m critical -q                     # P0 命脉快跑（重要性维度，
 ## 11. 已知限制与后续路线
 
 ### P0 — 影响研判闭环正确性
-1. **真实行情源已接入自动同步，但非实时源**：腾讯公开日线经 `market_sync` 写入 feed；Tushare 全接口无权限，东财公开源连续请求即限流不可依赖。盘中不采今日半截 bar。
+1. **真实行情源已接入自动同步，但非实时源**：同花顺官方金融数据（指数日线 + 两市成交额）经 `market_sync` 写入 feed（需 `HITHINK_FINANCE_API_KEY`；指数历史仅近 5 年）；Tushare 全接口无权限。盘中不采今日半截 bar。
 2. **终局口径全是经验初值、无实测校准**：窗口系数 `sqrt(d/7)` 封顶 3.0、`p_big_move` 阈值 3%、终局窗固定 30 天。台账终局样本积累中，样本充足后再实证校准；局限已写进 `magnitude_basis` 与前端卡片。
 3. **操作节奏参考卡口径未同步**（`judge/judgment/action.py`）：关注窗口 / 兑现条件 / 离场条件仍锚短期验证窗，与终局结算口径冲突；且 `star50_impact.horizon_days` 现在是终局天数，`verification` 缺失时会回落成终局窗天数（30）却标成验证窗。
 

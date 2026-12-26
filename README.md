@@ -47,7 +47,7 @@
 - **拦截不等于正确**：被重大性门槛拦下的新闻全部留档（拦截分数 / 原因 / 决策全貌），拦截日起 30 自然日窗口用科创50真实行情检验（|累计涨跌| ≥ 3% 标「疑似误杀」）；只读真实行情 feed，无 feed 诚实标缺席，用来找出「当时被拦、实际影响巨大」的信号。
 - **下一个节点只给相对窗口**（N 个交易日 / 自然日后 + 届时判据），不给未经日历核实的绝对日期；没有真实可期事件就留空。
 - **防幻觉在后台恒跑**：L1-L4 确定性规则（来源 / 数值 / 引用 / 结构，零 LLM、毫秒级、全软错不阻断）。新闻解读页不展示可信度分数（易误导），校验照常进行。
-- **行情数据**：腾讯公开日线自动同步（服务启动补录 + 交易日 15:05 后，只写已收盘交易日）→ 数据层可手填兜底或修正 → mock 兜底；全程显式标 `data_source`，非实时源。
+- **行情数据**：同花顺官方金融数据（指数日线 + 两市成交额）自动同步（服务启动补录 + 交易日 15:05 后，只写已收盘交易日）→ 数据层可手填兜底或修正 → mock 兜底；全程显式标 `data_source`，非实时源。
 - **口径分列不混算**：旧台账条目保留原短期窗口径（`reaction_v1`），新条目走终局口径（`terminal`）；统计按口径分列，不迁移、不改写、不跨口径混算。
 
 ## 快速开始
@@ -85,6 +85,7 @@ python -m financial_rag.web                 # 等价启动入口
 | `LLM_MODEL` | 主模型，默认 `deepseek-flash`（可选 `deepseek-v4-pro`） |
 | `LLM_BASE_URL` | API 地址，默认 `https://api.deepseek.com`（中转平台可覆盖） |
 | `TUSHARE_TOKEN` | 可选（K 线工具用；无 Token / 无权限自动回落模拟数据并显式标注） |
+| `HITHINK_FINANCE_API_KEY` | 同花顺金融数据 API Key（指数日线自动同步用，https://fuyao.aicubes.cn/admin/ 申请；无 Key 时自动同步显式失败，feed 已有数据不受影响） |
 | `MOCK_MODE` | `true` 时数据源 API 返回模拟数据；LLM 不 mock |
 | `MARKET_AUTO_SYNC` | `0` 关闭行情自动同步线程（默认开启） |
 | `PHOENIX_ENABLED` 等 | 可选可观测性（默认关闭，Phoenix 隔离在独立 `.venv-obs`） |
@@ -140,7 +141,7 @@ AgentOrchestrator · 深度分析主线固定 Analysis(news) → Scoring
 | 后端 | FastAPI + uvicorn；重端点同步 def 进线程池，orchestrator 每请求新建 |
 | 前端 | Vue 3 CDN + 原生 JS ES Modules（13 个模块，含 chain.js / az_trend.js，无构建步骤）+ 暗色主题 |
 | LLM | DeepSeek 官方 API（默认 `deepseek-flash`，`LLM_MODEL` 可覆盖；OpenAI 兼容 Chat Completions，含 function calling） |
-| 行情与新闻源 | 腾讯公开日线（自动同步，非实时）· 量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News（热门四选 RSS）· Tushare（无权限自动回落） |
+| 行情与新闻源 | 同花顺官方金融数据（指数日线自动同步，非实时）· 量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News（热门四选 RSS）· Tushare（无权限自动回落） |
 | 可观测性（可选，默认关闭） | Arize Phoenix（OpenInference / OTel，独立 `.venv-obs` + OTLP 外推） |
 | 依赖管理 | uv + `pyproject.toml`（单一真相源）+ `uv.lock`（可复现） |
 

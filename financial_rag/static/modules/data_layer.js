@@ -125,7 +125,7 @@ export const DataLayerPanel = {
       }
       saving.value = false;
     }
-    // 自动同步：后端从腾讯公开日线拉最近交易日（指数 + 两市成交额），只写已收盘交易日
+    // 自动同步：后端从同花顺官方金融数据拉最近交易日（指数 + 两市成交额），只写已收盘交易日
     async function syncFeed() {
       syncing.value = true;
       try {
@@ -175,10 +175,10 @@ export const DataLayerPanel = {
         <label class="dl-feed-field"><span>科创50成交量</span><input class="input" type="number" step="1" v-model="feedForm.volume" placeholder="可选，如 16921513" /></label>
         <label class="dl-feed-field"><span>两市成交额（亿）</span><input class="input" type="number" step="1" v-model="feedForm.turnover" placeholder="如 14200" /></label>
         <button class="btn btn-primary btn-xs" :disabled="saving" @click="submitFeed">{{ saving ? '⏳ 写入中...' : '登记这一天' }}</button>
-        <button class="btn btn-secondary btn-xs" :disabled="syncing" @click="syncFeed" title="从腾讯公开日线拉最近交易日：feed 已登记的全部指数 OHLCV + 两市成交额">{{ syncing ? '⏳ 同步中...' : '⬇ 自动同步最新' }}</button>
+        <button class="btn btn-secondary btn-xs" :disabled="syncing" @click="syncFeed" title="从同花顺官方金融数据拉最近交易日：feed 已登记的全部指数 OHLCV + 两市成交额">{{ syncing ? '⏳ 同步中...' : '⬇ 自动同步最新' }}</button>
       </div>
       <div class="dl-feed-note">
-        收盘必填；开/高/低留空则用收盘补齐，不伪造。同一天重复登记是更新而非新增。成交额只有登记了真实值才注入研判的流动性背景，否则回落模拟数据且不注入数字。成交量只有登记了真实值才参与研判的自身量能背景与时间线量能副图（缺省 0 = 未登记，诚实缺席）。服务启动时与交易日收盘后（15:05 起）也会自动从腾讯公开日线同步（只写已收盘交易日，未变化不重写）；手填仍可用于兜底或修正。
+        收盘必填；开/高/低留空则用收盘补齐，不伪造。同一天重复登记是更新而非新增。成交额只有登记了真实值才注入研判的流动性背景，否则回落模拟数据且不注入数字。成交量只有登记了真实值才参与研判的自身量能背景与时间线量能副图（缺省 0 = 未登记，诚实缺席）。服务启动时与交易日收盘后（15:05 起）也会自动从同花顺官方金融数据同步（只写已收盘交易日，未变化不重写）；手填仍可用于兜底或修正。
         <template v-if="marketFeed"> 当前 feed：<strong>{{ liveCount(marketFeed.live) }}</strong> 行 · {{ marketFeed.live.mtime || '' }} · <code>{{ marketFeed.path }}</code></template>
       </div>
     </div>

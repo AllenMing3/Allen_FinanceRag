@@ -111,6 +111,19 @@ class TushareConfig:
 
 
 @dataclass
+class HithinkConfig:
+    """同花顺官方金融数据 API（fuyao.aicubes.cn）配置 — 指数日线自动同步用
+
+    Key 在 https://fuyao.aicubes.cn/admin/ 申请；无 Key 时自动同步显式失败，
+    feed 已有数据不受影响。
+    """
+    api_key: str = field(default_factory=lambda: os.getenv("HITHINK_FINANCE_API_KEY", ""))
+    base_url: str = field(
+        default_factory=lambda: os.getenv("HITHINK_BASE_URL", "https://fuyao.aicubes.cn")
+    )
+
+
+@dataclass
 class AppConfig:
     """应用总配置"""
     # 路径
@@ -124,6 +137,7 @@ class AppConfig:
     pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     reflection: ReflectionConfig = field(default_factory=ReflectionConfig)
     tushare: TushareConfig = field(default_factory=TushareConfig)
+    hithink: HithinkConfig = field(default_factory=HithinkConfig)
     mock: MockConfig = field(default_factory=MockConfig)
     observability: ObservabilityConfig = field(default_factory=ObservabilityConfig)
 
