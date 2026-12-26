@@ -22,7 +22,7 @@ CAPABILITY_MAP = {
         "tools": ["(无 tool；GET /api/analyze/hot-quad)"],
         "入口": "financial_rag/api/analysis_router.py (hot-quad 端点)",
         "实现": "financial_rag/pick_news/hot_news.py  ← 抓取→过滤→分类→聚类→2×2 选槽",
-        "说明": "筛选新闻主入口。市场表现噪声过滤看 hot_news._is_market_action_news；分类 prompt 在 prompts/domain.py HOT_NEWS_CLASSIFY_*；换源改 pick_news/rss_fetcher.py AI_FEEDS；词表兜底 shared/lexicon.py",
+        "说明": "筛选新闻主入口。市场表现噪声过滤看 hot_news._is_market_action_news；分类 prompt 在 prompts/hot_news.py HOT_NEWS_CLASSIFY_*；换源改 pick_news/rss_fetcher.py AI_FEEDS；词表兜底 shared/lexicon.py",
     },
     "深度分析": {
         "tools": ["analyze_news_deep"],
@@ -36,7 +36,7 @@ CAPABILITY_MAP = {
         "入口": "financial_rag/tools/analysis/verdict_tools.py",
         "实现": "financial_rag/review/verdict.py  ← 台账状态机/到期计算/命中率",
         "子模块": {
-            "验证窗口 schema": "prompts/domain.py NEWS_ASSESSMENT_SYSTEM → verification（过程观察窗 trading 3-10）+ fermentation（终局结算窗 calendar 固定 30 自然日）+ chain_relation 字段",
+            "验证窗口 schema": "prompts/assessment.py NEWS_ASSESSMENT_SYSTEM → verification（过程观察窗 trading 3-10）+ fermentation（终局结算窗 calendar 固定 30 自然日）+ chain_relation 字段",
             "窗口软校验": "judge/analysis_contract.py → _normalize_verification / _normalize_fermentation（越界 clamp，不重试）+ _normalize_chain_relation（非法丢弃）",
             "事件链": "review/verdict.py find_active_related（全量在途注入不预筛，相关性 LLM 判）→ analysis 注入 {active_events} → record 落盘 chain/chain_links（override 不自动关闭旧条目）；link_chain/unlink_chain 人工关联兜底，复盘页链组视图",
             "标的解析": "review/verdict.py resolve_target ← stocks_extended.json + STOCK_MAP",
@@ -86,11 +86,11 @@ CAPABILITY_MAP = {
         "实现": "financial_rag/core/scorer.py + ingestion_scorer.py",
         "说明": "⚠️ 当前冻结，不改动",
     },
-    "文档解析（PDF/图片）": {
-        "tools": ["parse_pdf_file", "describe_image_file"],
+    "文档解析（PDF）": {
+        "tools": ["parse_pdf_file"],
         "入口": "financial_rag/tools/extraction/document_parse_tools.py",
-        "实现": "PyMuPDF(PDF)；图片理解当前 DeepSeek 文本模型不支持（describe_image_file 降级报错）",
-        "说明": "非文本文件 → 文本。PDF用PyMuPDF本地解析；DeepSeek 仅文本 Chat，图片解析不可用",
+        "实现": "PyMuPDF(PDF)",
+        "说明": "非文本文件 → 文本。PDF 用 PyMuPDF 本地解析（不做图片/多模态）",
     },
     "LLM客户端": {
         "tools": ["(基础设施，不注册为tool)"],

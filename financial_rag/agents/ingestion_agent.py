@@ -121,7 +121,7 @@ class IngestionAgent(BaseAgent):
     # ===================== 文件摄取 =====================
 
     def _ingest_file(self, path: str) -> List[Dict]:
-        """从文件摄取 — 支持 JSONL / TXT / PDF / PNG/JPG"""
+        """从文件摄取 — 支持 JSONL / TXT / PDF"""
         documents = []
         ext = os.path.splitext(path)[1].lower()
 
@@ -133,8 +133,6 @@ class IngestionAgent(BaseAgent):
             documents = self._ingest_text(text)
         elif ext == ".pdf":
             documents = self._ingest_pdf(path)
-        elif ext in (".png", ".jpg", ".jpeg", ".webp"):
-            documents = self._ingest_image(path)
         else:
             try:
                 with open(path, "r", encoding="utf-8") as f:
@@ -172,31 +170,6 @@ class IngestionAgent(BaseAgent):
             logger.error(f"[IngestionAgent] PDF tool call failed: {path} — {e}")
             return [{"text": f"[PDF未解析] {os.path.basename(path)}",
                      "meta": {"source": path, "doc_type": "PDF文件", "error": str(e)}}]
-
-    def _ingest_image(self, path: str) -> List[Dict]:
-        """用多模态模型解析图片并走文本摄取流程（委托给 describe_image_file 工具）"""
-        try:
-            result = self.call_tool("describe_image_file", image_path=path)
-            description = result.get("description", "")
-            if not description or not description.strip():
-                error = result.get("_error", "无描述")
-                return [{"text": f"[图片未解析] {os.path.basename(path)}: {error}",
-                         "meta": {"source": path, "doc_type": "图片", "parse_type": "image"}}]
-
-            # 图片描述走标准文本摄取（清洗 + 分类 + 元数据抽取）
-            docs = self._ingest_text(description)
-            # 补充图片元数据
-            for doc in docs:
-                doc.setdefault("meta", {})
-                doc["meta"]["source"] = doc["meta"].get("source", path)
-                doc["meta"]["parse_type"] = "image"
-                doc["meta"]["original_file"] = os.path.basename(path)
-                doc["meta"]["vision_model"] = result.get("vision_model", "")
-            return docs
-        except RuntimeError as e:
-            logger.error(f"[IngestionAgent] Image tool call failed: {path} — {e}")
-            return [{"text": f"[图片未解析] {os.path.basename(path)}",
-                     "meta": {"source": path, "doc_type": "图片", "error": str(e)}}]
 
     def _load_jsonl(self, path: str) -> List[Dict]:
         """加载 JSONL 文件，每行一个 JSON 对象"""
@@ -270,7 +243,7 @@ class IngestionAgent(BaseAgent):
     def _ingest_directory(self, dir_path: str) -> List[Dict]:
         """从目录批量摄取 — 遍历文件，按公司/季度归类"""
         documents = []
-        supported_exts = {".jsonl", ".txt", ".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+        supported_exts = {".jsonl", ".txt", ".pdf"}
         failed_files = 0
 
         for root, dirs, files in os.walk(dir_path):

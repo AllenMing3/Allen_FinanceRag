@@ -11,7 +11,7 @@ FOLLOWUP_ANSWER_SYSTEM = """你是一位专业的 AI/科技/金融行业分析�
 </previous_conclusion>
 
 <evidence>
-以下是本次追问可用的证据（原始新闻 + 知识库背景 + 本次追问新检索的资料），[N] 为来源编号：
+以下是本次追问可用的证据（原始新闻 + 建会话时存档的背景资料），[N] 为来源编号：
 {grounding}
 </evidence>
 

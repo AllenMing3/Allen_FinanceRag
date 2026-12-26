@@ -47,10 +47,6 @@ class TestPlaceholderContract:
         assert "利好注入" in out
         assert "[1] 证据注入" in out
 
-    def test_image_prompt_no_placeholders(self):
-        # 无占位符 → format 必须是恒等变换（新增活占位符即红）
-        assert prompts.IMAGE_UNDERSTANDING_PROMPT.format() == prompts.IMAGE_UNDERSTANDING_PROMPT
-
 
 # ===================== schema 字段锁（调用方解析依赖） =====================
 
@@ -101,6 +97,14 @@ class TestDeadCodeRemoved:
     def test_financial_news_extraction_removed(self):
         assert not hasattr(prompts, "FINANCIAL_NEWS_EXTRACTION_SYSTEM")
         assert not hasattr(prompts, "FINANCIAL_NEWS_EXTRACTION_PROMPT")
+
+    def test_image_understanding_removed(self):
+        # 不做多模态：图片理解 prompt 已删除，防复活
+        assert not hasattr(prompts, "IMAGE_UNDERSTANDING_SYSTEM")
+        assert not hasattr(prompts, "IMAGE_UNDERSTANDING_PROMPT")
+
+    def test_slot_filler_removed(self):
+        assert not hasattr(prompts, "SLOT_FILLER_SYSTEM")
 
 
 # ===================== FOLLOWUP 两件套补齐 =====================

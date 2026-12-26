@@ -5,7 +5,6 @@
 """
 from financial_rag.prompts.extraction import *  # noqa: F401,F403
 from financial_rag.prompts.synthesis import *  # noqa: F401,F403
-from financial_rag.prompts.image import *  # noqa: F401,F403
 from financial_rag.prompts.followup import *  # noqa: F401,F403
 from financial_rag.prompts.playbooks import *  # noqa: F401,F403
 from financial_rag.prompts.assessment import *  # noqa: F401,F403

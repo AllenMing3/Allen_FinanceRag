@@ -29,7 +29,7 @@ FinRAG — 重大新闻 → 科创50 影响研判
   - ScoringAgent     全链路评分 + 防幻觉
 
 Function Calling 工具系统（tools/ 按功能分子包）:
-  - tools/extraction/ — 抽取工具 (LLM-first + regex fallback) + PDF/图片解析
+  - tools/extraction/ — 抽取工具 (LLM-first + regex fallback) + PDF 解析
   - tools/data/ — K线获取
   - tools/analysis/ — 深度分析 / 事件影响 / 报告 / 评分 / 追问 / 研判台账
 

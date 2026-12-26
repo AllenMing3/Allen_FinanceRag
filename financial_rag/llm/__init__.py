@@ -5,7 +5,7 @@ DeepSeek LLM 客户端（OpenAI 兼容 Chat Completions）
 - LLM: deepseek-flash（默认）/ deepseek-v4-pro
 
 能力边界:
-- DeepSeek 仅提供 Chat（含 function calling），不提供 Embedding / Rerank / 联网搜索 / 图片理解
+- DeepSeek 仅提供 Chat（含 function calling），不提供 Embedding / Rerank / 联网搜索
 
 调用保护层:
 - LLMCaller: 重试 + 缓存 + 结构化 JSON + 输入校验 + 防幻觉约束

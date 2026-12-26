@@ -75,7 +75,7 @@ export const OverviewPanel = {
           <div class="agent-role">数据摄取：清洗 + 门控 + 分类 + 元数据</div>
           <div class="agent-tools">
             <span class="tool-tag">extract_document_metadata</span><span class="tool-tag">detect_document_type</span>
-            <span class="tool-tag">parse_pdf_file</span><span class="tool-tag">describe_image_file</span>
+            <span class="tool-tag">parse_pdf_file</span>
           </div>
         </div>
         <div class="agent-arrow">→</div>

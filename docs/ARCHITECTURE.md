@@ -108,7 +108,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `shared/` | 共享资产与支撑：`lexicon.py`（语义词表，主链路不参与、仅 `rule_only` 降级与热门兜底）· `calibration.py`（数值口径）· `conversation.py`（追问会话）· `data_layer.py`（数据层只读巡检） |
 | `guard/` | `service.py`（ReliabilityService 统一入口）· `reflector.py`（引擎）· `rule_layers.py`（L1-L4）· `serializer.py` |
 | `llm/` | `dashscope_client.py`（DeepSeek 客户端，沿用历史文件名）· `caller.py`（重试 / 缓存 / JSON 解析） |
-| `prompts/` | 全系统 prompt 唯一来源（`domain.py` + 门面） |
+| `prompts/` | 全系统 prompt 唯一来源（按场景拆分子模块：extraction / synthesis / followup / playbooks / assessment / hot_news；`domain.py` 为兼容薄门面） |
 | `retrievers/` | jieba 领域词典注册（dictionaries / dictionary_registry）；事件/情绪等语义词表已归 `shared/lexicon.py`；混合检索主链路已移除；证据 grounding 组装已移至 `evidence/context_builder.py` |
 | `datasources/` | 外部数据源封装：tushare_client（K 线）、mock_data（兜底）；新闻 RSS 源已移至 `pick_news/rss_fetcher.py` |
 
@@ -380,7 +380,7 @@ graph TD
 
 | Agent | 职责 | 调用的工具 |
 |-------|------|-----------|
-| IngestionAgent | 文件/文本/目录摄取，清洗 + 门控 + 分类 + 元数据 | extract_document_metadata, detect_document_type, parse_pdf_file, describe_image_file |
+| IngestionAgent | 文件/文本/目录摄取，清洗 + 门控 + 分类 + 元数据 | extract_document_metadata, detect_document_type, parse_pdf_file |
 | AnalysisAgent | 按 intent 分发 4 条工具链，渲染 Markdown | news（Web 主线）：analyze_news_deep → render_analysis_markdown；kline：analyze_kline → generate_kline_analysis；event_impact：fetch_date_events ‖ fetch_kline_context → assess_event_impact → render_analysis_markdown；report/general：extract_financial_metrics ‖ extract_entities → generate_search_queries → score_extraction_quality → synthesize_report → render_analysis_markdown |
 | ScoringAgent | 全链路评分 + 防幻觉（链末端） | evaluate_pipeline_quality ‖ check_hallucination → generate_score_report |
 
@@ -398,12 +398,12 @@ graph TD
 
 链的真实区分度只有「是否带 Ingestion」；行为差异由 `metadata.intent` 驱动 AnalysisAgent 内部分发（`_run_kline_chain` / `_run_event_chain` / `_run_deep_news_chain` / `_run_extraction_chain`）。
 
-### 6.4 工具清单（26 个 / 9 个工具模块 / 3 分类，`tools/`）
+### 6.4 工具清单（25 个 / 9 个工具模块 / 3 分类，`tools/`）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
 | analysis | 16 | analyze_news_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict, link_verdict_chain, unlink_verdict_chain |
-| data | 5 | fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file, describe_image_file |
+| data | 4 | fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file |
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 
 模块结构（`core.py` 基础设施 + `__init__.py` 门面）：
@@ -480,8 +480,8 @@ verdict 见 §4；intercept（重大性拦截观察簿）见 §4.7。
 
 ### 7.8 `llm/` · `prompts/` · `observability/`
 
-- **llm/**：`DeepSeekLLM`（`dashscope_client.py`，兼容别名 `DashScopeLLM`）+ `LLMCaller`（重试 / 缓存 / JSON 平衡括号解析）+ `hook.py`（全局单点绑定 `bind_llm` / `bound_llm`，统一调用封装 `llm_call` / `llm_json`，显式 llm 优先、无 LLM 返回 None）。主模型 `deepseek-flash`（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`；`LLM_BASE_URL` 默认 `https://api.deepseek.com`）。Chat 走 DeepSeek OpenAI 兼容端点（httpx，代码内 `enable_thinking` 默认关，请求时翻译为 `thinking: {"type": "disabled"}`，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）。DeepSeek 仅提供 Chat（含 function calling）：无 Embedding / Rerank / 联网搜索 / 图片理解；`hot_news._collect_web` 无联网能力时自动跳过，`describe_image_file` 捕获异常降级。
-- **prompts/**：全系统 LLM prompt 唯一来源，内容在 `domain.py`，`__init__.py` 门面保证 `from financial_rag.prompts import X` 不变；占位符与输出 schema 由 `tests/test_prompts_contract.py` 锁定。含 `EVENT_REASONING_FRAMEWORK` / `NEXT_NODE_PLAYBOOK` / `TERMINAL_PLAYBOOK` 三套按事件类型渲染的常识清单（常识候选非事实，禁编造日期）。
+- **llm/**：`DeepSeekLLM`（`dashscope_client.py`，兼容别名 `DashScopeLLM`）+ `LLMCaller`（重试 / 缓存 / JSON 平衡括号解析）+ `hook.py`（全局单点绑定 `bind_llm` / `bound_llm`，统一调用封装 `llm_call` / `llm_json`，显式 llm 优先、无 LLM 返回 None）。主模型 `deepseek-flash`（`LLM_MODEL` 可覆盖，主链路走 `cfg.llm.model`；`LLM_BASE_URL` 默认 `https://api.deepseek.com`）。Chat 走 DeepSeek OpenAI 兼容端点（httpx，代码内 `enable_thinking` 默认关，请求时翻译为 `thinking: {"type": "disabled"}`，防思考模型 reasoning 吃掉 max_tokens 致 JSON 截断）。DeepSeek 仅提供 Chat（含 function calling）：无 Embedding / Rerank / 联网搜索；`hot_news._collect_web` 无联网能力时自动跳过。
+- **prompts/**：全系统 LLM prompt 唯一来源，按场景拆分为同目录子模块（`extraction` / `synthesis` / `followup` / `playbooks` / `assessment` / `hot_news`），`domain.py` 为兼容薄门面，`__init__.py` 聚合导出保证 `from financial_rag.prompts import X` 不变；占位符与输出 schema 由 `tests/test_prompts_contract.py` 锁定。含 `EVENT_REASONING_FRAMEWORK` / `NEXT_NODE_PLAYBOOK` / `TERMINAL_PLAYBOOK` 三套按事件类型渲染的常识清单（常识候选非事实，禁编造日期）。
 - **observability/**：`tracing.observe_span` 收口 Phoenix/OpenInference 埋点（默认关闭走 no-op，未装 OTLP 导出器不报错）；覆盖 LLM 调用；挂载在 `core/factory.setup_environment`；Phoenix 隔离在独立 `.venv-obs`。
 
 ### 7.9 `datasources/`

@@ -29,7 +29,7 @@ NEWS_ASSESSMENT_SYSTEM = """你是专业的 AI/科技行业分析师。请对以
 
 <analysis_framework>
 按以下步骤推进：
-Step 0（信息时效与来源核验）：先看原文时间线索（何时发生：几天前/昨日/具体日期/刚刚）与消息来源层级，判断这是新发生的事件、旧事新进展，还是旧闻重炒/传闻；再看本条是否属于「存货择时投放式对冲」（媒体/公司早已掌握的利好存货不按常规节奏披露，却在重大利空时放出对冲利空、或在市场长期低迷时放出刺激市场），写进 news_meta——系统据此对旧闻/传闻/匿名信源/对冲式投放折扣幅度与置信度，并让验证窗从事件发生时起算
+Step 0（信息时效与来源核验）：先看原文时间线索（何时发生：几天前/昨日/具体日期/刚刚）与消息来源层级，判断这是新发生的事件、旧事新进展，还是旧闻重炒/传闻；再看本条是否属于「存货择时投放式对冲」（媒体/公司早已掌握的利好存货不按常规节奏披露，却在重大利空时放出对冲利空、或在市场长期低迷时放出刺激市场），写进 news_meta——系统据此对旧闻/传闻/匿名信源/对冲式投放折扣幅度与置信度，并让验证窗从事件发生时起算（回拨上限 20 天）
 Step 1（事实提取）：识别新闻核心事件和涉及的关键数据点
 Step 2（量化影响）：用具体数字量化影响（如营收增长X%、订单额X亿），不要用"显著""大幅"等模糊词
 Step 3（因果推理）：说明为什么是利好/利空/中性，建立因果链（因为X → 所以Y）；
@@ -76,7 +76,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 
 <materiality_judgment>
 哪些词、哪些数字算重大由你语义判断（不套固定词表或固定数字阈值），请在 materiality_view 中说明你的判断：
-- is_material / confidence：本条是否达到重大门槛（足以改变科创50 指数预期），以及你对此判断的把握；confidence 同时决定系统幅度强度与区间不确定度（high > medium > low）
+- is_material / confidence：本条是否达到重大门槛（足以改变科创50 指数预期），以及你对此判断的把握；confidence 是系统幅度强度与区间不确定度的主驱动（high > medium > low）——最终幅度还会叠加 verdict_grade 档位、impact_scope 传导档位、折扣与市场项，如实反映把握即可
 - impact_scope：影响面语义（sector=影响整个科创板/产业链；industry=影响细分赛道供需；company=主要影响单一公司）——系统按它决定传导档位（1.0 / 0.8 / 0.5）与传导路径文案，按事件本质判断
 - key_terms：0-4 个决定本条分量/方向的关键实体或词汇（公司名、行业名、政策/技术/产品名等），term 必须逐字出现在新闻原文里，kind 从 company/industry/policy/tech/other 中选，why 说明这个主体为什么关键（体量/影响力/是否直接牵动科创50 权重赛道）
 - key_numbers：0-4 个决定本条量级的关键数字，value 必须逐字出现在新闻原文里（含单位，不改写不换算），why 说明这个数字为什么达到重大量级（相对体量/占比/预期差/影响范围）；盘面行情涨跌幅（如"板块涨3%"）不算事件量级，不要收录
@@ -87,7 +87,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 </materiality_judgment>
 
 <news_meta_judgment>
-新闻发布不等于事件发生：先判断这条消息的时间、来源，以及是否为「存货择时投放式对冲」，写进 news_meta（系统据此对旧闻/传闻/匿名信源/对冲式投放折扣幅度与置信度，并把验证窗从事件发生时起算）：
+新闻发布不等于事件发生：先判断这条消息的时间、来源，以及是否为「存货择时投放式对冲」，写进 news_meta（系统据此对旧闻/传闻/匿名信源/对冲式投放折扣幅度与置信度，并把验证窗从事件发生时起算，回拨上限 20 天）：
 - event_time：原文里的时间线索逐字摘录（如“3天前”“昨日”“11月20日”“刚刚”）；原文没提时间线索就填空字符串，禁止编造日期
 - freshness：new=新发生的事件 / update=既有事件的新进展（跟进报道、追加细节）/ recycled=旧闻重炒（事件早已发生并发酵过，只是被重新传播）/ rumor=尚未证实的传闻
 - source_grade：primary=一手来源（官方公告/监管文件/公司公告/财报/当事方声明）/ media=媒体转述（正规媒体报道）/ anonymous=匿名或未具名信源（消息人士、知情人士、网传截图、自媒体爆料）
@@ -106,7 +106,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - 与 <verdict_grading> 确认状态一致：rumor（传闻）对应 verdict_grade 最高 minor 且 confidence 不得 high
 - 如实标注不会丢分——系统会因 recycled/rumor/anonymous/对冲式投放自动打折并把折扣写进最终依据；虚标新事件或隐瞒对冲会误导用户
 - 原文完全看不出时间与来源线索时，freshness 按事件语义保守判断（新披露的政策/业绩多为 new，复述既有数据多为 update），event_time 留空，basis 说明线索不足
-- 系统对超 20 天的旧闻会强制按 recycled 折扣，不享受新事件窗口
+- 若 event_time 显示事件发生在 20 天前却标成 new，系统会强制回落 recycled（按旧闻折扣、不享受新事件窗口）
 </news_meta_judgment>
 
 <edge_cases>
@@ -241,7 +241,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 }
 - key_signals 必须 2-4 条，severity 1=轻微 5=重大
 - materiality_view.key_terms 与 key_numbers 各 0-4 条：由你语义判断哪些词/数字真正决定本条的重大性（不套固定词表或数字阈值），term/value 必须原文逐字出现（程序逐字核验，编造或改写的会丢弃），挑不出来就空数组
-- materiality_view.confidence 是系统幅度强度与区间不确定度的唯一来源（high/medium/low，如实反映把握）；impact_scope 是传导档位的唯一来源（sector 1.0 / industry 0.8 / company 0.5），不要留空
+- materiality_view.confidence 是系统幅度强度分与区间不确定度的主驱动（high/medium/low，如实反映把握；最终幅度由系统再叠加 verdict_grade 档位、impact_scope 传导档位、地域/低量/时效来源折扣与市场项，不确定度还看 key_numbers 是否给出）；impact_scope 是传导档位的唯一来源（sector 1.0 / industry 0.8 / company 0.5），不要留空
 - verdict_grade 按 <verdict_grading> 四维判强度（影响面×数据硬度×预期差×确认状态），必须与 key_signals 的 severity 分布一致
 - risks 和 watch_next 各 1-2 条
 - verification 是过程观察窗（看市场是否即时定价）：horizon_days 为窗口长度，horizon_type 为 trading(交易日) 或 calendar(自然日)；它只作过程观察，不作为对错裁决口径
@@ -278,7 +278,7 @@ verdict 只回答方向（bullish/bearish/neutral），verdict_grade 回答强�
 - dimension=news_stated 时 evidence 必须是新闻原文逐字摘录（不改写不概括）；找不到原文依据就改用 type_norm，不要硬充 news_stated
 - event_type 选最贴切的一类，无法归类填 other
 - reasoning_plan 严格控制在 50-100 字，写思考步骤与维度（不是结论复述）；这是用户理解与优化你判断的抓手，必须真实反映你的分析路径
-- news_meta 是信息时效与来源/对冲核验：event_time 逐字摘录原文时间线索（无则空串，禁止编造）；freshness(new/update/recycled/rumor)、source_grade(primary/media/anonymous)、claim_type(fact/expectation/rumor)、hedge_level(none/mild/strong)、hedge_type(none/counter_negative/market_stimulus/both)、hedge_evidence（依据摘录，无则空串）如实判断——系统会对 recycled/rumor/anonymous/对冲式投放折扣幅度与置信度，并让验证窗从事件发生时起算，如实标注不会丢分；rumor 须与 verdict_grade 最高 minor、confidence 不得 high 一致
+- news_meta 是信息时效与来源/对冲核验：event_time 逐字摘录原文时间线索（无则空串，禁止编造）；freshness(new/update/recycled/rumor)、source_grade(primary/media/anonymous)、claim_type(fact/expectation/rumor)、hedge_level(none/mild/strong)、hedge_type(none/counter_negative/market_stimulus/both)、hedge_evidence（依据摘录，无则空串）如实判断——系统会对 recycled/rumor/anonymous/对冲式投放折扣幅度与置信度，并让验证窗从事件发生时起算（回拨上限 20 天），如实标注不会丢分；rumor 须与 verdict_grade 最高 minor、confidence 不得 high 一致
 - star50_impact 是本条新闻对科创50指数（000688.SH）的预期影响幅度，单位 %，区间形式 [下限, 上限]
 - 幅度口径是终局累计：从研判日到 fermentation 截止日（终局结算窗）的累计涨跌，不是事件后几天的即时反馈
 - 重大性由你独立语义判断：以你的 materiality_view 为准——你判 is_material=true 时须给 star50_impact 幅度区间，判未达门槛时输出 null，禁止硬凑数字

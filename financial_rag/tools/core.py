@@ -381,7 +381,7 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     for tool_def in CONVERSATION_TOOLS:
         registry.add(tool_def)
 
-    # ---- 文档解析工具（PDF + 图片多模态）----
+    # ---- 文档解析工具（PDF）----
     from financial_rag.tools.extraction.document_parse_tools import DOCUMENT_PARSE_TOOLS
     for tool_def in DOCUMENT_PARSE_TOOLS:
         registry.add(tool_def)

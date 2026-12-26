@@ -7,7 +7,7 @@ DeepSeek API 客户端（OpenAI 兼容 Chat Completions）
 可用模型（2026-12 GET /models 实测）：deepseek-flash / deepseek-v4-pro
 
 能力边界：DeepSeek 仅提供 Chat（含 function calling），不提供 Embedding / Rerank /
-联网搜索 / 图片理解；缺失能力由上层按可选能力降级处理。
+联网搜索；缺失能力由上层按可选能力降级处理。
 """
 import os
 import json
@@ -159,20 +159,6 @@ class DeepSeekLLM:
             finish_reason=choice.get("finish_reason") or "",
             tool_calls=tool_calls,
         )
-
-    # ---------- 多模态 (图片理解，占位) ----------
-
-    def describe_image(
-        self,
-        image_path: str,
-        prompt: str = "请详细描述这张图片的所有可见内容。",
-        **kwargs,
-    ) -> LLMResponse:
-        """DeepSeek 官方文本 API 不支持图片理解；保留方法签名让工具层优雅降级。"""
-        abs_path = os.path.abspath(image_path)
-        if not os.path.isfile(abs_path):
-            raise FileNotFoundError(f"图片文件不存在: {abs_path}")
-        raise RuntimeError("DeepSeek API 不支持图片理解（仅文本 Chat 模型），图片解析不可用")
 
     # ---------- 流式 ----------
 
