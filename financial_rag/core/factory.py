@@ -20,7 +20,7 @@ def create_orchestrator(retriever=None, llm=None) -> AgentOrchestrator:
     注册 3 个 Agent:
     - IngestionAgent:   数据摄取 (财报/新闻)
     - AnalysisAgent:    统一分析 (指标抽取 + K线 + 事件 + 报告)
-    - ScoringAgent:     全链路评分 + 防幻觉
+    - ScaffoldAgent:    强化脚手架 (确定性审计 + 防幻觉校验)
 
     AgentRouter 决定每次查询走哪条 Agent 链，
     Orchestrator 负责执行链中的 Agent 并管理数据流。
@@ -31,10 +31,10 @@ def create_orchestrator(retriever=None, llm=None) -> AgentOrchestrator:
     """
     from financial_rag.agents.ingestion_agent import IngestionAgent
     from financial_rag.agents.analysis_agent import AnalysisAgent
-    from financial_rag.agents.scoring_agent import ScoringAgent
+    from financial_rag.agents.scaffold_agent import ScaffoldAgent
     from financial_rag.tools import create_financial_registry, ToolExecutor
 
-    # 创建能力注册中心 (含检索/计算/抽取/新闻/分析/事件影响/评分 全部工具)
+    # 创建能力注册中心 (含检索/计算/抽取/新闻/分析/事件影响/脚手架 全部工具)
     registry = create_financial_registry(retriever=retriever, llm=llm)
     executor = ToolExecutor(registry)
 
@@ -42,7 +42,7 @@ def create_orchestrator(retriever=None, llm=None) -> AgentOrchestrator:
     agents = [
         IngestionAgent(),
         AnalysisAgent(),
-        ScoringAgent(),
+        ScaffoldAgent(),
     ]
     for agent in agents:
         agent.bind_tools(registry, executor)

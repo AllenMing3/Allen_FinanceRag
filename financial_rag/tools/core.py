@@ -359,7 +359,12 @@ def create_financial_registry(retriever=None, llm=None) -> FunctionRegistry:
     for tool_def in KLINE_ANALYSIS_TOOLS:
         registry.add(tool_def)
 
-    # ---- 评分工具 (供 ScoringAgent 调用) ----
+    # ---- 脚手架工具 (供 ScaffoldAgent 调用: 确定性审计 + 防幻觉) ----
+    from financial_rag.tools.analysis.scaffold_tools import SCAFFOLD_TOOLS
+    for tool_def in SCAFFOLD_TOOLS:
+        registry.add(tool_def)
+
+    # ---- 抽取质量评分（遗留：仅 report/general 提取链使用） ----
     from financial_rag.tools.analysis.scoring_tools import SCORING_TOOLS
     for tool_def in SCORING_TOOLS:
         registry.add(tool_def)

@@ -442,6 +442,7 @@ export const AnalyzePanel = {
       if (st.input_truncated) out.push('输入超 6000 字已截断');
       if ((st.validation_warnings || []).length) out.push(st.validation_warnings.length + ' 条输出校验警告');
       if (st.attempts > 1) out.push('重试 ' + (st.attempts - 1) + ' 次');
+      if ((d.scaffold || {}).status === 'degraded') out.push('脚手架体检：存在降级项');
       return out;
     };
 
@@ -1017,6 +1018,10 @@ export const AnalyzePanel = {
           <div v-if="((newsResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
             🔍 输出校验警告 ({{ newsResult.assessment_stats.validation_warnings.length }})：
             <div v-for="(w, i) in newsResult.assessment_stats.validation_warnings" :key="i" style="margin-top:2px">• {{ w }}</div>
+          </div>
+          <div v-if="newsResult.scaffold" class="az-warn-box">
+            🔬 脚手架体检 ({{ newsResult.scaffold.status || 'unknown' }})：{{ newsResult.scaffold.summary }}
+            <div v-for="(f, i) in newsResult.scaffold.findings || []" :key="'sf' + i" style="margin-top:2px">• [{{ f.severity }}] {{ f.message }}</div>
           </div>
           <div v-for="(w, i) in (newsResult.star50_impact || {}).warnings || []" :key="'sw' + i" class="az-warn" style="margin-top:0">🔍 {{ w }}</div>
     

@@ -28,7 +28,7 @@ CAPABILITY_MAP = {
         "tools": ["analyze_news_deep"],
         "入口": "financial_rag/tools/analysis/analysis_tools.py",
         "实现": "financial_rag/judge/analysis.py",
-        "说明": "新闻解读。Agent链: AnalysisAgent → ScoringAgent；verdict 输出方向×强度分层（verdict_grade: major/moderate/minor），幅度区间非对称（下限承诺方向）且 grade 乘数传导进温度；注入两市成交额市场环境（chart/market.py 流动性背景支撑幅度判断）+ prompt 输出前 self_check 自检清单",
+        "说明": "新闻解读。Agent链: AnalysisAgent → ScaffoldAgent；verdict 输出方向×强度分层（verdict_grade: major/moderate/minor），幅度区间非对称（下限承诺方向）且 grade 乘数传导进温度；注入两市成交额市场环境（chart/market.py 流动性背景支撑幅度判断）+ prompt 输出前 self_check 自检清单",
     },
     "研判复盘闭环": {
         "tools": ["record_news_verdict", "fetch_verdict_price_ref", "review_news_verdict",
@@ -73,18 +73,18 @@ CAPABILITY_MAP = {
     },
     "防幻觉校验": {
         "tools": ["check_hallucination"],
-        "入口": "financial_rag/tools/analysis/scoring_tools.py",
+        "入口": "financial_rag/tools/analysis/scaffold_tools.py",
         "实现": "financial_rag/guard/reflector.py  ← L1-L4 规则层编排在这",
         "子模块": {
             "L1-L4规则层": "guard/rule_layers.py",
         },
         "说明": "改校验规则 → rule_layers.py; 运行时零 LLM(L1-L4恒跑); 离线 LLM 评判已删除",
     },
-    "评分系统（冻结）": {
-        "tools": ["evaluate_pipeline_quality", "generate_score_report"],
-        "入口": "financial_rag/tools/analysis/scoring_tools.py",
-        "实现": "financial_rag/core/scorer.py + ingestion_scorer.py",
-        "说明": "⚠️ 当前冻结，不改动",
+    "脚手架强化（ScaffoldAgent）": {
+        "tools": ["audit_analysis_scaffold", "check_hallucination"],
+        "入口": "financial_rag/tools/analysis/scaffold_tools.py",
+        "实现": "financial_rag/agents/scaffold_agent.py + judge/analysis_contract.py（终态契约/证据/一致性/降级审计，零 LLM）",
+        "说明": "AI 主导判断，脚手架只做确定性体检（契约终态复核/证据逐字覆盖/诚实降级标记/跨字段一致性），阶段总结写入 result.scaffold；旧流程分（evaluate_pipeline_quality / generate_score_report）已退役（2026-12）",
     },
     "文档解析（PDF）": {
         "tools": ["parse_pdf_file"],
@@ -104,7 +104,7 @@ CAPABILITY_MAP = {
         "实现": {
             "意图路由": "core/agent_router.py  ← AgentRouter.classify/route",
             "分析Agent": "agents/analysis_agent.py  ← 最重的一个",
-            "评分Agent": "agents/scoring_agent.py",
+            "脚手架Agent": "agents/scaffold_agent.py",
             "摄取Agent": "agents/ingestion_agent.py",
             "编排器": "core/orchestrator.py",
             "工厂": "core/factory.py  ← Agent创建和接线",

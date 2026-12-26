@@ -36,7 +36,7 @@ def _build_full_analysis_text(result: dict) -> str:
     """Reconstruct a comprehensive analysis text from structured output.
 
     委托 analysis_context.build_full_analysis_text（唯一真相源，与 Agent 链
-    ScoringAgent 上下文共用），确保 Guard 检查的文本和用户看到的一致。
+    ScaffoldAgent 上下文共用），确保 Guard 检查的文本和用户看到的一致。
     """
     from financial_rag.evidence.analysis_context import build_full_analysis_text
     return build_full_analysis_text(result)
@@ -122,16 +122,16 @@ def _finalize_analysis(result: dict, session_type: str, title: str,
     _attach_provenance(result)
 
 
-def _extract_hallucination(scoring_ar) -> dict:
-    """从 ScoringAgent 结果提取并序列化防幻觉结果（保护层）。
+def _extract_hallucination(scaffold_ar) -> dict:
+    """从 ScaffoldAgent 结果提取并序列化防幻觉结果（保护层）。
 
     异常 / 结果缺失 / 无 hallucination_check → 显式 skipped(guard_error)，
     绝不抛异常连累主分析（曾包在 agent chain 外层 except 里 → result=None →
     整条分析 fallback 重跑一遍）。
     """
     try:
-        if scoring_ar and scoring_ar.data:
-            hc = scoring_ar.data.get("hallucination_check", {})
+        if scaffold_ar and scaffold_ar.data:
+            hc = scaffold_ar.data.get("hallucination_check", {})
             if isinstance(hc, dict) and hc:
                 return serialize_guard_result(hc)
     except Exception as e:
@@ -140,8 +140,42 @@ def _extract_hallucination(scoring_ar) -> dict:
         {"skipped": True, "skip_reason": SKIP_GUARD_ERROR})
 
 
+def _extract_scaffold(scaffold_ar) -> dict:
+    """从 ScaffoldAgent 结果提取脚手架体检报告（保护层）。
+
+    异常 / 结果缺失 → None（不连累主分析）。
+    """
+    try:
+        if scaffold_ar and scaffold_ar.data:
+            rep = scaffold_ar.data.get("scaffold_report")
+            if isinstance(rep, dict) and rep:
+                return rep
+    except Exception as e:
+        logger.warning(f"[API] scaffold 报告提取失败: {e}")
+    return None
+
+
+def _attach_scaffold(result: dict, source_text: str = ""):
+    """直调服务（fallback）路径的脚手架体检：直接调 audit_analysis_scaffold。
+
+    异常降级为 scaffold=None，不影响主分析。
+    """
+    try:
+        from financial_rag.tools.analysis.scaffold_tools import audit_analysis_scaffold
+        result["scaffold"] = audit_analysis_scaffold(
+            structured=result.get("structured"),
+            assessment_stats=result.get("assessment_stats"),
+            source_text=source_text,
+            analysis_path=result.get("analysis_path", ""),
+            materiality=result.get("materiality"),
+        )
+    except Exception as e:
+        logger.warning(f"Scaffold audit failed: {e}")
+        result["scaffold"] = None
+
+
 def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, parsed_data=None):
-    """通过 Agent 链 (AnalysisAgent → ScoringAgent) 执行深度分析。
+    """通过 Agent 链 (AnalysisAgent → ScaffoldAgent) 执行深度分析。
 
     Returns: 前端期望的 result dict，或 None（链失败时走 fallback）。
     """
@@ -152,7 +186,7 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
     orch = create_orchestrator(
         retriever=_state.get("retriever"), llm=_state.get("llm"))
 
-    orch.set_pipeline(["AnalysisAgent", "ScoringAgent"])
+    orch.set_pipeline(["AnalysisAgent", "ScaffoldAgent"])
     context = AgentContext(
         raw_input=raw_input,
         parsed_data=parsed_data,
@@ -162,15 +196,16 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
     exec_result = orch.execute(raw_input, context=context)
 
     analysis_ar = exec_result.get("AnalysisAgent")
-    scoring_ar = exec_result.get("ScoringAgent")
+    scaffold_ar = exec_result.get("ScaffoldAgent")
 
     if not analysis_ar or not analysis_ar.data:
         return None
 
     data = analysis_ar.data
 
-    # 从 ScoringAgent 提取防幻觉结果（受保护，不和主分析一同失败）
-    hallucination = _extract_hallucination(scoring_ar)
+    # 从 ScaffoldAgent 提取防幻觉结果与脚手架体检（均受保护，不和主分析一同失败）
+    hallucination = _extract_hallucination(scaffold_ar)
+    scaffold = _extract_scaffold(scaffold_ar)
 
     return {
         "assessment": data.get("assessment", ""),
@@ -178,6 +213,9 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "structured": data.get("structured", {}),
         "confidence": data.get("confidence", ""),
         "hallucination": hallucination,
+        "scaffold": scaffold,
+        # LLM 评估阶段统计（重试/修复/校验警告/截断）：此前 agent 链丢弃 → 前端校验警告框恒不可见
+        "assessment_stats": data.get("assessment_stats"),
         "metrics": data.get("metrics", {}),
         "entities": data.get("entities", {}),
         "doc_type": data.get("doc_type", ""),
@@ -228,7 +266,7 @@ async def api_config():
     # Count tools and agents
     registry = _state.get("registry")
     tool_count = len(registry) if registry else 0
-    agent_count = 3  # Ingestion, Analysis, Scoring (路由由 AgentRouter 承担)
+    agent_count = 3  # Ingestion, Analysis, Scaffold (路由由 AgentRouter 承担)
 
     _config_cache = {
         "llm_model": cfg.llm.model,
@@ -265,7 +303,7 @@ def api_analyze_hot_quad(refresh: int = 0):
 
 @router.post("/api/analyze/news")
 def api_analyze_news(req: AnalyzeNewsRequest):
-    """Analyze pasted news text via Agent chain: AnalysisAgent → ScoringAgent"""
+    """Analyze pasted news text via Agent chain: AnalysisAgent → ScaffoldAgent"""
     _ensure_init()
 
     text = req.text.strip()
@@ -274,7 +312,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
 
     logger.info(f"[API] /analyze/news: text={len(text)}字, query={req.query!r}, kb_built={_state.get('kb_built', False)}")
 
-    # --- Try Agent chain (AnalysisAgent → ScoringAgent) ---
+    # --- Try Agent chain (AnalysisAgent → ScaffoldAgent) ---
     try:
         result = _run_analysis_via_agent_chain(
             intent="news",
@@ -302,6 +340,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
             source_region=req.source_region,
         )
         _run_hallucination_check(result, extra_sources=[{"text": text}])
+        _attach_scaffold(result, text)
         logger.info(f"[API] /analyze/news [fallback]: assessment={result.get('assessment')}")
 
     # --- Post-processing: session + provenance ---

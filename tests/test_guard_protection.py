@@ -1,9 +1,9 @@
 """防幻觉 guard 链路保护 — 2026-12 回归锁。
 
-ScoringAgent 是分析链末端、前端唯一消费的是 check_hallucination（guard）：
-- guard 异常/结果缺失 → 不影响主分析返回（不触发 agent chain fallback 重跑）
-- 但必须降级为显式 skipped(guard_error)，禁止静默消失
-- 旧流程分（evaluate_pipeline_quality）失败不连累 guard，反之亦然
+ScaffoldAgent 是分析链末端，两个工具并行且互为独立降级：
+- check_hallucination（guard）：异常/结果缺失 → 不影响主分析返回（不触发 agent chain fallback 重跑），
+  但必须降级为显式 skipped(guard_error)，禁止静默消失
+- audit_analysis_scaffold（脚手架审计）：失败降级为无审计报告，不连累 guard，反之亦然
 """
 import pytest
 
@@ -61,19 +61,23 @@ class TestSerializerProtection:
         assert out["skip_reason"] == SKIP_GUARD_ERROR
 
 
-class TestScoringAgentGuardIsolation:
-    """ScoringAgent：guard 故障不拖垮 agent，旧流程分故障不吞掉 guard。"""
+class TestScaffoldAgentGuardIsolation:
+    """ScaffoldAgent：guard 故障不拖垮 agent，审计故障不吞掉 guard。"""
 
     @staticmethod
-    def _agent(monkeypatch, *, guard_raises=False, eval_raises=False):
-        from financial_rag.agents.scoring_agent import ScoringAgent
-        agent = ScoringAgent()
+    def _agent(monkeypatch, *, guard_raises=False, audit_raises=False):
+        from financial_rag.agents.scaffold_agent import ScaffoldAgent
+        agent = ScaffoldAgent()
 
         def fake_call_tool(tool_name, **kwargs):
-            if tool_name == "evaluate_pipeline_quality":
-                if eval_raises:
-                    raise RuntimeError("eval boom")
-                return {"grade": "B", "stages": [], "total_stages": 0, "summary": {}}
+            if tool_name == "audit_analysis_scaffold":
+                if audit_raises:
+                    raise RuntimeError("audit boom")
+                return {
+                    "status": "ok", "findings": [],
+                    "counts": {"high": 0, "medium": 0, "low": 0, "total": 0},
+                    "checks": {}, "summary": "脚手架体检通过",
+                }
             if tool_name == "check_hallucination":
                 if guard_raises:
                     raise RuntimeError("guard boom")
@@ -82,8 +86,6 @@ class TestScoringAgentGuardIsolation:
                     "checks": {}, "report": "ok", "unverified": [],
                     "skipped": False, "skip_reason": "",
                 }
-            if tool_name == "generate_score_report":
-                return {"report": "report"}
             raise AssertionError(f"unexpected tool {tool_name}")
 
         agent.call_tool = fake_call_tool
@@ -95,9 +97,11 @@ class TestScoringAgentGuardIsolation:
             raw_input="深度分析",
             final_answer="完整分析文本",
             metadata={
-                "scoring_source_items": [{"text": SOURCE_TEXT}],
-                "scoring_mode": "analysis",
-                "scoring_text": "完整分析文本",
+                "scaffold_source_items": [{"text": SOURCE_TEXT}],
+                "scaffold_mode": "analysis",
+                "scaffold_text": "完整分析文本",
+                "scaffold_structured": {"verdict": "中性"},
+                "scaffold_stats": {"path": "llm_json"},
             },
         )
 
@@ -105,18 +109,18 @@ class TestScoringAgentGuardIsolation:
         agent = self._agent(monkeypatch, guard_raises=True)
         res = agent.process(self._ctx())
         assert res.success is True
-        assert res.data["pipeline_scores"]["grade"] == "B"
+        assert res.data["scaffold_report"]["status"] == "ok"
         hc = res.data["hallucination_check"]
         assert hc["skipped"] is True
         assert hc["skip_reason"] == SKIP_GUARD_ERROR
 
-    def test_eval_failure_does_not_drop_guard(self, monkeypatch):
-        agent = self._agent(monkeypatch, eval_raises=True)
+    def test_audit_failure_does_not_drop_guard(self, monkeypatch):
+        agent = self._agent(monkeypatch, audit_raises=True)
         res = agent.process(self._ctx())
         hc = res.data["hallucination_check"]
         assert hc["skipped"] is False
         assert hc["risk"] == "low"
-        assert res.data["pipeline_scores"] is None
+        assert res.data["scaffold_report"] is None
 
 
 class TestRouterGuardExtraction:

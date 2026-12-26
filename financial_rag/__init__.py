@@ -26,7 +26,7 @@ FinRAG — 重大新闻 → 科创50 影响研判
 三个专业化 Agent:
   - IngestionAgent   AI 行业文档摄取 + 元数据提取 (via tool calling)
   - AnalysisAgent    统一分析 (指标抽取 + K线 + 事件 + 报告)
-  - ScoringAgent     全链路评分 + 防幻觉
+  - ScaffoldAgent    强化脚手架（确定性审计 + 防幻觉校验）
 
 Function Calling 工具系统（tools/ 按功能分子包）:
   - tools/extraction/ — 抽取工具 (LLM-first + regex fallback) + PDF 解析
@@ -42,7 +42,7 @@ from financial_rag.core import (
     PipelineScoreCard, StageScore, ScoreGrade, create_scorecard,
 )
 from financial_rag.agents import (
-    IngestionAgent, AnalysisAgent, ScoringAgent,
+    IngestionAgent, AnalysisAgent, ScaffoldAgent,
 )
 from financial_rag.tools import (
     FunctionRegistry, FunctionDef, ToolExecutor, ToolCallSession,
@@ -70,7 +70,7 @@ __all__ = [
     # Core - Scorer
     "PipelineScoreCard", "StageScore", "ScoreGrade", "create_scorecard",
     # Agents
-    "IngestionAgent", "AnalysisAgent", "ScoringAgent",
+    "IngestionAgent", "AnalysisAgent", "ScaffoldAgent",
     # Function Registry & Tool Calling
     "FunctionRegistry", "FunctionDef", "ToolExecutor", "ToolCallSession",
     "ToolCallStats", "ToolCallResult", "ToolCallRequest",

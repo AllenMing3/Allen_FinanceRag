@@ -93,7 +93,7 @@ def synthesize_report(
             )
             report_json = {"summary": response.content.strip(), "key_findings": [], "title": query}
     
-        # 幻觉检查已移至 Pipeline Phase 5 (ScoringAgent)，此处不再重复 precheck
+        # 幻觉检查已移至链末端 (ScaffoldAgent)，此处不再重复 precheck
         return {
             "report": report_json,
             "hallucination_check": {},

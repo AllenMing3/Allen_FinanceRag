@@ -8,7 +8,7 @@ LLM 通过 Function Calling 可直接调起这些能力。
 - core:        FunctionDef, FunctionRegistry, ToolExecutor, ToolCallSession 等基础设施
 - data/:       数据获取 — kline_tools(Tushare K线)
 - analysis/:   分析研判 — analysis_tools / event_impact_tools / report_tools /
-               scoring_tools / conversation_tools / verdict_tools
+               scaffold_tools / scoring_tools / conversation_tools / verdict_tools
 - extraction/: 信息抽取 — extraction_tools(指标/实体/元数据) / document_parse_tools(PDF 解析)
 """
 
@@ -52,10 +52,12 @@ from financial_rag.tools.analysis.event_impact_tools import (
     assess_event_impact,
     EVENT_IMPACT_TOOLS,
 )
-from financial_rag.tools.analysis.scoring_tools import (
-    evaluate_pipeline_quality,
+from financial_rag.tools.analysis.scaffold_tools import (
+    audit_analysis_scaffold,
     check_hallucination,
-    generate_score_report,
+    SCAFFOLD_TOOLS,
+)
+from financial_rag.tools.analysis.scoring_tools import (
     score_extraction_quality,
     SCORING_TOOLS,
 )
@@ -111,10 +113,11 @@ __all__ = [
     "render_analysis_markdown",
     "build_fallback_report",
     "REPORT_TOOLS",
-    # scoring_tools
-    "evaluate_pipeline_quality",
+    # scaffold_tools
+    "audit_analysis_scaffold",
     "check_hallucination",
-    "generate_score_report",
+    "SCAFFOLD_TOOLS",
+    # scoring_tools（遗留：抽取质量评分）
     "score_extraction_quality",
     "SCORING_TOOLS",
     # analysis_tools

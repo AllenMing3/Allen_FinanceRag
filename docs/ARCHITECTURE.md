@@ -67,11 +67,11 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 │ AgentRouter：意图分类（关键词 + 正则）→ Agent 链映射              │
 └──────────────────────────────┬──────────────────────────────────┘
 ┌─ Agent 层 (agents/) ─────────▼──────────────────────────────────┐
-│ IngestionAgent · AnalysisAgent · ScoringAgent（共 3 个）          │
+│ IngestionAgent · AnalysisAgent · ScaffoldAgent（共 3 个）         │
 │ 只做编排，全部 call_tool() 委托                                   │
 └──────────────────────────────┬──────────────────────────────────┘
 ┌─ 工具层 (tools/) ────────────▼──────────────────────────────────┐
-│ FunctionRegistry：26 tools / 9 个工具模块 / 3 分类                │
+│ FunctionRegistry：24 tools / 9 个工具模块 / 3 分类                │
 └──────────────────────────────┬──────────────────────────────────┘
 ┌─ 领域主线（按产品步骤组织的六个包）▼───────────────────────────┐
 │ ① pick_news/  筛选新闻：hot_news（热门四条）+ rss_fetcher（RSS源）│
@@ -97,7 +97,7 @@ FinRAG 是一个面向中国 AI / 科技板块的金融研判工作台，围绕�
 | `static/` | 单页工作台：`index.html`、`app.js`（导航 + KeepAlive 面板调度）、`modules/`（13 个 ES 模块：analyze / az_trend / verdict / graph / data_layer / overview / chat / chain / quality / render / ui / store / api）、`styles/` |
 | `api/` | 5 组 FastAPI router + `app_state.py`（后台初始化、注册表、配置）+ `models.py`（请求模型） |
 | `core/` | `orchestrator.py`（顺序执行 + 更新合并）· `agent_router.py`（意图映射）· `factory.py`（环境与依赖装配）· `base.py` · `scorer.py` · `ingestion_scorer.py` |
-| `agents/` | 3 个 Agent：Ingestion / Analysis / Scoring |
+| `agents/` | 3 个 Agent：Ingestion / Analysis / Scaffold |
 | `tools/` | 9 个工具模块（analysis 6 / data 1 / extraction 2）+ `core.py`（FunctionRegistry 与注册） |
 | `pick_news/` | ① 筛选新闻：`hot_news.py`（今日热门四条：抓取 → 市场表现噪声过滤 → 分类 → 2×2 选槽）· `rss_fetcher.py`（权威快讯直连：新浪 7×24 / 金十 / 财联社电报·华尔街见闻聚合 + AI/科技媒体 RSS + 东方财富搜索） |
 | `eval/` | 评测资产：`golden/hot_news_boundary.json`（热门四条边界样本集）· `hot_news_eval.py`（离线对照评分：过滤层 + LLM 分类字段/灰区） |
@@ -132,8 +132,8 @@ graph TD
     end
 
     subgraph CAP["能力层"]
-        AGENTS["AnalysisAgent → ScoringAgent<br/>（深度分析主线）"]
-        TOOLS["26 个注册工具"]
+        AGENTS["AnalysisAgent → ScaffoldAgent<br/>（深度分析主线）"]
+        TOOLS["24 个注册工具"]
     end
 
     subgraph INFRA["领域服务与基础设施"]
@@ -176,7 +176,7 @@ graph TD
     class A,V p0;
 ```
 
-> 看图说话：深度分析走 `AgentOrchestrator → AnalysisAgent → ScoringAgent`（每请求显式 `set_pipeline(["AnalysisAgent","ScoringAgent"])`，不经过 AgentRouter）；研判复盘、数据层、时间线直调领域包（pick_news / judge / chart / evidence / review），**不走 Agent 链**；台账既是复盘对象，也通过「历史同类佐证 / 在途前情」回流进深度分析。
+> 看图说话：深度分析走 `AgentOrchestrator → AnalysisAgent → ScaffoldAgent`（每请求显式 `set_pipeline(["AnalysisAgent","ScaffoldAgent"])`，不经过 AgentRouter）；研判复盘、数据层、时间线直调领域包（pick_news / judge / chart / evidence / review），**不走 Agent 链**；台账既是复盘对象，也通过「历史同类佐证 / 在途前情」回流进深度分析。
 
 ---
 
@@ -187,11 +187,11 @@ graph TD
 ```
 前端「深度分析」→ analysis_router.api_analyze_news
   → _run_analysis_via_agent_chain(intent="news", parsed_data=[{text}])
-    → orchestrator.set_pipeline(["AnalysisAgent","ScoringAgent"]).execute()
+    → orchestrator.set_pipeline(["AnalysisAgent","ScaffoldAgent"]).execute()
       → AnalysisAgent._run_deep_news_chain → call_tool("analyze_news_deep")
         → judge/analysis.analyze_news_text（内部阶段见 §3.2）
-      → ScoringAgent → evaluate_pipeline_quality ‖ check_hallucination → generate_score_report
-  → 链失败 / 无数据 fallback：judge/analysis.analyze_news_text + 独立 _run_hallucination_check
+      → ScaffoldAgent → audit_analysis_scaffold ‖ check_hallucination（并行）→ scaffold_report / guard 结果
+  → 链失败 / 无数据 fallback：judge/analysis.analyze_news_text + 独立 _run_hallucination_check + _attach_scaffold
   → 汇合后处理（只接线一处）：
     · judgment.build_action_plan → result["action_plan"]（操作节奏参考，纯规则、不含价位）
     · _finalize_analysis：创建会话（供追问）+ provenance{model, provider, generated_at} + Guard
@@ -200,6 +200,7 @@ graph TD
       失败只警告不阻断；同资料复用既有建档 → verdict_reused）
     · 透出 verdict_id / verification / verdict_due_at / fermentation / ferment_due_at /
       caliber / terminal_due_at
+    · 透出 scaffold（脚手架体检报告：status/findings/summary）与 assessment_stats（重试/修复/校验警告/截断）
 ```
 
 ### 3.2 研判内部阶段（`judge/analysis.analyze_news_text`）
@@ -373,8 +374,8 @@ graph TD
 
 - **AgentContext**：`raw_input` / `parsed_data` / `extracted_features` / `intermediate_findings` / `final_answer` / `metadata`，Agent 间唯一数据通道。
 - **context_updates 合并规则**（`orchestrator._apply_updates`）：dict 字段 merge、list 字段 extend、标量覆盖；未知 key 落入 metadata。
-- **主入口不走 AgentRouter**：`analysis_router._run_analysis_via_agent_chain` 每请求新建 orchestrator 并显式 `set_pipeline(["AnalysisAgent","ScoringAgent"])`、`metadata={"intent": "news", ...}`；`orchestrator.execute` 只按 `self.pipeline` 顺序执行。`AgentRouter` 作为意图→链映射保留在 `orchestrator.agent_router`（Web 当前无自由查询入口）；研判台账 / 复盘端点直调 verdict 工具，不走 Agent 链。
-- **ScoringAgent 通用接口**：上游经 metadata 传 `scoring_source_items` / `scoring_mode`（"rag" | "analysis"）/ `scoring_text` 三字段即可接入评分。
+- **主入口不走 AgentRouter**：`analysis_router._run_analysis_via_agent_chain` 每请求新建 orchestrator 并显式 `set_pipeline(["AnalysisAgent","ScaffoldAgent"])`、`metadata={"intent": "news", ...}`；`orchestrator.execute` 只按 `self.pipeline` 顺序执行。`AgentRouter` 作为意图→链映射保留在 `orchestrator.agent_router`（Web 当前无自由查询入口）；研判台账 / 复盘端点直调 verdict 工具，不走 Agent 链。
+- **ScaffoldAgent 通用接口**：上游经 metadata 传 `scaffold_structured`（终态结构化输出）/ `scaffold_stats`（assessment_stats）/ `scaffold_materiality`（可选）/ `scaffold_source_text` / `scaffold_source_items` / `scaffold_mode`（"rag" | "analysis"）/ `scaffold_text` 即可接入脚手架体检与防幻觉校验。
 
 ### 6.2 Agent 清单（3 个，`agents/`）
 
@@ -382,7 +383,7 @@ graph TD
 |-------|------|-----------|
 | IngestionAgent | 文件/文本/目录摄取，清洗 + 门控 + 分类 + 元数据 | extract_document_metadata, detect_document_type, parse_pdf_file |
 | AnalysisAgent | 按 intent 分发 4 条工具链，渲染 Markdown | news（Web 主线）：analyze_news_deep → render_analysis_markdown；kline：analyze_kline → generate_kline_analysis；event_impact：fetch_date_events ‖ fetch_kline_context → assess_event_impact → render_analysis_markdown；report/general：extract_financial_metrics ‖ extract_entities → generate_search_queries → score_extraction_quality → synthesize_report → render_analysis_markdown |
-| ScoringAgent | 全链路评分 + 防幻觉（链末端） | evaluate_pipeline_quality ‖ check_hallucination → generate_score_report |
+| ScaffoldAgent | 脚手架强化：AI 输出契约/证据/一致性/降级审计 + 防幻觉（链末端，零 LLM 审计） | audit_analysis_scaffold ‖ check_hallucination |
 
 （‖ = ThreadPoolExecutor 并行调用）
 
@@ -390,33 +391,33 @@ graph TD
 
 | intent | 触发 | 链 |
 |--------|------|----|
-| kline | 走势 / MACD / 涨跌… | Analysis → Scoring |
-| event_impact | 利好 / 利空 / 大事… | Analysis → Scoring |
-| report | 财报 / 营收 / 净利润… | Ingestion → Analysis → Scoring |
-| news | 新闻 / 资讯 / 公告… | Ingestion → Analysis → Scoring |
-| general | 兜底（`_DEFAULT_CHAIN`） | Ingestion → Analysis → Scoring |
+| kline | 走势 / MACD / 涨跌… | Analysis → Scaffold |
+| event_impact | 利好 / 利空 / 大事… | Analysis → Scaffold |
+| report | 财报 / 营收 / 净利润… | Ingestion → Analysis → Scaffold |
+| news | 新闻 / 资讯 / 公告… | Ingestion → Analysis → Scaffold |
+| general | 兜底（`_DEFAULT_CHAIN`） | Ingestion → Analysis → Scaffold |
 
 链的真实区分度只有「是否带 Ingestion」；行为差异由 `metadata.intent` 驱动 AnalysisAgent 内部分发（`_run_kline_chain` / `_run_event_chain` / `_run_deep_news_chain` / `_run_extraction_chain`）。
 
-### 6.4 工具清单（25 个 / 9 个工具模块 / 3 分类，`tools/`）
+### 6.4 工具清单（24 个 / 9 个工具模块 / 3 分类，`tools/`）
 
 | 分类 | 数量 | 工具 |
 |------|------|------|
-| analysis | 16 | analyze_news_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, evaluate_pipeline_quality, check_hallucination, generate_score_report, score_extraction_quality, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict, link_verdict_chain, unlink_verdict_chain |
+| analysis | 15 | analyze_news_deep, analyze_kline, generate_kline_analysis, assess_event_impact, synthesize_report, render_analysis_markdown, audit_analysis_scaffold, check_hallucination, score_extraction_quality, answer_followup, record_news_verdict, fetch_verdict_price_ref, review_news_verdict, link_verdict_chain, unlink_verdict_chain |
 | data | 4 | fetch_date_events, fetch_kline_context, fetch_kline_report, parse_pdf_file |
 | extraction | 5 | extract_document_metadata, detect_document_type, extract_financial_metrics, extract_entities, generate_search_queries |
 
 模块结构（`core.py` 基础设施 + `__init__.py` 门面）：
 - **data/**：kline_tools
-- **analysis/**：analysis_tools / event_impact_tools / report_tools / scoring_tools / conversation_tools / verdict_tools
+- **analysis/**：analysis_tools / event_impact_tools / report_tools / scaffold_tools / scoring_tools / conversation_tools / verdict_tools
 - **extraction/**：extraction_tools / document_parse_tools
 
 LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` 启动时 `bind_llm(llm)`，工具内 `bound_llm()` 取实例、`llm_call` / `llm_json` 统一调用（显式 `llm=` 优先，无 LLM 返回 None）；verdict_tools 无 LLM 依赖。
 
 ### 6.5 护栏与质量校验统一入口
 
-- `guard/service.py` 的 `ReliabilityService` 是唯一入口：source 归一 + mode 显式传参 + `check` + **空输入显式 `skipped`**（`empty_answer` / `no_sources`，不再 `return {}` 静默消失）。所有调用点（scoring_tools / analysis_router / conversation_tools）必须经由它，禁止直接实例化 `HallucinationGuard`，保证同一输出走任何入口分数可复现。
-- **guard 链路保护（2026-12）**：guard 是增益不是主链依赖——`serialize_guard_result` / `ScoringAgent` 的 `check_hallucination` / `_run_hallucination_check` / `_extract_hallucination` 异常或结果缺失，均降级为**显式 `skipped`（`skip_reason=guard_error`，前端显示「未校验（防幻觉校验不可用）」）**，不连累主分析（不再因序列化异常回落 direct service 重跑整条分析）；旧流程分（`evaluate_pipeline_quality`）失败也不连累 guard（反之亦然）。
+- `guard/service.py` 的 `ReliabilityService` 是唯一入口：source 归一 + mode 显式传参 + `check` + **空输入显式 `skipped`**（`empty_answer` / `no_sources`，不再 `return {}` 静默消失）。所有调用点（scaffold_tools / analysis_router / conversation_tools）必须经由它，禁止直接实例化 `HallucinationGuard`，保证同一输出走任何入口分数可复现。
+- **guard 链路保护（2026-12）**：guard 是增益不是主链依赖——`serialize_guard_result` / `ScaffoldAgent` 的 `check_hallucination` / `_run_hallucination_check` / `_extract_hallucination` 异常或结果缺失，均降级为**显式 `skipped`（`skip_reason=guard_error`，前端显示「未校验（防幻觉校验不可用）」）**，不连累主分析（不再因序列化异常回落 direct service 重跑整条分析）；`audit_analysis_scaffold` 失败降级为无审计报告（`scaffold=None`），也不连累 guard（反之亦然）。
 - 引擎侧 `reflector.HallucinationGuard` 运行时 L1-L4 确定性规则层恒跑（零 LLM、毫秒级、全软错不阻断）；旧 L5/L6 LLM 层与离线 RAGAS judge 已删除。
 - 诊断明细经 `serializer` 白名单透出；前端默认只展示「可信度 高/中/低 + 未核实条目」，层得分 / 计分公式折叠在「校验明细」里。
 - **新闻解读页隐藏可信度与融合置信度展示**（置信度展示易误导；后端仍四层恒跑、仍计算 confidence 并写台账，研判复盘页与追问照常展示）。
@@ -452,7 +453,7 @@ LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` �
 - **assessment.py**：LLM 评判引擎（JSON 主路径 + 修复一轮 + free-text 降级）。
 - **assessment_fallback.py**：降级解析器 + 规则兜底 + prompt 截断（`_PROMPT_TEXT_LIMIT` 单一截断真相源）。
 - **analysis_contract.py**：输出契约校验（全软错）——verification / fermentation / next_node / star50_impact / probabilities / verdict_grade。
-- **analysis_context.py**（`evidence/analysis_context.py`）：prompt 上下文构造（star50 / 历史佐证 + 基率 / 在途前情 / 市场环境）+ `build_full_analysis_text`（API Guard 与 ScoringAgent 共用的唯一文本真相源）。
+- **analysis_context.py**（`evidence/analysis_context.py`）：prompt 上下文构造（star50 / 历史佐证 + 基率 / 在途前情 / 市场环境）+ `build_full_analysis_text`（API Guard 与 ScaffoldAgent 共用的唯一文本真相源）。
 - 另有 **conversation.py**（`shared/conversation.py`，追问会话）与 **persistence.py**（`evidence/persistence.py`，KB / 元数据 / 学习记录持久化）；**context_builder.py**（`evidence/context_builder.py`，证据 grounding 统一组装，同一份同时供 LLM 与 Guard 打分，产出 ContextAssemblyTrace；追问通路在用）。
 
 ### 7.3 `review/verdict.py` · `judge/intercept.py`

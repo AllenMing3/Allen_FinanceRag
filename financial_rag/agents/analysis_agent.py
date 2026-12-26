@@ -212,8 +212,8 @@ class AnalysisAgent(BaseAgent):
         markdown = self.call_tool("render_analysis_markdown", kind="news",
                                   structured=structured, analysis_text=analysis_text)
 
-        # 为 ScoringAgent 预加工上下文
-        scoring_text = self._build_scoring_text(structured, analysis_text)
+        # 为 ScaffoldAgent 预加工上下文
+        scaffold_text = self._build_scaffold_text(structured, analysis_text)
         source_items = [{"text": combined}]  # 原始新闻文本
 
         return AgentResult(
@@ -225,6 +225,8 @@ class AnalysisAgent(BaseAgent):
                 "doc_type": result.get("doc_type", ""),
                 "assessment": result.get("assessment", ""), "confidence": result.get("confidence", ""),
                 "analysis_path": result.get("analysis_path", ""),
+                # LLM 评估阶段统计（重试/修复/校验警告/截断）：供脚手架审计与前端「输出校验警告」使用
+                "assessment_stats": result.get("assessment_stats"),
                 # 自研评判机制：重大性 / 科创50 温度 / 融合明细 / 下一个节点
                 "materiality": result.get("materiality"),
                 "star50_impact": result.get("star50_impact"),
@@ -254,18 +256,21 @@ class AnalysisAgent(BaseAgent):
                     "analysis_mode": "news",
                     "verdict": structured.get("verdict", "N/A"),
                     "confidence": structured.get("confidence", "N/A"),
-                    # ScoringAgent 通用接口字段
-                    "scoring_source_items": source_items,
-                    "scoring_mode": "analysis",
-                    "scoring_text": scoring_text,
+                    # ScaffoldAgent 通用接口字段
+                    "scaffold_source_items": source_items,
+                    "scaffold_mode": "analysis",
+                    "scaffold_text": scaffold_text,
+                    "scaffold_structured": structured,
+                    "scaffold_stats": result.get("assessment_stats") or {},
+                    "scaffold_materiality": result.get("materiality"),
                 },
             },
         )
 
-    # ===================== 评分文本重建 =====================
+    # ===================== 校验文本重建 =====================
 
-    def _build_scoring_text(self, structured: Dict, analysis_text: str) -> str:
-        """从结构化输出重建完整分析文本，供 ScoringAgent 防幻觉校验。
+    def _build_scaffold_text(self, structured: Dict, analysis_text: str) -> str:
+        """从结构化输出重建完整分析文本，供 ScaffoldAgent 防幻觉校验。
 
         委托 analysis_context.build_full_analysis_text（唯一真相源），
         与 API 层 Guard 检查的文本保持一致。

@@ -7,7 +7,7 @@ const { reactive, onActivated } = Vue;
 export const OverviewPanel = {
   setup() {
     // tests 为静态口径（无后端字段，随用例数手动同步）；agents / tools / model 与 KB 状态以 API 实时值为准
-    const stats = reactive({ agents: 3, tools: 26, tests: 272, docs: '-', index: '-', model: '-' });
+    const stats = reactive({ agents: 3, tools: 24, tests: 272, docs: '-', index: '-', model: '-' });
 
     async function load() {
       try {
@@ -37,7 +37,7 @@ export const OverviewPanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>系统概览</h2>
-      <p>FinRAG — 金融研判 Agent：<strong>重大新闻 → 科创50（000688.SH）终局影响研判</strong>。主线是「深度分析 → 自动建档 → 到期行情验证 → 裁决复盘」闭环：深度分析页（粘贴新闻 / 热门四选）走 Agent 链 Analysis → Scoring，AnalysisAgent 按 intent 调用注册工具（自研 judgment 规则 + LLM 融合研判、L1-L4 护栏校验，重大性达标才建档），ScoringAgent 做质量与防幻觉评分；台账到期自动收集机器裁决、人工可改判，历史同类研判回流为下一次判断的实证佐证</p>
+      <p>FinRAG — 金融研判 Agent：<strong>重大新闻 → 科创50（000688.SH）终局影响研判</strong>。主线是「深度分析 → 自动建档 → 到期行情验证 → 裁决复盘」闭环：深度分析页（粘贴新闻 / 热门四选）走 Agent 链 Analysis → Scaffold，AnalysisAgent 按 intent 调用注册工具（自研 judgment 规则 + LLM 融合研判、L1-L4 护栏校验，重大性达标才建档），ScaffoldAgent 做确定性脚手架体检（契约/证据/一致性/降级审计，零 LLM）与防幻觉校验；台账到期自动收集机器裁决、人工可改判，历史同类研判回流为下一次判断的实证佐证</p>
     </div>
 
     <div class="overview-stats">
@@ -91,13 +91,13 @@ export const OverviewPanel = {
         </div>
         <div class="agent-arrow">→</div>
         <div class="agent-card">
-          <div class="agent-icon">🛡️</div><div class="agent-name">Scoring</div>
-          <div class="agent-role">质量校验 + 防幻觉（链末端）</div>
-          <div class="agent-tools"><span class="tool-tag">evaluate_pipeline_quality</span><span class="tool-tag">check_hallucination</span><span class="tool-tag">generate_score_report</span></div>
+          <div class="agent-icon">🛡️</div><div class="agent-name">Scaffold</div>
+          <div class="agent-role">脚手架强化：契约/证据/一致性/降级审计 + 防幻觉（链末端）</div>
+          <div class="agent-tools"><span class="tool-tag">audit_analysis_scaffold</span><span class="tool-tag">check_hallucination</span></div>
         </div>
       </div>
       <div class="routing-examples" style="margin-top:10px">
-        <strong>🔀 链路与意图路由</strong> — Web 深度分析入口固定走 <code>POST /api/analyze/news → Analysis(news) → Scoring</code>（链失败或无 LLM 时回落直调服务 + 独立 Guard）。AgentRouter 维护意图→链映射：kline / event_impact → Analysis → Scoring；report / news / general → Ingestion → Analysis → Scoring（链差异由 metadata.intent 驱动 AnalysisAgent 内部分发）。研判台账与复盘操作直调 verdict 工具，不走 Agent 链。
+        <strong>🔀 链路与意图路由</strong> — Web 深度分析入口固定走 <code>POST /api/analyze/news → Analysis(news) → Scaffold</code>（链失败或无 LLM 时回落直调服务 + 独立 Guard + 脚手架体检）。AgentRouter 维护意图→链映射：kline / event_impact → Analysis → Scaffold；report / news / general → Ingestion → Analysis → Scaffold（链差异由 metadata.intent 驱动 AnalysisAgent 内部分发）。研判台账与复盘操作直调 verdict 工具，不走 Agent 链。
       </div>
     </div>
 

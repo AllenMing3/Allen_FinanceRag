@@ -9,7 +9,7 @@ Functions:
     _render_base_rate        — 同类基率渲染（命中率/幅度中位数，样本不足诚实标注）
     _build_active_events     — 在途相关重大事件渲染（事件链前情，零编造）
     build_full_analysis_text — 结构化输出 → 完整分析文本（唯一真相源，
-                               同时供 API Guard 校验与 Agent ScoringAgent 上下文）
+                               同时供 API Guard 校验与 Agent ScaffoldAgent 上下文）
 """
 import logging
 
@@ -258,7 +258,7 @@ def build_full_analysis_text(result: dict) -> str:
     We rebuild a text that mirrors what the user actually sees on screen,
     so L4 structure matching and L5/L6 semantic auditing work correctly.
 
-    唯一真相源：API 层 Guard 校验与 Agent 链 ScoringAgent 上下文共用本函数，
+    唯一真相源：API 层 Guard 校验与 Agent 链 ScaffoldAgent 上下文共用本函数，
     确保两条通路检查的文本和用户看到的一致。
     """
     parts = []

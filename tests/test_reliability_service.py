@@ -115,23 +115,23 @@ class TestSerializerSkipped:
 @pytest.mark.unit
 class TestCallSites:
     def test_check_hallucination_empty_text_skipped_not_empty_dict(self):
-        """scoring_tools 空文本曾 return {} 无痕消失 → 现在显式 skipped。"""
-        from financial_rag.tools.analysis.scoring_tools import check_hallucination
+        """scaffold_tools 空文本曾 return {} 无痕消失 → 现在显式 skipped。"""
+        from financial_rag.tools.analysis.scaffold_tools import check_hallucination
         out = check_hallucination("")
         assert out["skipped"] is True
         assert out["skip_reason"] == SKIP_EMPTY_ANSWER
 
     def test_check_hallucination_normal(self):
-        from financial_rag.tools.analysis.scoring_tools import check_hallucination
+        from financial_rag.tools.analysis.scaffold_tools import check_hallucination
         out = check_hallucination(ANSWER, [{"text": SOURCE_TEXT}])
         assert out["skipped"] is False
         assert out["checks"]["L1_source_grounding"]["score"] >= 0
 
-    def test_scoring_agent_can_handle_empty_context(self):
-        """can_handle 兜底：空上下文也运行评分，产出显式未校验而非整层消失。"""
-        from financial_rag.agents.scoring_agent import ScoringAgent
+    def test_scaffold_agent_can_handle_empty_context(self):
+        """can_handle 兜底：空上下文也运行脚手架体检，产出显式标记而非整层消失。"""
+        from financial_rag.agents.scaffold_agent import ScaffoldAgent
         from financial_rag.core.base import AgentContext
-        assert ScoringAgent().can_handle(AgentContext()) is True
+        assert ScaffoldAgent().can_handle(AgentContext()) is True
 
     def test_analysis_router_empty_result_injects_skipped(self):
         from financial_rag.api.analysis_router import _run_hallucination_check
@@ -154,14 +154,3 @@ class TestCallSites:
         hal = result["hallucination"]
         assert hal["skipped"] is False
         assert "L1_source_grounding" in hal["layers"]
-
-    def test_score_report_skipped_branch(self):
-        """skipped 时报告显式说「未校验」，不再误印 0% 可信度。"""
-        from financial_rag.tools.analysis.scoring_tools import generate_score_report
-        out = generate_score_report(
-            pipeline_scores={"grade": "B", "stages": [], "summary": {}},
-            hallucination_check={"skipped": True, "skip_reason": SKIP_NO_SOURCES},
-            query="测试",
-        )
-        assert "未校验" in out["report"]
-        assert "可信度" not in out["report"]
