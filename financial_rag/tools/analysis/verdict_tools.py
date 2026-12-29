@@ -409,7 +409,8 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         return {"available": False, "index_code": index_code, "index_name": name,
                 "reason": "缺少研判日期，无法锚定指数基准价"}
     try:
-        df, source = market.get_index_kline(index_code, days=horizon + 60)
+        # 全量 feed：历史条目（研判日早于最近 90 行）也能锚到基准与窗口，不再被天数截断误判未覆盖
+        df, source = market.get_index_kline(index_code, days=None)
     except Exception as e:
         logger.warning(f"[price_ref] 指数行情获取失败 ({index_code}): {e}")
         return {"available": False, "index_code": index_code, "index_name": name,

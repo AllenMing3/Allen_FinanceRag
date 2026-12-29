@@ -116,11 +116,14 @@ def get_index_kline(index_code: str = DEFAULT_INDEX, days: int = 120,
 
     feed 有该指数数据 → 用 feed（source="user_feed"）；否则 mock（source="mock"）。
     DataFrame 列：date(datetime64)/open/high/low/close/volume/amount，按日期升序。
+    days 缺省/<=0 → 取全部 feed 行（历史回放与老条目对账需要覆盖研判日）。
     """
     feed = _load_feed(path)
     rows = feed.get(index_code) or []
     if rows:
-        df = pd.DataFrame(rows[-days:])
+        if days and days > 0:
+            rows = rows[-days:]
+        df = pd.DataFrame(rows)
         df["date"] = pd.to_datetime(df["date"])
         for c in _NUM_FIELDS:
             if c not in df.columns:

@@ -1695,7 +1695,8 @@ def _suggested_position_pct(entry: dict) -> int:
 
 def chain_position_context(related_verdict_id: str = "",
                            path: str = VERDICT_LEDGER_PATH) -> dict:
-    """事件链在途仓位上下文（2026-12）：沿 chain / chain_links 找同链在途条目并汇总建议仓位。
+    """事件链在途仓位上下文（2026-12）：沿 chain / chain_links 的 reinforce/weaken/override
+    边找同链在途条目并汇总建议仓位（independent 不入边、不计入链仓位）。
 
     只统计在途未裁决条目（_active_entries 排除废弃/黑天鹅/熔断，且 review 为空），
     用于新研判的链内仓位比例推荐（已有仓位 vs 链上限 → 本次增量）。
@@ -1713,12 +1714,14 @@ def chain_position_context(related_verdict_id: str = "",
     for eid, e in active.items():
         ch = e.get("chain") if isinstance(e.get("chain"), dict) else {}
         rid = ch.get("related_verdict_id")
-        if rid in active and rid != eid:
+        rel = str(ch.get("relation") or "").strip().lower()
+        if rel in ("reinforce", "weaken", "override") and rid in active and rid != eid:
             adjacency[eid].add(rid)
             adjacency[rid].add(eid)
         for link in (e.get("chain_links") or []):
             lid = link.get("id") if isinstance(link, dict) else None
-            if lid in active and lid != eid:
+            lrel = str(link.get("relation") or "").strip().lower() if isinstance(link, dict) else ""
+            if lrel in ("reinforce", "weaken", "override") and lid in active and lid != eid:
                 adjacency[eid].add(lid)
                 adjacency[lid].add(eid)
     seen = set()
