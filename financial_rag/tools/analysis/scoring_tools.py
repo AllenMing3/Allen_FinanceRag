@@ -10,7 +10,7 @@
 - 脚手架审计（audit_analysis_scaffold）在 scaffold_tools.py，供 ScaffoldAgent 调用
 """
 import logging
-from typing import Dict, Any, List
+from typing import Dict, List
 
 from financial_rag.tools.core import FunctionDef
 

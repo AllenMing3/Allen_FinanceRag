@@ -12,9 +12,7 @@ K线工具 — 可注册到 FunctionRegistry 的 ETF/股票 K 线分析能力
 import os
 import logging
 from datetime import datetime
-from typing import Dict, List, Optional
-
-import pandas as pd
+from typing import Dict
 
 from financial_rag.tools.core import FunctionDef
 from financial_rag.llm.hook import bound_llm, llm_call, llm_json

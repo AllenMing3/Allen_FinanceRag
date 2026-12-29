@@ -1,6 +1,6 @@
 // FinRAG — store.js | Global reactive state + cross-panel coordination
 //
-// 单一响应式状态源：顶栏徽章 / 侧栏计数 / 面板间跳转 / toast / confirm 全部走这里，
+// 单一响应式状态源：顶栏徽章 / 侧栏计数 / 面板间跳转 / toast 全部走这里，
 // 替代旧架构的 window._xxx 全局函数 + getElementById 直改 DOM。
 import { apiGet } from './api.js';
 
@@ -18,7 +18,6 @@ export const store = reactive({
   verdictReload: 0,           // 自增触发台账重载（新建档 / 裁决后）
   learningReload: 0,          // 自增触发拦截观察簿重载（被拦新闻留档 / 重析后）
   toasts: [],                 // { id, msg, type, removing }
-  confirm: null,              // { title, message, confirmText, cancelText, danger, resolve }
 });
 
 // ── Toast ──
@@ -39,26 +38,6 @@ export function dismissToast(id) {
     const i = store.toasts.findIndex(x => x.id === id);
     if (i >= 0) store.toasts.splice(i, 1);
   }, 200);
-}
-
-// ── Confirm dialog ──
-
-export function confirmDialog(title, message, opts = {}) {
-  return new Promise(resolve => {
-    store.confirm = {
-      title, message,
-      confirmText: opts.confirmText || '确认',
-      cancelText: opts.cancelText || '取消',
-      danger: !!opts.danger,
-      resolve,
-    };
-  });
-}
-
-export function resolveConfirm(value) {
-  const c = store.confirm;
-  store.confirm = null;
-  if (c) c.resolve(value);
 }
 
 // ── Shared actions ──

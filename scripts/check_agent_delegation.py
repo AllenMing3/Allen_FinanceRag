@@ -12,7 +12,6 @@ FORBIDDEN_PATTERNS = [
     "llm.chat",
     "llm.chat_with_tools",
     "HallucinationGuard(",
-    "PipelineScoreCard(",
     "tushare_client",
     "dashscope",
 ]

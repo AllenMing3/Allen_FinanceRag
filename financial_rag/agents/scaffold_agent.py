@@ -26,7 +26,6 @@ Agent 只做编排决策，所有逻辑委托给 tools:
 """
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any
 
 from financial_rag.core.base import BaseAgent, AgentContext, AgentResult
 from financial_rag.guard.service import SKIP_GUARD_ERROR, skipped_guard_result

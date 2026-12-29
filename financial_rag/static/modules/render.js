@@ -1,24 +1,8 @@
-// FinRAG — render.js | Markdown rendering + badge components (Vue)
+// FinRAG — render.js | badge components (Vue)
 //
 // 纯展示助手：颜色/文案映射 + 小型徽章组件。模板插值天然转义，不再需要 escHtml。
 
 const { computed } = Vue;
-
-/**
- * Simple markdown → HTML（先整体转义再做标记替换，v-html 安全）
- */
-export function renderMarkdown(text) {
-  const esc = (typeof text === 'string' ? text : String(text ?? ''))
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return esc
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-    .replace(/^## (.+)$/gm, '<h2>$1</h2>')
-    .replace(/`(.+?)`/g, '<code>$1</code>')
-    .replace(/^&gt; (.+)$/gm, '<div style="border-left:3px solid var(--accent);padding-left:10px;color:var(--text2);margin:6px 0">$1</div>')
-    .replace(/^- (.+)$/gm, '<div style="padding:2px 0">• $1</div>')
-    .replace(/\n/g, '<br>');
-}
 
 // ── 颜色/文案映射 ──
 
@@ -43,14 +27,6 @@ export const DIR_MAP = {
   improving: ['↑', 'var(--ok)'], deteriorating: ['↓', 'var(--danger)'],
   stable: ['→', 'var(--text2)'], mixed: ['↔', '#f59e0b'],
 };
-
-export const SENTIMENT_MAP = {
-  positive: ['积极', '#6bcb77'], negative: ['消极', '#ff6b6b'], neutral: ['中性', '#8b8fa3'],
-};
-
-export function scoreColor(s) {
-  return s >= 0.8 ? 'var(--ok)' : s >= 0.6 ? 'var(--warn)' : 'var(--danger)';
-}
 
 // ── 科创50 温度（指数预期幅度区间，只对重大新闻给）──
 
@@ -153,15 +129,6 @@ export const SeverityBar = {
     return { bars };
   },
   template: `<span style="display:inline-flex;gap:2px"><span v-for="(b, i) in bars" :key="i" style="display:inline-block;width:3px;height:12px;border-radius:2px" :style="{ background: b.color }"></span></span>`,
-};
-
-export const SentimentPill = {
-  props: { value: String },
-  setup(props) {
-    const meta = computed(() => SENTIMENT_MAP[props.value] || SENTIMENT_MAP.neutral);
-    return { meta };
-  },
-  template: `<span :style="{ fontSize: '10px', padding: '1px 6px', borderRadius: '8px', background: meta[1]+'18', color: meta[1] }">{{ meta[0] }}</span>`,
 };
 
 // 台账/列表用的紧凑温度 chip（无幅度时不渲染）

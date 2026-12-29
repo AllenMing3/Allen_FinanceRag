@@ -10,7 +10,7 @@ Tushare 数据客户端 — 获取 K 线和财务指标数据
 """
 import logging
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import pandas as pd
 

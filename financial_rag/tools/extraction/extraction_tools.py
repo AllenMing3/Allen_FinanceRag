@@ -480,29 +480,6 @@ def detect_document_type(text: str) -> str:
 
 # ===================== Tool 5: 搜索查询生成 =====================
 
-_QUERY_GEN_SYSTEM = """你是一个专业的 AI/科技行业检索查询生成器。
-根据给定的文档内容和已抽取的结构化信息，生成 3-5 个多样化的搜索查询。
-
-规则：
-1. 查询应覆盖不同分析角度（如技术能力、商业进展、算力布局、竞争格局、融资估值）
-2. 查询应是自然语言，适合用于知识库搜索
-3. 只输出 JSON 数组格式，不要添加任何解释"""
-
-_QUERY_GEN_PROMPT = """请根据以下信息生成搜索查询：
-
-文档内容摘要：
-{text_summary}
-
-已抽取的财务指标：
-{metrics_summary}
-
-已抽取的实体：
-{entities_summary}
-
-请输出一个 JSON 数组，包含 3-5 个查询字符串，例如：
-["查询1", "查询2", "查询3"]"""
-
-
 def generate_search_queries(
     text: str,
     metrics: Optional[Dict] = None,

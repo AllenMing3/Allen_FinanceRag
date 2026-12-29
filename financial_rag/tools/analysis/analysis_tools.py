@@ -5,7 +5,7 @@
 - analyze_news_deep: 封装 analyze_news_text，返回结构化多维分析
 """
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
 from financial_rag.tools.core import FunctionDef
 from financial_rag.llm.hook import bind_llm, bound_llm

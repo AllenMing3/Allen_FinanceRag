@@ -12,7 +12,7 @@ Agent 只做编排决策，所有重活委托给 tools。
 """
 import re
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, List, Optional
 from concurrent.futures import ThreadPoolExecutor
 
 from financial_rag.core.base import BaseAgent, AgentContext, AgentResult

@@ -11,7 +11,6 @@ import json
 import hashlib
 import logging
 import shutil
-import tempfile
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -354,20 +353,3 @@ def assign_doc_ids(docs: list) -> list:
         if not meta.get("doc_id"):
             meta["doc_id"] = make_doc_id(d)
     return docs
-
-
-def dedup_docs(existing: list, new_docs: list) -> list:
-    """Return only new_docs whose doc_id is NOT already in existing.
-
-    Both lists must have doc_ids assigned (call assign_doc_ids first).
-    """
-    seen = {d.get("meta", {}).get("doc_id") for d in existing if d.get("meta", {}).get("doc_id")}
-    added = []
-    for d in new_docs:
-        did = d.get("meta", {}).get("doc_id")
-        if did and did in seen:
-            continue
-        added.append(d)
-        if did:
-            seen.add(did)
-    return added

@@ -1,8 +1,8 @@
 // FinRAG — ui.js | Shared UI components (Vue)
 //
-// 折叠卡片 / 折叠分区 / 空状态 / 加载指示 / Toast / Confirm。
+// 折叠卡片 / 折叠分区 / 空状态 / 加载指示 / Toast。
 // 折叠状态沿用 localStorage 'finrag-collapse'，与旧版用户习惯兼容。
-import { store, dismissToast, resolveConfirm } from './store.js';
+import { store, dismissToast } from './store.js';
 
 const { ref, computed } = Vue;
 
@@ -12,7 +12,7 @@ const _CK = 'finrag-collapse';
 const _saved = (() => { try { return JSON.parse(localStorage.getItem(_CK) || '{}'); } catch { return {}; } })();
 function _persist() { try { localStorage.setItem(_CK, JSON.stringify(_saved)); } catch { /* ignore */ } }
 
-export function useCollapse(key, defaultCollapsed = false) {
+function useCollapse(key, defaultCollapsed = false) {
   const collapsed = ref(_saved[key] ?? defaultCollapsed);
   const toggle = (e) => {
     if (e && e.target.closest('button, .btn, input, select, a')) return;
@@ -99,18 +99,6 @@ export const LoadingBox = {
   </div>`,
 };
 
-export const ProgressBar = {
-  props: { pct: Number, cls: String },
-  setup(props) {
-    const width = computed(() => Math.min(100, Math.max(0, props.pct || 0)));
-    return { width };
-  },
-  template: `
-  <div class="progress-bar">
-    <div class="progress-fill" :class="cls" :style="{ width: width + '%' }"></div>
-  </div>`,
-};
-
 // ── Toast host ──
 
 const TOAST_ICONS = { success: '✓', error: '✗', warning: '⚠', info: 'ℹ' };
@@ -125,25 +113,6 @@ export const ToastHost = {
       <span class="toast-icon">{{ TOAST_ICONS[t.type] || 'ℹ' }}</span>
       <span class="toast-msg">{{ t.msg }}</span>
       <span class="toast-close" @click="dismissToast(t.id)">✕</span>
-    </div>
-  </div>`,
-};
-
-// ── Confirm host ──
-
-export const ConfirmHost = {
-  setup() {
-    return { store, resolveConfirm };
-  },
-  template: `
-  <div v-if="store.confirm" class="modal-overlay" @click.self="resolveConfirm(false)">
-    <div class="modal-box">
-      <h3>{{ store.confirm.title }}</h3>
-      <p>{{ store.confirm.message }}</p>
-      <div class="modal-actions">
-        <button class="btn btn-secondary" @click="resolveConfirm(false)">{{ store.confirm.cancelText }}</button>
-        <button class="btn" :class="store.confirm.danger ? 'btn-danger' : 'btn-primary'" @click="resolveConfirm(true)">{{ store.confirm.confirmText }}</button>
-      </div>
     </div>
   </div>`,
 };

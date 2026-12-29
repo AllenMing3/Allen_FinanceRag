@@ -1,12 +1,7 @@
 /* FinRAG — datalayer.css | 数据层可观测面板（金融真相源上正文 · 其他基建收折叠） */
 
 .dl-health { padding: 10px 14px; border-radius: var(--radius-sm); font-size: var(--fs-3); font-weight: 600; margin-bottom: 8px; }
-.dl-health-ok { background: rgba(95,191,127,.1); border: 1px solid rgba(95,191,127,.35); color: var(--ok); }
 .dl-health-bad { background: rgba(239,106,117,.1); border: 1px solid rgba(239,106,117,.35); color: var(--danger); }
-.dl-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.dl-chip { font-size: var(--fs-1); color: var(--text2); background: var(--surface2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 3px 10px; }
-.dl-chip strong { color: var(--text1); margin-left: 4px; }
-.dl-issues { margin: 4px 0 12px 18px; font-size: var(--fs-2); color: var(--danger); line-height: 1.8; }
 
 .dl-layer { margin-bottom: 18px; }
 .dl-layer-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: var(--fs-3); font-weight: 700; color: var(--text1); margin-bottom: 8px; }

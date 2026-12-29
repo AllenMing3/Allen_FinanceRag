@@ -39,7 +39,7 @@ L1 输入也会进 L2 的对账样本（如 probability → Brier）。
    边界 eval 集已起步（`financial_rag/eval/golden/hot_news_boundary.json`）。
 3. **旧 scoring 四工具中只有防幻觉是活的**：`check_hallucination` 归 guard；
    `evaluate_pipeline_quality`（阶段固定值）与 `score_extraction_quality`（写死 AI_METRICS 等）
-   算完基本不进产品面，属退役候选；`IngestionScoreCard` 无调用方。
+   算完基本不进产品面，属退役候选；`IngestionScoreCard` 无调用方（已删除）。
 4. **词汇类资产（lexicon 11 段 + hot_news 内嵌 9 组正则）全部是 L1 的「词表实现」**，
    不是 L2 的数字，也不是 C 的契约。按去词汇化方向：判断权归 LLM rubric，词表逐步退为
    兜底 / 诚实降级 / eval 资产，不在此表直接删除。
@@ -57,8 +57,8 @@ L1 输入也会进 L2 的对账样本（如 probability → Brier）。
 | `check_hallucination`（ReliabilityService 透传） | `scoring_tools.py:99-126` | 前端唯一实际消费的评分 | G | 保留，归 guard |
 | `generate_score_report`（阶段条 + 报告拼接 + 未校验文案） | `scoring_tools.py:129-178` | 只进 ScoringAgent 的 `report`；前端只用 `hallucination_report` | X（展示壳 G） | 随旧评分退役；「未校验」文案属 G |
 | `ScoringAgent`（编排 3 工具，恒 `can_handle=True`） | `agents/scoring_agent.py` | `AnalysisAgent → ScoringAgent` 链末端 | X（拆分） | 拆分后若保留 = guard 校验壳；`analysis_router.py:134` 链配置随之改 |
-| `PipelineScoreCard` / `StageScore` / `ScoreGrade` / `StageGroup`（门槛 0.90/0.75/0.60/0.40；组权重 0.15/0.20/0.35/0.30） | `core/scorer.py` | 打分卡容器；`scoring_tools` 只用其 `record/summary` | X | 随旧流程退役；`ScoreGrade` 只是展示刻度 |
-| `IngestionScoreCard`（预处理/切片/分词/索引 4 阶段） | `core/ingestion_scorer.py` | 全仓无调用方 | X | 死代码候选，退役 |
+| `PipelineScoreCard` / `StageScore` / `ScoreGrade` / `StageGroup`（门槛 0.90/0.75/0.60/0.40；组权重 0.15/0.20/0.35/0.30） | `core/scorer.py`（已删除） | 打分卡容器；`scoring_tools` 只用其 `record/summary` | X | 已退役删除（2026-12 死代码清理） |
+| `IngestionScoreCard`（预处理/切片/分词/索引 4 阶段） | `core/ingestion_scorer.py`（已删除） | 全仓无调用方 | X | 已退役删除（2026-12 死代码清理） |
 | 新增审计/置信工具（尚未存在） | — | — | L1 / L2 | 后续拆分后的落点（不沿用 scoring 名称） |
 
 ### 3.2 线 1 边界感信号（判断质量 / 置信 / 依据 / 灰区）
@@ -186,5 +186,5 @@ L1 输入也会进 L2 的对账样本（如 probability → Brier）。
 
 1. **线 1 试点**：热门四条（盘面过滤 + 地域 / 情绪）——✅ 第一阶段已完成（2026-12-23）：加 `confidence` 与灰区出口（neutral/low 不占槽，进 `gray`）、rubric 原则 + 锚例；建 `financial_rag/eval/golden/hot_news_boundary.json`（对华出口管制、巴克莱调查、调查软词误伤、内存涨价 vs 概念股大跌、对冲灰区等 16 条）+ `hot_news_eval.py`；词表仍作兜底（待后续按 eval 结果删/缩）。
 2. **线 2 立账**：把 3.3.2 的散落口径登记进「待校准清单」（逐步收拢到 `calibration.py` 或独立口径表），每条标明来源 / 是否实测 / 用哪个台账分桶校准（`by_means.confidence`、`by_region`、`by_regime`、`calibration()` 等）。
-3. **旧 scoring 收尾**：退役 `evaluate_pipeline_quality` / `score_extraction_quality` / `IngestionScoreCard` / `PipelineScoreCard`；`analysis_router` 只保留 guard 结果；ScoringAgent 改名或并入 guard 壳。
+3. **旧 scoring 收尾**：退役 `evaluate_pipeline_quality` / `score_extraction_quality`（`IngestionScoreCard` / `PipelineScoreCard` 已删除）；`analysis_router` 只保留 guard 结果；ScoringAgent 改名或并入 guard 壳。
 4. **拆分 / 改名**：两主线各自独立命名（如 `judgment_signals` / `calibration`），`scoring` 总名退役。

@@ -4,7 +4,7 @@ Financial RAG 配置 — 与业务完全脱钩，默认使用 DeepSeek API
 import os
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional
+from typing import List
 from dotenv import load_dotenv
 
 # 确保从任意 CWD 运行都能找到项目根目录的 .env

@@ -22,8 +22,8 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple, Union
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Union
 
 from .dashscope_client import DeepSeekLLM, LLMResponse
 

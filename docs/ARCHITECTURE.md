@@ -66,9 +66,9 @@ Agent agents/    3 个：IngestionAgent · AnalysisAgent · ScaffoldAgent（只�
 
 | 目录 | 职责 |
 |------|------|
-| `static/` | 单页工作台：`index.html`、`app.js`（导航 + KeepAlive 面板）、`modules/`（12 个 ES 模块：analyze / az_trend / verdict / graph / data_layer / overview / chain / quality / render / ui / store / api）、`styles/` |
+| `static/` | 单页工作台：`index.html`、`app.js`（导航 + KeepAlive 面板）、`modules/`（10 个 ES 模块：analyze / az_trend / verdict / graph / data_layer / overview / render / ui / store / api）、`styles/` |
 | `api/` | 4 组 router + `app_state.py`（懒初始化、注册表、配置）+ `models.py`（请求模型） |
-| `core/` | `orchestrator.py`（顺序执行 + context 合并）· `agent_router.py`（意图映射）· `factory.py`（依赖装配）· `base.py`；`scorer.py` / `ingestion_scorer.py` 为遗留评分卡 |
+| `core/` | `orchestrator.py`（顺序执行 + context 合并）· `agent_router.py`（意图映射）· `factory.py`（依赖装配）· `base.py` |
 | `agents/` | Ingestion / Analysis / Scaffold |
 | `tools/` | 9 个工具模块（analysis 6 / data 1 / extraction 2）+ `core.py`（FunctionRegistry 与注册） |
 | `pick_news/` | ① 筛选新闻：`hot_news.py`（热门四条：抓取 → 噪声过滤 → 分类 → 2×2 选槽）· `rss_fetcher.py`（权威快讯 + RSS + 检索） |

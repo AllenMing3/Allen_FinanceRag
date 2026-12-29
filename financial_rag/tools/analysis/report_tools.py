@@ -8,7 +8,7 @@
 """
 import json
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, List
 
 from financial_rag.tools.core import FunctionDef
 from financial_rag.llm.hook import bound_llm, llm_call, llm_json

@@ -254,7 +254,7 @@ result = scheduler.run("茅台2024年营收增长了多少？")
 | **2: Index** | `_phase_index()` | `fetched_data` | `indexed_docs`, `retrieved_items` | **Uses `add()` (not `index()`) if KB already has docs** — preserves existing KB. |
 | **3: Process** | `_phase_process()` | `retrieved_items` | `agent_exec_result` | Builds `AgentContext` with `retrieved_items` + `fetched_data` in metadata. Runs orchestrator. |
 | **4: Output** | `_phase_output()` | agent results + retrieved + fetched | `final_output`, `fill_stats` | **Agent findings are prepended** to context_docs (Phase 3 output flows to Phase 4). |
-| **5: Evolve** | `_phase_evolve()` | all previous results | `scorecard`, `hallucination_check` | PipelineScoreCard per-stage scoring + HallucinationGuard verification. |
+| **5: Evolve** | `_phase_evolve()` | all previous results | `hallucination_check` | HallucinationGuard verification. |
 
 ### Pipeline Data Flow (Critical)
 
@@ -265,7 +265,7 @@ Phase 3 (process) ─ agent_exec_result ──────────┐     �
                                                  ↓     ↓    ↓
 Phase 4 (output):  context_docs = [agent_analysis] + [retrieved] + [fetched]
                                                  ↓
-Phase 5 (evolve):  ScoreCard + HallucinationGuard checks final_output against retrieved_items
+Phase 5 (evolve):  HallucinationGuard checks final_output against retrieved_items
 ```
 
 **Key pitfall**: Phase 2 must NOT call `retriever.index()` on fetched data if KB already has documents — it would wipe the existing KB. Use `retriever.add()` for incremental indexing.
@@ -343,7 +343,7 @@ web.py is a **thin HTTP layer**. Business logic lives in the product-step packag
 | Service | File | Purpose |
 |---------|------|----------|
 | `analysis` | `judge/analysis.py` | `analyze_news_text()`, `analyze_topic_research()` — pure functions |
-| `persistence` | `evidence/persistence.py` | `load_kb()`, `save_kb()`, `load_meta()`, `save_meta()`, `assign_doc_ids()`, `dedup_docs()`, `make_doc_id()` — disk I/O + KB resilience |
+| `persistence` | `evidence/persistence.py` | `load_kb()`, `save_kb()`, `load_meta()`, `save_meta()`, `assign_doc_ids()`, `make_doc_id()` — disk I/O + KB resilience |
 | `verdict` | `review/verdict.py` | `record()`, `list_entries()`, `save_review()`, `update_window()`, `save_price_ref()`, `resolve_target()`, `compute_due()`, `summarize()` — news verdict ledger (verification window → due date → human review); stored in `source/verdict_ledger.json`, status derived on read |
 
 **Pattern**: Services take dependencies as parameters (llm, retriever), never import FastAPI. This enables unit testing without HTTP.
@@ -361,7 +361,7 @@ Check persisted index (kb_index.json):
   ├── Index exists & doc count matches → load_index() → kb_built=True (NO re-embed!)
   └── Index missing/stale → retriever.index(kb_docs) → save_index(kb_index.json)
   ↓
-Ingest Files → assign_doc_ids → dedup_docs (skip existing) → retriever.add() (incremental)
+Ingest Files → assign_doc_ids → retriever.add() (incremental)
   ↓
 Subsequent Queries → Hybrid retrieval against indexed KB (no re-index)
   ↓
@@ -375,7 +375,6 @@ Shutdown → persistence.save_kb() + save_meta() + retriever.save_index()
 **KB resilience features:**
 - **Index persistence**: `kb_index.json` stores docs + embeddings + BM25 index. Loaded on startup to skip expensive re-embedding.
 - **Doc identity**: Every doc gets a stable `doc_id` (SHA-256 of source+text[:200]). Used for deduplication.
-- **Ingest dedup**: `dedup_docs()` filters out docs whose doc_id already exists in KB.
 - **Auto-backup**: `_atomic_write_json()` creates `.bak` copy before each write.
 - **News archive rotation**: `append_news_archive()` auto-trims to 5000 lines max.
 
@@ -395,13 +394,6 @@ if not _state.get("kb_built"):
 ---
 
 ## 9. Scoring & Anti-Hallucination
-
-### PipelineScoreCard (`core/scorer.py`)
-
-Per-stage scoring with independent metrics:
-- Tokenization → BM25 → Vector → RRF → Rerank → Chunk → LLM → Hallucination
-- Each stage: score (0-1.0) + diagnosis + elapsed_ms
-- Grade: A (≥0.90), B (≥0.75), C (≥0.50), D (<0.50)
 
 ### HallucinationGuard (`guard/reflector.py`)
 
@@ -454,14 +446,14 @@ ReAct cycle: Think → Retrieve → Act → Observe → Judge
 | Layer | Files |
 |-------|-------|
 | **Agents** | `agents/ingestion_agent.py`, `agents/analysis_agent.py` (unified), `agents/scoring_agent.py`, `agents/utils.py` |
-| **Core** | `core/base.py` (BaseAgent+AgentContext+AgentResult), `core/orchestrator.py`, `core/pipeline.py`, `core/factory.py`, `core/agent_router.py`, `core/router.py`, `core/scorer.py`, `core/ingestion_scorer.py` (`core/protocol.py`/`data_orchestrator.py` 存在但未接入生产) |
+| **Core** | `core/base.py` (BaseAgent+AgentContext+AgentResult), `core/orchestrator.py`, `core/pipeline.py`, `core/factory.py`, `core/agent_router.py`, `core/router.py` (`core/protocol.py`/`data_orchestrator.py` 存在但未接入生产) |
 | **Retrieval** | `retrievers/hybrid_engine.py` (HybridRetriever), `retrievers/bm25_engine.py`, `retrievers/vector_engine.py`, `retrievers/fusion.py`, `retrievers/filters.py`, `retrievers/chunker.py`, `retrievers/persistence.py`, `retrievers/preprocessor.py`, `retrievers/query_parser.py`, `retrievers/metadata.py`, `retrievers/dictionaries.py` |
 | **Tools** | `tools/core.py` (FunctionRegistry+ToolExecutor+ToolCallSession), `tools/extraction_tools.py`, `tools/document_parse_tools.py`, `tools/news_tools.py`, `tools/kline_tools.py`, `tools/event_impact_tools.py`, `tools/kb_tools.py`, `tools/chunk_tools.py`, `tools/scoring_tools.py`, `tools/report_tools.py`, `tools/analysis_tools.py`, `tools/verdict_tools.py` |
 | **Guard** | `guard/reflector.py` (HallucinationGuard + ReflectionLoop) |
 | **Services** | `judge/analysis.py` (pure business logic), `evidence/persistence.py` (KB/metadata/index I/O + dedup + backup), `review/verdict.py` (verdict ledger + target resolution + hit rate) |
 | **LLM** | `llm/caller.py` (LLMCaller smart layer), `llm/hook.py` (bind_llm / bound_llm + llm_call / llm_json), `llm/dashscope_client.py`, `llm/model_router.py` |
 | **Data** | `rss_fetcher.py` (news: 10jqka/Sina/EastMoney), `tushare_client.py` (K-line + financials) |
-| **Quality** | `core/scorer.py` (PipelineScoreCard), `guard/reflector.py` (HallucinationGuard) |
+| **Quality** | `guard/reflector.py` (HallucinationGuard) |
 | **Web** | `web.py` (FastAPI endpoints), `static/` (HTML/CSS/JS frontend) |
 | **Config** | `config.py` (all settings), `.env` (API keys) |
 

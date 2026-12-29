@@ -5,7 +5,6 @@
 """
 import os
 import logging
-from typing import Any, Optional
 
 from financial_rag.core.base import ExecutionMode
 from financial_rag.core.orchestrator import AgentOrchestrator, CoordinatorConfig

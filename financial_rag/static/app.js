@@ -6,15 +6,11 @@
 import { apiGet } from './modules/api.js';
 import { store, refreshKBStatus, gotoPanel } from './modules/store.js';
 import {
-  CollapseCard, CollapseSection, EmptyState, LoadingBox, ProgressBar, ToastHost, ConfirmHost,
+  CollapseCard, CollapseSection, EmptyState, LoadingBox, ToastHost,
 } from './modules/ui.js';
 import {
-  VerdictBadge, ConfidenceBadge, DirectionArrow, SeverityBar, SentimentPill, Star50Chip,
+  VerdictBadge, ConfidenceBadge, DirectionArrow, SeverityBar, Star50Chip,
 } from './modules/render.js';
-import {
-  GuardLayers, IssueList, ScoreExplain, ScoreSuggestions, CredibilityDetails, CredibilityCard,
-  ProvenanceNote, GuardBadge, GuardBadgeLite, EvidenceSources,
-} from './modules/quality.js';
 import { OverviewPanel } from './modules/overview.js';
 import { AnalyzePanel } from './modules/analyze.js';
 import { VerdictPanel } from './modules/verdict.js';
@@ -150,8 +146,7 @@ const Root = {
     </div>
   </div>
 
-  <toast-host></toast-host>
-  <confirm-host></confirm-host>`,
+  <toast-host></toast-host>`,
 };
 
 // ── 全局注册共享组件（面板模板以 kebab-case 直接引用）──
@@ -161,25 +156,12 @@ const GLOBAL_COMPONENTS = {
   'collapse-section': CollapseSection,
   'empty-state': EmptyState,
   'loading-box': LoadingBox,
-  'progress-bar': ProgressBar,
   'toast-host': ToastHost,
-  'confirm-host': ConfirmHost,
   'verdict-badge': VerdictBadge,
   'confidence-badge': ConfidenceBadge,
   'direction-arrow': DirectionArrow,
   'severity-bar': SeverityBar,
-  'sentiment-pill': SentimentPill,
   'star50-chip': Star50Chip,
-  'guard-layers': GuardLayers,
-  'issue-list': IssueList,
-  'score-explain': ScoreExplain,
-  'score-suggestions': ScoreSuggestions,
-  'credibility-details': CredibilityDetails,
-  'credibility-card': CredibilityCard,
-  'provenance-note': ProvenanceNote,
-  'guard-badge': GuardBadge,
-  'guard-badge-lite': GuardBadgeLite,
-  'evidence-sources': EvidenceSources,
 };
 for (const [name, comp] of Object.entries(GLOBAL_COMPONENTS)) app.component(name, comp);
 app.mount('#app');

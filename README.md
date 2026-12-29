@@ -138,7 +138,7 @@ AgentOrchestrator · 深度分析主线固定 Analysis(news) → Scaffold
 | 层 | 选型 |
 |----|------|
 | 后端 | FastAPI + uvicorn；重端点同步 def 进线程池，orchestrator 每请求新建 |
-| 前端 | Vue 3 CDN + 原生 JS ES Modules（12 个模块，含 chain.js / az_trend.js，无构建步骤）+ 暗色主题 |
+| 前端 | Vue 3 CDN + 原生 JS ES Modules（10 个模块，含 az_trend.js，无构建步骤）+ 暗色主题 |
 | LLM | DeepSeek 官方 API（默认 `deepseek-flash`，`LLM_MODEL` 可覆盖；OpenAI 兼容 Chat Completions，含 function calling） |
 | 行情与新闻源 | 同花顺官方金融数据（指数日线自动同步，非实时）· 量子位 / IT之家 / TechCrunch AI / The Verge AI / OpenAI News / Hacker News（热门四选 RSS 源）· Tushare（无权限自动回落） |
 | 可观测性（可选，默认关闭） | Arize Phoenix（OpenInference / OTel，独立 `.venv-obs` + OTLP 外推） |

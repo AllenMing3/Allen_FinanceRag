@@ -20,7 +20,6 @@ FinRAG — 重大新闻 → 科创50 影响研判
   3. core/agent_router.py — 意图路由 (AgentRouter)
   4. core/factory.py     — 工厂函数 (create_orchestrator, setup_environment)
   5. guard/reflector.py  — ReAct 反思 + 防幻觉
-  6. core/scorer.py      — 全链路打分卡
 
 三个专业化 Agent:
   - IngestionAgent   AI 行业文档摄取 + 元数据提取 (via tool calling)
@@ -38,7 +37,6 @@ from financial_rag.config import config, AppConfig
 from financial_rag.core import (
     AgentOrchestrator, ExecutionMode,
     HallucinationGuard,
-    PipelineScoreCard, StageScore, ScoreGrade, create_scorecard,
 )
 from financial_rag.agents import (
     IngestionAgent, AnalysisAgent, ScaffoldAgent,
@@ -66,8 +64,6 @@ __all__ = [
     "AgentOrchestrator", "ExecutionMode",
     # Core - Guard
     "HallucinationGuard",
-    # Core - Scorer
-    "PipelineScoreCard", "StageScore", "ScoreGrade", "create_scorecard",
     # Agents
     "IngestionAgent", "AnalysisAgent", "ScaffoldAgent",
     # Function Registry & Tool Calling

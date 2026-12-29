@@ -17,7 +17,7 @@
 import json
 import time
 import logging
-from typing import Dict, List, Optional, Callable, Any, Union
+from typing import Dict, List, Optional, Callable, Any
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -249,25 +249,6 @@ class ToolExecutor:
                 results_map[futures[f]] = result
         return [results_map[r.id] for r in requests]
 
-    def execute_and_report(
-        self, requests: List[ToolCallRequest], scorecard=None
-    ) -> List[ToolCallResult]:
-        """执行并自动记录到打分卡"""
-        results = self.execute_batch(requests)
-        if scorecard:
-            for r in results:
-                stage_key = f"tool_{r.name}"
-                score = 0.9 if r.success else 0.2
-                scorecard.record(
-                    stage_key,
-                    f"[能力] {r.name}",
-                    score,
-                    elapsed_ms=r.elapsed_ms,
-                    details={"success": r.success, "tokens": r.token_count,
-                              "error": r.error if not r.success else ""},
-                )
-        return results
-
 
 # ---- 分类映射 ----
 
@@ -425,13 +406,12 @@ class ToolCallSession:
         self.max_rounds = max_rounds
         self.verbose = verbose
 
-    def run(self, query: str, scorecard=None) -> ToolCallStats:
+    def run(self, query: str) -> ToolCallStats:
         """
         执行一次完整的 function calling 会话
 
         Args:
             query: 用户问题
-            scorecard: 可选，PipelineScoreCard 用于记录每个工具调用的评分
 
         Returns:
             ToolCallStats 包含所有工具调用和执行统计
@@ -468,7 +448,7 @@ class ToolCallSession:
                 logger.info(f"[Round {round_num + 1}] LLM 选择了: {names}")
 
             requests = [ToolCallRequest.from_llm(tc) for tc in resp.tool_calls]
-            results = self.executor.execute_and_report(requests, scorecard)
+            results = self.executor.execute_batch(requests)
             stats.calls.extend(results)
             stats.rounds = round_num + 1
 
@@ -485,24 +465,6 @@ class ToolCallSession:
             logger.info(
                 f"会话完成: {stats.rounds} 轮, {stats.succeeded}/{len(stats.calls)} 个工具成功, "
                 f"耗时 {stats.total_elapsed_ms:.0f}ms"
-            )
-
-        # 记录汇总到打分卡
-        if scorecard:
-            avg_score = sum(
-                (0.9 if c.success else 0.2) for c in stats.calls
-            ) / max(len(stats.calls), 1) if stats.calls else 0
-            scorecard.record(
-                "tool_session_summary",
-                "Function Calling 汇总",
-                avg_score,
-                elapsed_ms=stats.total_elapsed_ms,
-                details={
-                    "rounds": stats.rounds,
-                    "tools_used": stats.tools_used,
-                    "succeeded": stats.succeeded,
-                    "failed": stats.failed,
-                },
             )
 
         return stats

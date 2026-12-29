@@ -279,18 +279,8 @@ html, body {
 }
 .health-banner .hb-icon { font-size: 14px; flex-shrink: 0; }
 .health-banner .hb-msg { flex: 1; }
-.health-banner .hb-action {
-  font-size: var(--fs-1);
-  padding: 3px 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  border: 1px solid;
-  background: transparent;
-}
 .health-banner.hb-warn { background: rgba(227,179,65,.06); color: var(--warn); }
-.health-banner.hb-warn .hb-action { border-color: var(--warn); color: var(--warn); }
 .health-banner.hb-error { background: rgba(239,106,117,.06); color: var(--danger); }
-.health-banner.hb-error .hb-action { border-color: var(--danger); color: var(--danger); }
 
 /* ── Section dividers ── */
 .section-divider {

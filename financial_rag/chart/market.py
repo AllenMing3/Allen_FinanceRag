@@ -150,33 +150,6 @@ def trading_calendar(past: int = 120, future: int = 60, path: Optional[str] = No
     return {"dates": all_dates, "source": source, "feed_max": feed_max}
 
 
-def market_state(index_code: str = DEFAULT_INDEX, lookback: int = 20,
-                 path: Optional[str] = None) -> dict:
-    """市场状态快照：最新收盘 / 近 lookback 日涨跌 / 日波动率（研判参考与工具暴露）。"""
-    df, source = get_index_kline(index_code, days=lookback + 1, path=path)
-    name = INDEX_NAMES.get(index_code, index_code)
-    if df.empty or len(df) < 2:
-        return {"available": False, "index_code": index_code, "index_name": name,
-                "data_source": source, "reason": "指数 K 线不足，无法计算市场状态"}
-    closes = df["close"].astype(float)
-    last = float(closes.iloc[-1])
-    prev = float(closes.iloc[0])
-    change = (last / prev - 1) * 100 if prev else 0.0
-    daily_ret = closes.pct_change().dropna()
-    vol = float(daily_ret.std()) * 100 if len(daily_ret) else 0.0
-    return {
-        "available": True,
-        "index_code": index_code,
-        "index_name": name,
-        "data_source": source,
-        "last_date": df["date"].iloc[-1].strftime("%Y-%m-%d"),
-        "last_close": round(last, 2),
-        "lookback_days": len(df) - 1,
-        f"change_{lookback}d_pct": round(change, 2),
-        "daily_vol_pct": round(vol, 2),
-    }
-
-
 def external_lead_state(lookback: int = 20, path: Optional[str] = None) -> dict:
     """外部引领市场（纳指ETF）快照槽位：只读真实 feed，未登记诚实缺席。
 

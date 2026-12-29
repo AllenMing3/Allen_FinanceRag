@@ -11,8 +11,8 @@ V1 能力:
 
 import logging
 import re
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from datetime import datetime
+from typing import Dict, List
 
 from financial_rag.tools.core import FunctionDef
 from financial_rag.llm.hook import bound_llm, llm_json
