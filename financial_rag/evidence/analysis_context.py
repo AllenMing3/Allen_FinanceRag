@@ -152,7 +152,7 @@ def _build_active_events(cases: list) -> str:
 
 
 def _build_market_context(state: dict, external: dict = None, regime: dict = None,
-                          volume: dict = None) -> str:
+                          volume: dict = None, volume_price: dict = None) -> str:
     """把两市成交额快照渲染为注入 prompt 的流动性背景（输入支撑输出）。
 
     纯渲染：state 由调用方从 market.market_turnover_state() 取。
@@ -170,6 +170,9 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
     volume：指数自身量能快照（market.index_volume_state()），同纪律——只有真实
     feed 且最新交易日有成交量才给数字，缺席/mock 只给声明；量能是量价背景、
     不得当作 key_signal 的原文证据；缺省 None 不渲染，旧调用方行为不变。
+
+    volume_price：量价定性快照（market.volume_price_state()），5日均量 vs 前20日
+    均量方向 × 同窗价格方向 → 9 象限标签；同纪律只渲染真实 feed，缺省 None 不渲染。
     """
     if not state or not state.get("available"):
         base = "（两市成交额数据暂缺，无法判断流动性环境；禁止编造成交额数字）"
@@ -222,6 +225,28 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
                 f"较均量 {volume['ratio_vs_avg_pct']:+.1f}%（{volume['trend']}）。数据源：用户每日 feed。\n"
                 "用法：量价配合辅助判断（放量上涨确认趋势、缩量上涨谨慎追高、放量下跌抛压重、缩量下跌抛压趋竭）；"
                 "判幅度与写 basis 时可参考量能背景，但量能本身不是新闻事件，不得当作 key_signal 的原文证据。"
+            )
+    # 量价定性（2026-12-29）：5日均量 vs 前20日均量方向 × 同窗价格方向 → 结构化定性标签
+    if volume_price is not None:
+        vp_name = volume_price.get("index_name") or "科创50"
+        if not volume_price.get("available"):
+            reason = volume_price.get("reason")
+            base += (f"\n{vp_name}量价定性：数据暂缺"
+                     + (f"（{reason}）" if reason else "")
+                     + "；无法参考量价关系，禁止编造量价状态。")
+        elif volume_price.get("data_source") != "user_feed":
+            base += (f"\n（{vp_name}量价定性仅有模拟数据，不可用于判断真实量价配合；"
+                     "禁止编造量价状态）")
+        else:
+            base += (
+                f"\n{vp_name}量价定性：{volume_price['label']}"
+                f"（近{volume_price['recent_days']}日均量较前{volume_price['baseline_days']}日"
+                f" {volume_price['volume_ratio_pct']:+.1f}% 属{volume_price['volume_trend']}，"
+                f"同窗收盘 {volume_price['price_change_pct']:+.2f}% 属{volume_price['price_dir']}）。"
+                "数据源：用户每日 feed。\n"
+                "用法：放量上攻=增量确认趋势；缩量反弹=承接不足谨慎追高；放量杀跌=抛压重；"
+                "缩量阴跌=抛压趋竭；放量滞涨=高位分歧警惕派发。"
+                "量价定性是量能背景、不是新闻事件，不得当作 key_signal 的原文证据。"
             )
     # 行情分档背景（2026-12-14 用户拍板三分档）：分档决定任务重点，不直接改融合数学
     if regime is not None:

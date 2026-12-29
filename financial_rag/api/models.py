@@ -12,18 +12,6 @@ class AnalyzeNewsRequest(BaseModel):
     source_region: str = "domestic"   # domestic | international（新闻来源地域，供分地域战绩对比）
 
 
-class ChatFollowupRequest(BaseModel):
-    session_id: str
-    message: str
-
-
-class CreateSessionRequest(BaseModel):
-    session_type: str = "news"  # "news" | "topic"
-    title: str = ""
-    initial_analysis: str = ""
-    context: dict = {}
-
-
 class VerdictReviewRequest(BaseModel):
     human_verdict: str      # correct | wrong | inconclusive | unfermented | superseded
     note: str = ""

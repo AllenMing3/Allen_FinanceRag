@@ -40,7 +40,7 @@ def record_news_verdict(
 
     Args:
         result: /api/analyze/news 的结果 dict（含 structured/assessment/entities）
-        session_id: 关联的追问会话 ID（供复盘页跳回原会话）
+        session_id: 关联会话 ID（历史字段：追问能力已下线 2026-12，旧台账保留原值）
         news_text: 新闻原文（留前 300 字摘要作证据）
         topic: 会话话题（公司名/关键词）
         source_region: 新闻来源地域 domestic/international（供分地域战绩对比）
@@ -78,6 +78,9 @@ def record_news_verdict(
         return out
 
     try:
+        # 精准留痕（2026-12-29）：建档落盘判定模型（LLM 路径 meta.model；无 LLM 路径空串 → unknown）
+        stats = result.get("assessment_stats")
+        model = str((stats or {}).get("model") or "") if isinstance(stats, dict) else ""
         entry = ledger.record(
             session_id=session_id,
             topic=topic or result.get("topic") or "",
@@ -91,6 +94,8 @@ def record_news_verdict(
             judgment_trace=result.get("judgment_trace"),
             source_region=source_region,
             market_regime=result.get("market_regime", ""),
+            volume_price=result.get("volume_price"),
+            model=model,
         )
     except Exception as e:
         logger.error(f"[record_news_verdict] 建档失败: {e}")

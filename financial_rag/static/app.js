@@ -2,7 +2,7 @@
 //
 // 架构：全局 reactive store（store.js）+ KeepAlive 动态面板组件。
 // 面板切换不再直改 DOM class，而是 store.panel 驱动 <component :is>；
-// 各面板 onActivated 自行刷新，跨面板联动走 store（openChat / verdictReload 等）。
+// 各面板 onActivated 自行刷新，跨面板联动走 store（verdictReload 等）。
 import { apiGet } from './modules/api.js';
 import { store, refreshKBStatus, gotoPanel } from './modules/store.js';
 import {
@@ -13,11 +13,10 @@ import {
 } from './modules/render.js';
 import {
   GuardLayers, IssueList, ScoreExplain, ScoreSuggestions, CredibilityDetails, CredibilityCard,
-  ProvenanceNote, GuardBadge, GuardBadgeLite, EvidenceSources, FollowupQuality,
+  ProvenanceNote, GuardBadge, GuardBadgeLite, EvidenceSources,
 } from './modules/quality.js';
 import { OverviewPanel } from './modules/overview.js';
 import { AnalyzePanel } from './modules/analyze.js';
-import { ChatPanel } from './modules/chat.js';
 import { VerdictPanel } from './modules/verdict.js';
 import { GraphPanel } from './modules/graph.js';
 import { DataLayerPanel } from './modules/data_layer.js';
@@ -35,7 +34,7 @@ const PANELS = {
 // ── 侧栏导航：主研判通路在上，支撑工具在下（分组 / 分隔线 / 计数与旧版一致）──
 const NAV = [
   { group: '核心研判' },
-  { panel: 'analyze', icon: '🧠', label: '深度分析', sub: '新闻研判 · 科创50 温度 · 追问' },
+  { panel: 'analyze', icon: '🧠', label: '深度分析', sub: '新闻研判 · 科创50 温度' },
   { panel: 'verdict', icon: '🎯', label: '研判复盘', sub: 'Verify · Review · Hit Rate', count: () => store.verdictDue },
   { panel: 'graph', icon: '📈', label: '时间线', sub: '点位走势 · 目标带 · 里程碑' },
   { divider: true },
@@ -181,8 +180,6 @@ const GLOBAL_COMPONENTS = {
   'guard-badge': GuardBadge,
   'guard-badge-lite': GuardBadgeLite,
   'evidence-sources': EvidenceSources,
-  'followup-quality': FollowupQuality,
-  'chat-panel': ChatPanel,
 };
 for (const [name, comp] of Object.entries(GLOBAL_COMPONENTS)) app.component(name, comp);
 app.mount('#app');

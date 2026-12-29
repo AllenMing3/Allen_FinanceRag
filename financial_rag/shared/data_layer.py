@@ -98,10 +98,6 @@ STORE_REGISTRY = [
      "kind": "text", "owner": "evidence/persistence.py",
      "writers": ["_bump_version"], "regenerable": True, "rebuild_source": None,
      "desc": "每次 save_kb 自增的计数器"},
-    {"id": "conversations", "name": "追问会话", "layer": "state", "rel": "conversations",
-     "kind": "dir_json", "owner": "shared/conversation.py",
-     "writers": ["_save_session"], "regenerable": True, "rebuild_source": None,
-     "desc": "每 session 一个 JSON（历史消息+压缩摘要），供开卷追问"},
     {"id": "learning", "name": "学习历史", "layer": "state", "rel": "learning/history.jsonl",
      "kind": "jsonl", "owner": "evidence/persistence.py",
      "writers": ["append_learning_record"], "regenerable": True, "rebuild_source": None,
@@ -118,9 +114,6 @@ STORE_REGISTRY = [
 # ---------------------------------------------------------------------------
 
 FLOW_MAP = [
-    {"id": "chat_followup", "name": "追问对话", "trigger": "深度分析 → 追问发送",
-     "writes_to": ["conversations"],
-     "note": "conversation.py：每轮内存+磁盘双写会话 JSON"},
     {"id": "record_verdict", "name": "研判建档", "trigger": "深度分析 → 新闻解读（重大入台账 / 非重大入拦截观察）",
      "writes_to": ["verdict_ledger", "intercept_ledger"],
      "note": "analysis_router 委托 record_news_verdict：重大性硬门槛达标建档 verdict_ledger（非重大不入台账但留档 "

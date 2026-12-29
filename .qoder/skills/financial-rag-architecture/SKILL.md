@@ -336,9 +336,9 @@ web.py is a **thin HTTP layer**. Business logic lives in the product-step packag
 - `pick_news/` — ① 筛选新闻：hot_news（热门四条）+ rss_fetcher（RSS / 门户源）
 - `judge/` — ② 判别涨跌幅：analysis*（研判编排）+ judgment/（重大性 / 幅度 / 融合 / 操作节奏）+ intercept（拦截观察）
 - `chart/` — ③ 出图供数：market（指数序列 / 日历 / 状态）+ market_sync（腾讯日线同步）
-- `evidence/` — ④ 依据：analysis_context / context_builder / persistence
+- `evidence/` — ④ 依据：analysis_context / persistence
 - `review/` — ⑤ 复盘回流：verdict（台账）
-- `shared/` — 共享支撑：lexicon / calibration / conversation / data_layer
+- `shared/` — 共享支撑：lexicon / calibration / data_layer
 
 | Service | File | Purpose |
 |---------|------|----------|

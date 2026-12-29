@@ -642,6 +642,8 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
         "by_region": region_stats(entries),
         # 行情分档战绩：上涨/常规/下跌分桶，量化「下跌市新闻影响多有限」+ 回调判别胜率
         "by_regime": regime_stats(entries),
+        # 量价定性战绩（2026-12-29）：放量上攻/缩量阴跌…分桶，给量能校准/因子入库攒样本
+        "by_volume": volume_stats(entries),
         # 买卖点推荐胜率：建档锚点进、区间远端出，推荐错了也是样本
         "trades": trade_stats(entries),
     }
@@ -1146,6 +1148,87 @@ def regime_stats(entries: list) -> dict:
             "tv_hit_rate": round(s["tv_correct"] / s["tv_n"], 4) if s["tv_n"] else None,
             "end_n": s["end_n"],
             "migrated_n": s["migrated_n"],
+        })
+    return {"rows": rows}
+
+
+# 量价定性分桶固定行序（放量→持平→缩量 × 上攻/滞涨/杀跌语义序；旧条目 unknown 单列）
+_VOLUME_PRICE_ORDER = (
+    "放量上攻", "缩量反弹", "温和上涨", "放量滞涨", "量价平稳",
+    "缩量整理", "放量杀跌", "温和下跌", "缩量阴跌", "unknown",
+)
+
+
+def volume_stats(entries: list) -> dict:
+    """量价定性 × 战绩：按建档时量价定性标签（放量上攻/缩量阴跌…）分桶。
+
+    与 regime_stats 同纪律：命中率分母只含 correct+wrong；区间命中率只统计
+    窗口走完且有 magnitude_check 的样本；旧条目无 volume_price 归 unknown 单列
+    不回填；无样本比率全 None，零编造。
+    """
+    entries = _active_entries(entries)
+    buckets = {k: {"n": 0, "bullish": 0, "bearish": 0, "neutral": 0,
+                   "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0,
+                   "mag_x_n": 0, "mag_x_in": 0,
+                   "dir_n": 0, "dir_hit": 0, "bull_actuals": []}
+               for k in _VOLUME_PRICE_ORDER}
+    for e in entries:
+        vp = e.get("volume_price") if isinstance(e.get("volume_price"), dict) else {}
+        key = vp.get("label")
+        if key not in buckets:
+            key = "unknown"
+        s = buckets[key]
+        s["n"] += 1
+        direction = e.get("verdict", "")
+        if direction in ("bullish", "bearish", "neutral"):
+            s[direction] += 1
+        hv = (e.get("review") or {}).get("human_verdict")
+        if hv in ("correct", "wrong"):
+            s[hv] += 1
+        ref = _price_ref(e)
+        mc = ref.get("magnitude_check")
+        if ref.get("available") and ref.get("window_complete") and isinstance(mc, dict):
+            s["mag_n"] += 1
+            if mc.get("in_range"):
+                s["mag_in"] += 1
+        mcx = ref.get("magnitude_check_excess")
+        if ref.get("available") and ref.get("window_complete") and isinstance(mcx, dict):
+            s["mag_x_n"] += 1
+            if mcx.get("in_range"):
+                s["mag_x_in"] += 1
+        dm = ref.get("direction_match")
+        if ref.get("available") and ref.get("window_complete") and isinstance(dm, bool):
+            s["dir_n"] += 1
+            if dm:
+                s["dir_hit"] += 1
+        if direction == "bullish" and ref.get("available") and ref.get("window_complete"):
+            a = ref.get("change_pct")
+            if isinstance(a, (int, float)):
+                s["bull_actuals"].append(float(a))
+    rows = []
+    for key in _VOLUME_PRICE_ORDER:
+        s = buckets[key]
+        denom = s["correct"] + s["wrong"]
+        ba = sorted(s["bull_actuals"])
+        bn = len(ba)
+        bull_med = round(ba[bn // 2] if bn % 2 else (ba[bn // 2 - 1] + ba[bn // 2]) / 2, 2) if bn else None
+        rows.append({
+            "key": key,
+            "n": s["n"],
+            "bullish": s["bullish"],
+            "bearish": s["bearish"],
+            "neutral": s["neutral"],
+            "bullish_ratio": round(s["bullish"] / s["n"], 4) if s["n"] else None,
+            "reviewed": denom,
+            "hit_rate": round(s["correct"] / denom, 4) if denom else None,
+            "mag_n": s["mag_n"],
+            "in_range_rate": round(s["mag_in"] / s["mag_n"], 4) if s["mag_n"] else None,
+            "excess_n": s["mag_x_n"],
+            "excess_in_range_rate": round(s["mag_x_in"] / s["mag_x_n"], 4) if s["mag_x_n"] else None,
+            "dir_n": s["dir_n"],
+            "dir_hit_rate": round(s["dir_hit"] / s["dir_n"], 4) if s["dir_n"] else None,
+            "bull_n": bn,
+            "bull_actual_median_pct": bull_med,
         })
     return {"rows": rows}
 
@@ -1737,7 +1820,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
            assessment: str = "", confidence: str = "", analysis_path: str = "",
            entities: dict = None, materiality: dict = None,
            judgment_trace: dict = None, source_region: str = "domestic",
-           market_regime: str = "",
+           market_regime: str = "", volume_price: dict = None, model: str = "",
            path: str = VERDICT_LEDGER_PATH) -> dict:
     """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
 
@@ -1746,14 +1829,33 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
     （fermentation，固定 30 自然日，缺失补默认）；verification 降为过程观察窗。
     事件链：chain_relation 指向在途前情，非法关联丢弃不阻断建档。
     黑天鹅（v3）：structured.black_swan.is_black_swan 为真时落 black_swan 标记（source=llm）。
+    精准留痕（2026-12-29）：model + prompt_hash（NEWS_ASSESSMENT_SYSTEM md5 前 12 位）
+    落盘——改 prompt / 换模型前后的战绩可按版本分桶；无 LLM 路径/旧条目记 unknown。
     """
     from financial_rag.judge.analysis_contract import _default_verification, _default_fermentation
+
+    # 精准留痕（2026-12-29）：判定模型 + prompt 版本指纹——按版本分桶战绩不混锅
+    from financial_rag.prompts.assessment import NEWS_ASSESSMENT_SYSTEM
+    prompt_hash = hashlib.md5(NEWS_ASSESSMENT_SYSTEM.encode("utf-8")).hexdigest()[:12]
+    model_name = (model or "").strip()[:64] or "unknown"
 
     structured = structured or {}
     # 新闻来源地域归一：只认 domestic/international，其余（含旧条目空值）归 unlabeled
     region = source_region if source_region in ("domestic", "international") else "unlabeled"
     # 建档时行情分档归一：只认 up/range/down，其余（含旧调用缺省）归 unknown
     regime = market_regime if market_regime in ("up", "range", "down") else "unknown"
+    # 建档时量价定性快照归一（2026-12-29）：只认真实 feed 且可用的快照，存精简字段；
+    # mock/缺席存 None（旧条目无此字段归 unknown 分桶，不回填不编造）
+    vp_snap = None
+    if (isinstance(volume_price, dict) and volume_price.get("available")
+            and volume_price.get("data_source") == "user_feed"):
+        vp_snap = {
+            "label": volume_price.get("label"),
+            "volume_trend": volume_price.get("volume_trend"),
+            "price_dir": volume_price.get("price_dir"),
+            "volume_ratio_pct": volume_price.get("volume_ratio_pct"),
+            "price_change_pct": volume_price.get("price_change_pct"),
+        }
     verification = structured.get("verification")
     if not isinstance(verification, dict) or not verification:
         verification = _default_verification()
@@ -1822,6 +1924,9 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "verdict_reasoning": structured.get("verdict_reasoning", ""),
         "reasoning_plan": structured.get("reasoning_plan", ""),
         "analysis_path": analysis_path or "",
+        # 精准留痕（2026-12-29）：判定模型 + prompt 版本指纹（按版本分桶复盘）
+        "model": model_name,
+        "prompt_hash": prompt_hash,
         "degraded": bool(structured.get("degraded")),
         "verification": verification,
         "target_name": target_name,
@@ -1846,6 +1951,8 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "source_region": region,
         # 建档时行情分档（2026-12-14）：up/range/down/unknown，供下跌仓位封顶与分行情战绩
         "market_regime": regime,
+        # 建档时量价定性快照（2026-12-29）：放量上攻/缩量阴跌…，供分能量桶战绩校准
+        "volume_price": vp_snap,
         # 单边上涨市的回调vs反转判别（LLM 输出软校验）；2026-12-15 硬兜底：
         # 仅 up 市利空/回调信号保留，其他行情或利好/中性强制 null（不污染 tv_hit_rate）
         "trend_view": (structured.get("trend_view")
@@ -1911,12 +2018,15 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "verdict_reasoning": entry["verdict_reasoning"],
                 "reasoning_plan": entry["reasoning_plan"],
                 "analysis_path": entry["analysis_path"],
+                "model": entry["model"],
+                "prompt_hash": entry["prompt_hash"],
                 "degraded": entry["degraded"],
                 "star50_impact": entry["star50_impact"],
                 "materiality": entry["materiality"],
                 "judgment_trace": entry["judgment_trace"],
                 "source_region": entry["source_region"],
                 "market_regime": entry["market_regime"],
+                "volume_price": entry["volume_price"],
                 "trend_view": entry["trend_view"],
                 # 黑天鹅：人工标记优先保留，否则跟随新结论刷新
                 "black_swan": (dup.get("black_swan")

@@ -128,7 +128,6 @@ CAPABILITY_MAP = {
             "KB状态/历史（只读）": "api/kb_router.py",
             "深度分析": "api/analysis_router.py  ← config/hot-quad/news",
             "研判复盘": "api/verdict_router.py",
-            "聊天会话": "api/chat_router.py",
             "数据层/行情": "api/data_router.py",
             "共享状态": "api/app_state.py  ← 启动初始化在这",
         },

@@ -17,7 +17,6 @@ export const store = reactive({
   verdictDue: 0,              // 侧栏「研判复盘」到期待裁决计数
   verdictReload: 0,           // 自增触发台账重载（新建档 / 裁决后）
   learningReload: 0,          // 自增触发拦截观察簿重载（被拦新闻留档 / 重析后）
-  chatRequest: null,          // { sessionId, ts } 打开追问会话请求
   toasts: [],                 // { id, msg, type, removing }
   confirm: null,              // { title, message, confirmText, cancelText, danger, resolve }
 });
@@ -79,9 +78,3 @@ export async function refreshKBStatus() {
 }
 
 export function gotoPanel(panel) { store.panel = panel; }
-
-// 跨面板打开追问会话（深度分析结果 / 研判复盘「回看原会话」共用）
-export function openChat(sessionId) {
-  store.panel = 'analyze';
-  store.chatRequest = { sessionId, ts: Date.now() };
-}

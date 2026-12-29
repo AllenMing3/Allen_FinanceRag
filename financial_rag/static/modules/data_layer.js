@@ -270,7 +270,7 @@ export const DataLayerPanel = {
             </div>
           </div>
 
-          <div class="dl-sub-title">🔀 基建数据流 <span>非金融库（追问会话等）</span></div>
+          <div class="dl-sub-title">🔀 基建数据流 <span>非金融库</span></div>
           <div v-for="(f, i) in infraFlows" :key="i" class="dl-flow">
             <div class="dl-flow-head">
               <strong>{{ f.name }}</strong>

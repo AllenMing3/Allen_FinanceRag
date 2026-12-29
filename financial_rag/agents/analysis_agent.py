@@ -233,6 +233,8 @@ class AnalysisAgent(BaseAgent):
                 "probabilities": result.get("probabilities"),
                 "reasoning_plan": result.get("reasoning_plan", ""),
                 "index_volume": result.get("index_volume"),
+                # 量价定性快照（2026-12-29）：5v20 量能方向 × 同窗价格方向（9 象限标签）
+                "volume_price": result.get("volume_price"),
                 # 自研评判机制：重大性 / 科创50 温度 / 融合明细 / 下一个节点
                 "materiality": result.get("materiality"),
                 "star50_impact": result.get("star50_impact"),

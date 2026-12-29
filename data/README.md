@@ -31,13 +31,12 @@
 
 ### `state/` — 运行状态层（**可删** · 不进 git）
 
-运行时统计与会话，删除不影响知识库数据本身。
+运行时统计，删除不影响知识库数据本身。
 
 | 文件/目录 | 内容 |
 |---|---|
 | `stats.json` | KB 统计（文档数/来源分布/分析计数/版本），启动时按 `source/` 刷新 |
 | `.kb_version` | KB 版本计数器（每次 `save_kb` +1） |
-| `conversations/` | 会话历史（每会话一个 json） |
 | `learning/history.jsonl` | 学习记录（分析历史 append-only） |
 
 ## 常见操作

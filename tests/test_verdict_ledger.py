@@ -157,6 +157,35 @@ class TestLedgerRoundTrip:
         s = ledger.summarize(ledger.list_entries(path=p))
         assert s["by_caliber"]["terminal"]["hit_rate"] == 0.0   # 新条目一律终局口径
 
+    def test_record_tracks_model_and_prompt_hash(self, tmp_path):
+        """精准留痕（2026-12-29）：建档落判定模型 + prompt 指纹，改 prompt/换模型可按版本分桶。"""
+        import hashlib
+        p = str(tmp_path / "led.json")
+        e = _record(p, model="deepseek-v4.1-flash")
+        assert e["model"] == "deepseek-v4.1-flash"
+        expect = hashlib.md5(prompts.NEWS_ASSESSMENT_SYSTEM.encode("utf-8")).hexdigest()[:12]
+        assert e["prompt_hash"] == expect
+        # 缺省（无 LLM 路径 / 旧调用）记 unknown，不编造模型
+        e2 = _record(p, topic="无模型条目", news_text="另一条完全不同的新闻：中芯国际扩产")
+        assert e2["model"] == "unknown"
+        assert e2["prompt_hash"] == expect     # prompt 未改 → 指纹一致
+
+    def test_record_news_verdict_passes_model_from_stats(self, monkeypatch):
+        """record_news_verdict 把 assessment_stats.model 透传给 ledger.record。"""
+        seen = {}
+
+        def fake_record(**kw):
+            seen.update(kw)
+            return {"id": "vd_x", "verification": {}, "due_at": "2027-01-28",
+                    "due_is_estimate": False, "target_name": "", "market": "UNKNOWN"}
+
+        monkeypatch.setattr(ledger, "record", fake_record)
+        result = {"structured": {"verdict": "bullish"}, "assessment": "bullish",
+                  "confidence": "high", "analysis_path": "llm_json",
+                  "assessment_stats": {"model": "deepseek-v4.1-flash"}}
+        verdict_tools.record_news_verdict(result=result)
+        assert seen["model"] == "deepseek-v4.1-flash"
+
     def test_window_edit_keeps_original_and_recomputes_due(self, tmp_path):
         """改过程观察窗（target=observation）：旧行为不变；终局条目默认改的是终局窗。"""
         p = str(tmp_path / "led.json")

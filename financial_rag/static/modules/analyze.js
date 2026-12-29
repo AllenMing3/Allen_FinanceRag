@@ -2,11 +2,11 @@
 //
 // 布局：输入控制台（热门四条 + 新闻全文）→ 结论卡（方向/幅度/一句话/行动）→
 //       看板（走势主图 + 事件次序 / 持仓位置推荐 / 同类事件胜率 三卡）→ 吸顶阅读条 →
-//       编号分段手风琴（为什么 → 影响面 → 跟踪细节 → 风险）→ 技术明细折叠 → 追问 → 拦截观察。
+//       编号分段手风琴（为什么 → 影响面 → 跟踪细节 → 风险）→ 技术明细折叠 → 拦截观察。
 // 一次只展开一段，段头自带一句话摘要（收起也拿得到要点）；长文按需「展开全文」；
 // 内部机制（思考计划/融合系数/校验警告/抽取统计）全部收进技术明细，不占正文。
 import { api, apiGet } from './api.js';
-import { store, toast, openChat, gotoPanel } from './store.js';
+import { store, toast, gotoPanel } from './store.js';
 import { star50Magnitude, star50Decomposition } from './render.js';
 import { AzTrendChart } from './az_trend.js';
 
@@ -176,7 +176,6 @@ export const AnalyzePanel = {
         if (d.verdict_id) store.verdictReload++;   // 新建档立刻进台账，侧栏到期计数同步
         if (d.intercept_id) store.learningReload++;   // 被拦截即进观察簿，底部拦截观察同步
         loadMarket();   // 看板：走势主图 + 持仓位置推荐锚点
-        if (d.session_id) openChat(d.session_id);
         scrollToResult();
       } catch (e) {
         newsError.value = e.message;
@@ -341,7 +340,9 @@ export const AnalyzePanel = {
       return { background: `linear-gradient(135deg, ${hex}16, var(--surface) 58%)`, borderColor: hex + '3d' };
     };
     const hasAction = (d) => !!((nextNodeOf(d) && nextNodeOf(d).in_days) || d.verdict_id || d.verdict_skipped
-      || (d.market_turnover || {}).data_source === 'user_feed');
+      || (d.market_turnover || {}).data_source === 'user_feed'
+      || ((d.index_volume || {}).data_source === 'user_feed' && d.index_volume.available)
+      || ((d.volume_price || {}).data_source === 'user_feed' && d.volume_price.available));
     // 非重大信息（拦截侧修复 2026-12）：不参与结论卡片渲染，只展示拦截告知
     const isMinor = (d) => !!(d && d.materiality && d.materiality.is_material === false);
     const dirColor = (dir) => dir === 'bullish' || dir === 'positive' ? 'var(--ok)'
@@ -616,7 +617,7 @@ export const AnalyzePanel = {
   <div class="panel active">
     <div class="panel-header">
       <h2>深度分析</h2>
-      <p>粘贴新闻全文或一键抓取 AI·芯片热门四条：重大节点给科创50 影响温度（幅度区间）· 开卷追问 · 拦截观察</p>
+      <p>粘贴新闻全文或一键抓取 AI·芯片热门四条：重大节点给科创50 影响温度（幅度区间）· 拦截观察</p>
     </div>
 
     <!-- ══ 输入控制台 ══ -->
@@ -640,6 +641,7 @@ export const AnalyzePanel = {
             </div>
           </div>
           <div class="az-hot-note">⚠️ 抓取接口只返回<b>标题 + 平台概要（通常几十字）</b>，不是新闻全文。点卡片填入后，请点「原文 ↗」看完整报道，把全文粘贴替换到下方再分析，结论才不易失真。</div>
+          <div class="az-hot-note">⚖️ 信息源提示：默认抓取的新闻<b>偏国内媒体、报道口径偏乐观</b>，容易高估利好。鼓励你去找新闻——外媒报道、公司公告、不同立场来源——粘贴到下方交叉验证分析。</div>
           <div v-if="hot.error" class="az-hot-err"><span class="tag tag-fail">Error</span> {{ hot.error }}</div>
           <div v-if="hot.loading && !hot.slots.length" class="az-hot-grid az-hot-grid-skel" aria-hidden="true">
             <div v-for="n in 4" :key="'hsk' + n" class="az-hot-card az-hot-empty az-hot-skel">
@@ -689,7 +691,7 @@ export const AnalyzePanel = {
             </div>
           </div>
         </div>
-        <textarea class="input az-news-input" v-model="newsText" rows="6" placeholder="粘贴新闻全文（比标题+概要准得多），或点上方热门卡片自动填入标题+概要..." @keydown.ctrl.enter="analyzeNews" @keydown.meta.enter="analyzeNews"></textarea>
+        <textarea class="input az-news-input" v-model="newsText" rows="6" placeholder="粘贴新闻全文（比标题+概要准得多）；鼓励自己找新闻（外媒/公告/不同立场来源）直接粘进来，或点上方热门卡片自动填入标题+概要..." @keydown.ctrl.enter="analyzeNews" @keydown.meta.enter="analyzeNews"></textarea>
         <div class="az-input-meta">
           <span>{{ newsText.trim().length ? newsText.trim().length + ' 字 · Ctrl + Enter 快速分析' : '等待输入新闻全文' }}</span>
           <button v-if="newsText" type="button" class="az-input-clear" @click="clearNews">清空</button>
@@ -780,9 +782,19 @@ export const AnalyzePanel = {
             <div v-if="newsResult.verdict_reused" class="az-side-note" style="margin-top:4px">♻️ 同一份资料已建档：复用并刷新结论</div>
             <div v-if="newsResult.verdict_skipped" class="az-side-note" style="margin-top:4px">{{ newsResult.verdict_skipped }}</div>
             <button v-if="newsResult.verdict_id" class="btn btn-primary btn-xs az-action-btn" @click="gotoPanel('verdict')">去复盘裁决 →</button>
-            <div v-if="(newsResult.market_turnover || {}).data_source === 'user_feed'" class="az-action-mkt"
-                 :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · 用户每日feed'">
-              💹 两市 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : ''}}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%
+            <div v-if="(newsResult.market_turnover || {}).data_source === 'user_feed' || ((newsResult.index_volume || {}).data_source === 'user_feed' && newsResult.index_volume.available) || ((newsResult.volume_price || {}).data_source === 'user_feed' && newsResult.volume_price.available)" class="az-action-mkt">
+              <div v-if="(newsResult.market_turnover || {}).data_source === 'user_feed'"
+                   :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · 用户每日feed'">
+                💹 两市 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : ''}}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%
+              </div>
+              <div v-if="(newsResult.index_volume || {}).data_source === 'user_feed' && newsResult.index_volume.available"
+                   :title="'最新成交量 '+newsResult.index_volume.latest_volume+'（'+newsResult.index_volume.last_date+'）· 近'+newsResult.index_volume.lookback_days+'日均量 '+newsResult.index_volume.avg_volume+' · 用户每日feed'">
+                📊 科创50 量能 {{ newsResult.index_volume.trend }} {{ newsResult.index_volume.ratio_vs_avg_pct > 0 ? '+' : ''}}{{ newsResult.index_volume.ratio_vs_avg_pct }}%
+              </div>
+              <div v-if="(newsResult.volume_price || {}).data_source === 'user_feed' && newsResult.volume_price.available"
+                   :title="'近'+newsResult.volume_price.recent_days+'日均量较前'+newsResult.volume_price.baseline_days+'日 '+newsResult.volume_price.volume_ratio_pct+'% · 同窗收盘 '+newsResult.volume_price.price_change_pct+'% · 用户每日feed'">
+                🧭 量价定性 {{ newsResult.volume_price.label }}
+              </div>
             </div>
           </div>
         </div>
@@ -1066,9 +1078,6 @@ export const AnalyzePanel = {
       </details>
       </template>
     </div>
-
-    <div class="section-divider"><span class="sd-icon">💬</span><span class="sd-title">追问对话</span><span class="sd-desc">基于案件档案作答 · 回答带 [N] 引用 · L1-L4 防幻觉校验</span></div>
-    <chat-panel></chat-panel>
 
     <collapse-section title="拦截观察" icon="🛡️" desc="被重大性门槛拦下的信号 · 到期用科创50真实行情检验是否误杀" collapsible default-collapsed>
       <collapse-card cid="card-intercept-ledger">

@@ -132,10 +132,9 @@
 
 改口径要动 3 个文件；`contract` 没有 import `calibration`，两者是平行定义。
 
-### D5. 截断上限 6000 在三处后端 + 两处前端硬编码（中）
+### D5. 截断上限 6000 在两处后端 + 两处前端硬编码（中）
 
 - `judge/assessment_fallback.py:31` `_PROMPT_TEXT_LIMIT = 6000`（`assessment.py` / `analysis.py` 引用它）
-- `evidence/context_builder.py:31` `"deep_analysis": 6000`（注释「与 _PROMPT_TEXT_LIMIT 同口径」）
 - `static/modules/analyze.js:397, 927` 文案硬编码「6000 字已截断」
 
 ### D6. `verdict_grade` 中文标签不一致（中）

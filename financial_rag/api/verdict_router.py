@@ -15,7 +15,7 @@ Endpoints:
 - POST /api/verdicts/{id}/black-swan      人工标记黑天鹅（本身不进统计，并触发熔断保护）
 - DELETE /api/verdicts/{id}/black-swan    取消黑天鹅标记
 
-写端点经注册工具委托（与 /api/chat/followup 同 precedent）；
+写端点经注册工具委托（与 /api/analyze/news 同 precedent）；
 台账读取、改窗口、废弃/恢复与黑天鹅标记是纯持久化，直调 service；自动补行情直调 verdict_tools（不进 LLM 工具注册）。
 """
 import asyncio

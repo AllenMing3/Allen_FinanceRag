@@ -126,6 +126,20 @@ class TestCallJsonMeta:
             "元数据测试-截断信号", system="输出JSON", return_meta=True)
         assert meta["finish_reason"] == "length"
 
+    def test_cache_key_includes_model(self):
+        """换模型不得命中旧模型缓存：_cache 进程级共享，键必须含 model（对比读数不被串味）。"""
+        stub_a = StubLLM([_VALID_JSON])
+        stub_a.model = "model-a"
+        stub_b = StubLLM([_VALID_JSON])
+        stub_b.model = "model-b"
+        prompt = "缓存键含模型测试：英伟达营收增长30%"   # 唯一 prompt 防跨用例串扰
+        LLMCaller(stub_a, cache_ttl=300).call_json(prompt, system="输出JSON")
+        LLMCaller(stub_b, cache_ttl=300).call_json(prompt, system="输出JSON")
+        assert stub_a.calls == 1 and stub_b.calls == 1, "不同模型不得共享缓存"
+        # 同模型仍命中缓存（行为不变）
+        LLMCaller(stub_a, cache_ttl=300).call_json(prompt, system="输出JSON")
+        assert stub_a.calls == 1
+
 
 # ======================================================================
 # ①③ 研判函数：5 元组 stats 与 analysis_path 同源一致

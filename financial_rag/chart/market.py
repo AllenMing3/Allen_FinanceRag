@@ -448,16 +448,102 @@ def index_volume_state(index_code: str = DEFAULT_INDEX, lookback: int = 20,
     }
 
 
+# 量价定性（2026-12-29）：均量方向（滤单日噪音）× 同窗价格方向 → 9 象限结构化定性。
+# 只读真实 feed；不改 regime（regime 是仓位封顶与 by_regime 统计的锁），仅作背景定性。
+_VOLUME_PRICE_LABELS = {
+    ("放量", "上涨"): "放量上攻", ("放量", "横盘"): "放量滞涨", ("放量", "下跌"): "放量杀跌",
+    ("持平", "上涨"): "温和上涨", ("持平", "横盘"): "量价平稳", ("持平", "下跌"): "温和下跌",
+    ("缩量", "上涨"): "缩量反弹", ("缩量", "横盘"): "缩量整理", ("缩量", "下跌"): "缩量阴跌",
+}
+
+
+def volume_price_state(index_code: str = DEFAULT_INDEX, path: Optional[str] = None) -> dict:
+    """量价定性快照：近5日均量 vs 前20日均量方向 + 同窗收盘涨跌 → 结构化定性标签。
+
+    与 index_volume_state 的区别：后者是「单日量 vs 均量」（噪音大），本快照用
+    「5日均量 vs 前20日均量」看量能趋势方向，再与同窗价格方向组合成 9 象限定性：
+    放量上攻/缩量反弹/放量杀跌/缩量阴跌/放量滞涨等。只读真实 feed（mock 永不参与）；
+    近5日量或前20日基线有效日不足 → available=False 诚实缺席。
+    """
+    from financial_rag.shared.calibration import (
+        VOLUME_PRICE_BASELINE_DAYS, VOLUME_PRICE_BASELINE_MIN_DAYS,
+        VOLUME_PRICE_PRICE_THRESHOLD_PCT, VOLUME_PRICE_RECENT_DAYS,
+    )
+    feed = _load_feed(path or MARKET_FEED_PATH)
+    rows = sorted((r for r in feed.get(index_code, [])
+                   if r.get("date") and r.get("close") is not None),
+                  key=lambda x: x["date"])
+    name = INDEX_NAMES.get(index_code, index_code)
+    base = {"index_code": index_code, "index_name": name}
+    need = VOLUME_PRICE_RECENT_DAYS + VOLUME_PRICE_BASELINE_DAYS
+    if len(rows) < need:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name}行情不足 {need} 天（当前 {len(rows)} 天），无法量价定性"}
+    recent = rows[-VOLUME_PRICE_RECENT_DAYS:]
+    baseline = rows[-need:-VOLUME_PRICE_RECENT_DAYS]  # 近5日前的前20日基线（5日涨跌基准=baseline 末行）
+
+    def _valid_vols(rs: List[dict]) -> List[float]:
+        out: List[float] = []
+        for r in rs:
+            try:
+                v = float(r.get("volume") or 0)
+            except (TypeError, ValueError):
+                continue
+            if v > 0:
+                out.append(v)
+        return out
+
+    recent_vols = _valid_vols(recent)
+    base_vols = _valid_vols(baseline)
+    if len(recent_vols) < VOLUME_PRICE_RECENT_DAYS or len(base_vols) < VOLUME_PRICE_BASELINE_MIN_DAYS:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name}成交量登记不足（近{VOLUME_PRICE_RECENT_DAYS}日 {len(recent_vols)} 天、"
+                          f"前{VOLUME_PRICE_BASELINE_DAYS}日 {len(base_vols)} 天有效），无法量价定性"}
+    try:
+        c_last = float(recent[-1]["close"])
+        c_prev = float(baseline[-1]["close"])
+    except (TypeError, ValueError):
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name} feed 收盘价非法，无法量价定性"}
+    if c_prev <= 0:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name}基准收盘价异常，无法量价定性"}
+    rv = sum(recent_vols) / len(recent_vols)
+    bv = sum(base_vols) / len(base_vols)
+    vol_ratio = (rv / bv - 1) * 100 if bv else 0.0
+    vol_trend = ("放量" if vol_ratio > TURNOVER_TREND_THRESHOLD_PCT
+                 else "缩量" if vol_ratio < -TURNOVER_TREND_THRESHOLD_PCT else "持平")
+    price_pct = round((c_last / c_prev - 1) * 100, 2)
+    price_dir = ("上涨" if price_pct > VOLUME_PRICE_PRICE_THRESHOLD_PCT
+                 else "下跌" if price_pct < -VOLUME_PRICE_PRICE_THRESHOLD_PCT else "横盘")
+    return {
+        **base,
+        "available": True,
+        "data_source": "user_feed",
+        "last_date": rows[-1]["date"],
+        "label": _VOLUME_PRICE_LABELS[(vol_trend, price_dir)],
+        "volume_trend": vol_trend,
+        "volume_ratio_pct": round(vol_ratio, 1),
+        "recent_avg_volume": round(rv, 0),
+        "baseline_avg_volume": round(bv, 0),
+        "price_dir": price_dir,
+        "price_change_pct": price_pct,
+        "recent_days": VOLUME_PRICE_RECENT_DAYS,
+        "baseline_days": len(base_vols),
+    }
+
+
 def market_environment(index_code: str = DEFAULT_INDEX, lookback: int = 20,
                        path: Optional[str] = None) -> dict:
     """市场环境统一快照（研判背景 / 工具 / API 共用入口，MCP-ready）。
 
-    聚合四块：regime（行情分档）+ turnover（两市成交额）+ index_volume（指数自身量能）
-    + external（关联市场）。各块契约与独立入口一致，缺省参数即可整体取用。
+    聚合五块：regime（行情分档）+ turnover（两市成交额）+ index_volume（指数自身量能）
+    + volume_price（量价定性）+ external（关联市场）。各块契约与独立入口一致，缺省参数即可整体取用。
     """
     return {
         "regime": market_regime(index_code=index_code, lookback=lookback, path=path),
         "turnover": market_turnover_state(lookback=lookback, path=path),
         "index_volume": index_volume_state(index_code=index_code, lookback=lookback, path=path),
+        "volume_price": volume_price_state(index_code=index_code, path=path),
         "external": external_lead_state(lookback=lookback, path=path),
     }

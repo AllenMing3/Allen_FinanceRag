@@ -159,16 +159,20 @@ def analyze_news_text(
     # 1d. 市场环境：两市成交额流动性背景（输入支撑输出，LLM 判幅度/写 basis 时参考）
     #     + 外部引领市场（纳指ETF）槽位：真实 feed 才给数字，未登记诚实缺席
     #     + 指数自身量能（量价配合背景）：真实 feed 才给数字，最新日未登记诚实缺席
+    #     + 量价定性（5日均量 vs 前20日均量方向 × 同窗价格方向，2026-12-29）
     from financial_rag.chart import market
     env_state = market.market_environment()
     turnover_state = env_state["turnover"]
     external_state = env_state["external"]
     regime_state = env_state["regime"]
     volume_state = env_state["index_volume"]
-    market_context = _build_market_context(turnover_state, external_state, regime_state, volume_state)
+    volume_price = env_state["volume_price"]
+    market_context = _build_market_context(
+        turnover_state, external_state, regime_state, volume_state, volume_price)
     logger.info(f"[analyze_news] 市场环境: 成交额={turnover_state.get('latest_amount')}亿 "
                 f"{turnover_state.get('trend', 'N/A')} (source={turnover_state.get('data_source')}), "
-                f"自身量能={volume_state.get('trend', 'N/A')} (source={volume_state.get('data_source')})")
+                f"自身量能={volume_state.get('trend', 'N/A')} (source={volume_state.get('data_source')}), "
+                f"量价定性={volume_price.get('label', 'N/A')}")
 
     # 2. KB 检索已摘除（2026-12 减负）：重大新闻大概率不在 KB、恒零命中；
     #    judgment 侧零命中弃权逻辑不变，检索引擎与 KB 管理保留可恢复
@@ -269,6 +273,8 @@ def analyze_news_text(
         "market_turnover": turnover_state,
         # 指数自身量能快照（2026-12-16）：最新成交量/均量/放缩量，前端可展示量能背景
         "index_volume": volume_state,
+        # 量价定性快照（2026-12-29）：5日均量 vs 前20日均量方向 × 同窗价格方向（9 象限标签）
+        "volume_price": volume_price,
     }
 
 

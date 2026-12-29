@@ -4,9 +4,8 @@ Prompt 契约回归锁 — prompts.py 质量加固
 离线验证（无 LLM / 无网络 / 无 Phoenix）：
 - 占位符契约：活模板用调用方实际参数 .format() 不抛 KeyError，且注入值真实出现在结果里
 - schema 字段锁：输出 JSON 字段名不得漂移（调用方解析依赖）
-- 引用编号契约：NEWS_SYNTHESIS 沿用来源 id 不得重编号；FOLLOWUP [N] 从 1 开始
-- 死代码锁：FINANCIAL_NEWS_EXTRACTION_* 已删除，防复活
-- FOLLOWUP 两件套：<edge_cases> / <negative_examples>
+- 引用编号契约：NEWS_SYNTHESIS 沿用来源 id 不得重编号
+- 死代码锁：FINANCIAL_NEWS_EXTRACTION_* / FOLLOWUP_* 已删除，防复活
 
 运行: python -m pytest tests/test_prompts_contract.py -v
 """
@@ -38,14 +37,6 @@ class TestPlaceholderContract:
         )
         assert "算力查询注入" in out
         assert "[1] 来源注入" in out
-
-    def test_followup_system_formats(self):
-        out = prompts.FOLLOWUP_ANSWER_SYSTEM.format(
-            assessment="利好注入", confidence="high",
-            structured="{}", grounding="[1] 证据注入",
-        )
-        assert "利好注入" in out
-        assert "[1] 证据注入" in out
 
 
 # ===================== schema 字段锁（调用方解析依赖） =====================
@@ -85,11 +76,6 @@ class TestCitationContract:
         # prompt 必须要求沿用该编号，不得自行重编号
         assert "不得自行重新编号" in prompts.NEWS_SYNTHESIS_SYSTEM
 
-    def test_followup_citations_one_based(self):
-        tpl = prompts.FOLLOWUP_ANSWER_SYSTEM
-        assert "[N]" in tpl
-        assert "从 1 开始" in tpl
-
 
 # ===================== 死代码锁（防复活） =====================
 
@@ -106,15 +92,9 @@ class TestDeadCodeRemoved:
     def test_slot_filler_removed(self):
         assert not hasattr(prompts, "SLOT_FILLER_SYSTEM")
 
-
-# ===================== FOLLOWUP 两件套补齐 =====================
-
-class TestFollowupSections:
-    def test_has_edge_cases(self):
-        assert "<edge_cases>" in prompts.FOLLOWUP_ANSWER_SYSTEM
-
-    def test_has_negative_examples(self):
-        assert "<negative_examples>" in prompts.FOLLOWUP_ANSWER_SYSTEM
+    def test_followup_removed(self):
+        # 追问会话能力已下线（2026-12），防复活
+        assert not hasattr(prompts, "FOLLOWUP_ANSWER_SYSTEM")
 
 
 # ===================== 深度研判 prompt 契约（analysis.py 迁移） =====================

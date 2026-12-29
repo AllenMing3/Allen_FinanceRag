@@ -76,16 +76,6 @@ def _ensure_init():
         _state["kb_path"] = _KB_PATH
         _state["meta_store"] = _load_meta()
 
-        # Conversation manager
-        from financial_rag.shared.conversation import ConversationManager
-        _state["conversation_manager"] = ConversationManager()
-        # 追问工具依赖全量注入（cm 晚于 registry 工厂创建，工厂期的注入缺 cm）
-        from financial_rag.tools.analysis.conversation_tools import inject_conversation_deps
-        inject_conversation_deps(
-            llm=_state["llm"],
-            conversation_manager=_state["conversation_manager"],
-        )
-
         # KB 状态摘要日志（只读存量）
         kb_docs = _state["kb_docs"]
         kb_file_size = os.path.getsize(_KB_PATH) / 1024 if os.path.exists(_KB_PATH) else 0

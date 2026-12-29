@@ -11,7 +11,7 @@
 // 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）；
 // 🗑 废弃写入台账 deprecated 标记（保留原记录，不计入任何统计、不自动裁断、不注入分析，「已废弃」里可恢复）。
 import { api, apiGet, apiDelete } from './api.js';
-import { store, toast, openChat } from './store.js';
+import { store, toast } from './store.js';
 import { star50Magnitude, star50Decomposition } from './render.js';
 
 const { ref, reactive, computed, watch, onActivated, nextTick } = Vue;
@@ -464,6 +464,9 @@ export const VerdictPanel = {
     const REGIME_LABELS = { up: '📈 单边上涨', range: '〰️ 常规震荡', down: '📉 单边下跌', unknown: '❓ 未知（旧版/数据不足）' };
     const regimeRows = (s) => ((s || {}).by_regime || {}).rows || [];
     const regimeLabel = (key) => REGIME_LABELS[key || 'unknown'] || key;
+    // 量价定性对比（2026-12-29）：建档时量价标签（放量上攻/缩量阴跌…）分桶战绩
+    const volumeRows = (s) => ((s || {}).by_volume || {}).rows || [];
+    const volumeLabel = (key) => (key === 'unknown' ? '❓ 未记录（旧版/数据不足）' : key);
     const TREND_VIEW_LABELS = { pullback: '↩️ 回调·二次启动', reversal: '⚠️ 趋势反转', uncertain: '❓ 证据不足' };
     const milestoneRows = (s) => {
       const m = (s || {}).milestones || {};
@@ -622,8 +625,8 @@ export const VerdictPanel = {
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
       MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange, decompOf,
-      regionRows, regionLabel, regimeRows, regimeLabel, TREND_VIEW_LABELS,
-      FILTERS, STATUS_MAP, MARKET_MAP, MAT_SCOPE_MAP, CHAIN_MAP, openChat,
+      regionRows, regionLabel, regimeRows, regimeLabel, volumeRows, volumeLabel, TREND_VIEW_LABELS,
+      FILTERS, STATUS_MAP, MARKET_MAP, MAT_SCOPE_MAP, CHAIN_MAP,
       cardOpen, statsOpen, toggleCard, day, filterCount, refState,
       secOpen, toggleSec, secIsOpen, expandAll,
       oneLine, magShort, dueText, fermentText, priceShort, cardAct, runCardAct,
@@ -888,6 +891,16 @@ export const VerdictPanel = {
               </span>
             </div>
           </div>
+          <!-- 量价定性对比：建档时量能×价格 9 象限定性分桶战绩（2026-12-29） -->
+          <div class="vd-price-detail vd-means-stats">
+            <b>🧭 量价定性对比</b> <span class="vd-chip-sub">建档时 5日均量 vs 前20日均量方向 × 同窗涨跌：给量能因子校准攒样本；旧条目未记录单列</span>
+            <div class="vd-means-row">
+              <span class="vd-means-dim">量价定性</span>
+              <span v-for="r in volumeRows(g.stat)" :key="r.key" class="vd-means-bucket">
+                {{ volumeLabel(r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.n"> · 利好 <strong>{{ pct(r.bullish_ratio) }}</strong></template><template v-if="r.reviewed"> · 裁决 {{ pct(r.hit_rate) }}</template><template v-if="r.dir_n"> · 方向 {{ pct(r.dir_hit_rate) }}（n={{ r.dir_n }}）</template><template v-if="r.bull_n"> · 利好实际中位 <strong>{{ fmt2(r.bull_actual_median_pct) }}%</strong>（n={{ r.bull_n }}）</template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><template v-if="r.excess_n"> · β超额 {{ pct(r.excess_in_range_rate) }}（n={{ r.excess_n }}）</template><span v-if="!r.n" class="vd-chip-sub"> 样本不足</span>
+              </span>
+            </div>
+          </div>
         </div>
         <div v-if="!statGroups.length" class="vd-price-detail">台账暂无样本。</div>
       </div>
@@ -1019,6 +1032,7 @@ export const VerdictPanel = {
           <span :style="{ color: isTerminal(e) ? 'var(--ok)' : 'var(--text3)' }">{{ isTerminal(e) ? '🏁 终局口径' : '🕰 旧短期口径' }}</span>
           · 🌏 {{ regionLabel(e.source_region) }}
           · 🌡 {{ regimeLabel(e.market_regime) }}
+          <template v-if="e.volume_price && e.volume_price.label"> · 🧭 {{ e.volume_price.label }}（量能 {{ e.volume_price.volume_trend }} / 价格 {{ e.volume_price.price_dir }}）</template>
           <template v-if="e.trend_view && e.trend_view.stance"> · {{ TREND_VIEW_LABELS[e.trend_view.stance] || e.trend_view.stance }}</template>
         </div>
         <div class="vd-meta-sub" v-if="e.chain_role === 'head' || e.chain_role === 'member'">
@@ -1230,14 +1244,9 @@ export const VerdictPanel = {
         </div>
       </template>
 
-      <!-- 原文与会话（收在④段内，随段展开） -->
-      <button class="vd-toggle vd-body-detail" @click="detailOpen[e.id] = !detailOpen[e.id]">{{ detailOpen[e.id] ? '▾ 收起原文与会话' : '▸ 查看新闻原文与会话' }}</button>
+      <!-- 新闻原文（收在④段内，随段展开） -->
+      <button class="vd-toggle vd-body-detail" @click="detailOpen[e.id] = !detailOpen[e.id]">{{ detailOpen[e.id] ? '▾ 收起新闻原文' : '▸ 查看新闻原文' }}</button>
       <div v-if="detailOpen[e.id]" class="vd-detail">
-        <template v-if="e.session_id">
-          <button class="vd-link" @click="openChat(e.session_id)">💬 回看原会话并继续追问</button>
-          <div class="vd-chip-sub" style="margin:4px 0 6px">session <code>{{ e.session_id }}</code></div>
-        </template>
-        <div v-else class="vd-chip-sub" style="margin-bottom:6px">该研判未关联会话</div>
         <div class="vd-excerpt">{{ e.news_excerpt || '（无原文摘要）' }}</div>
       </div>
       </div>

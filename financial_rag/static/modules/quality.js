@@ -42,7 +42,7 @@ export function collectIssues(hal) {
   return issues;
 }
 
-// ── Guard 层得分条（评分卡与追问详情共用）──
+// ── Guard 层得分条 ──
 
 export const GuardLayers = {
   props: { hal: Object },
@@ -216,7 +216,7 @@ export const ProvenanceNote = {
   </div>`,
 };
 
-// ── 可信度徽章（追问质量条 / 历史消息）──
+// ── 可信度徽章 ──
 
 export const GuardBadge = {
   props: { hal: Object },
@@ -258,37 +258,6 @@ export const EvidenceSources = {
         <div class="fuq-src-text">{{ (s.text || '').slice(0, 220) }}{{ (s.text || '').length > 220 ? '…' : '' }}</div>
         <div class="fuq-src-meta"><span>📄 {{ s.source || '知识库' }}</span></div>
       </div>
-    </div>
-  </div>`,
-};
-
-// ── 追问质量条（追问专属）──
-// 折叠态一眼看到：可信度 / 引用来源数 / 耗时；展开看证据 + 未核实项 + 校验明细。
-
-export const FollowupQuality = {
-  props: { d: Object },
-  setup(props) {
-    const open = ref(false);
-    const visible = computed(() => props.d && (props.d.hallucination || props.d.sources || props.d.context_trace));
-    const srcCount = computed(() => ((props.d || {}).sources || []).length);
-    const secs = computed(() => (props.d || {}).elapsed_ms ? ((props.d || {}).elapsed_ms / 1000).toFixed(1) : null);
-    return { open, visible, srcCount, secs };
-  },
-  template: `
-  <div v-if="visible" class="fu-quality">
-    <div class="collapsible-header fu-quality-header" :class="{ open }" @click="open = !open">
-      <span class="fuq-badges">
-        <guard-badge :hal="d.hallucination"></guard-badge>
-        <span class="fuq-badge fuq-badge-neutral">📚 {{ srcCount }} 来源</span>
-        <span v-if="secs" class="fuq-badge fuq-badge-neutral">⏱ {{ secs }}s</span>
-      </span>
-      <span class="fuq-expand">参考资料与校验 <span class="collapse-arrow">{{ open ? '▼' : '▶' }}</span></span>
-    </div>
-    <div v-show="open" class="collapsible-body fu-quality-body">
-      <issue-list :hal="d.hallucination"></issue-list>
-      <div class="fuq-section-title">📚 回答引用的证据 ({{ srcCount }})</div>
-      <evidence-sources :sources="d.sources"></evidence-sources>
-      <credibility-details :hal="d.hallucination"></credibility-details>
     </div>
   </div>`,
 };

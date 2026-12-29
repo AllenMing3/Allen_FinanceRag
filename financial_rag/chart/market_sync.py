@@ -17,6 +17,8 @@ https://fuyao.aicubes.cn/admin/；全部 GET + X-api-key 鉴权）：
 落盘仍走 market.append_index_rows / append_turnover_rows（唯一写入口，按日期 upsert
 原子写）；本模块只负责「抓取 → 口径换算 → 交给写入函数」。feed 仍是唯一事实源，
 自动同步只是替代手敲：只写已收盘的交易日（盘中不采今天半截 bar），未变化行不重写。
+缺口自动补齐（2026-12-29）：按本地 feed 每代码最新日期回退算抓取起点——多日未启动
+服务时，下次启动一次请求把中间缺的交易日全部带回（不越过源端 5 自然年上限）。
 
 入口：
 - sync_market_feed(days=10) 手动/启动补录（data_router POST /api/market-feed/sync）
@@ -51,6 +53,10 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # 其余带市场后缀的 feed 键（如 513100.SH 纳指ETF）走场内基金（ETF）端点
 _INDEX_CODE_RE = re.compile(r"^(000|399|899)\d{3}\.(SH|SZ|BJ)$")
 _CST = timezone(timedelta(hours=8))
+# 缺口补齐抓取起点下限：源端只保留近 5 个自然年，留 30 天余量
+_MAX_LOOKBACK_DAYS = 1796
+# 缺口补齐在本地最新行前多回退几天做重叠（对齐/更正最近一行）
+_GAP_OVERLAP_DAYS = 7
 
 
 def _cutoff_date(now: datetime) -> str:
@@ -58,6 +64,25 @@ def _cutoff_date(now: datetime) -> str:
     today = now.date()
     after_close = now.weekday() < 5 and (now.hour, now.minute) >= CLOSE_READY_TIME
     return (today if after_close else today - timedelta(days=1)).isoformat()
+
+
+def _sync_start(now: datetime, days: int, latest_local: Optional[str]) -> datetime:
+    """抓取起点 = 常规窗口 ∪ 本地缺口（latest_local → 今天）。
+
+    用户不会每天打开服务：本地最新日期更早时，起点回退到该日附近（留
+    _GAP_OVERLAP_DAYS 天重叠），一次请求把中间缺的交易日全部带回；不越过源端
+    5 自然年上限。无本地行（首次）保持常规窗口。
+    """
+    base = now - timedelta(days=max(30, days * 3 + 10))
+    if not latest_local:
+        return base
+    try:
+        latest_dt = datetime.strptime(str(latest_local)[:10], "%Y-%m-%d")
+    except ValueError:
+        return base
+    earliest = now - timedelta(days=_MAX_LOOKBACK_DAYS)
+    gap_start = max(latest_dt - timedelta(days=_GAP_OVERLAP_DAYS), earliest)
+    return min(base, gap_start)
 
 
 def _ms_to_date(ms: int) -> str:
@@ -144,17 +169,45 @@ def _parse_bars(raw: List[dict]) -> List[dict]:
     return out
 
 
-def _fetch_day_rows(code: str, days: int, now: datetime, timeout: float = 15.0) -> List[dict]:
-    """拉单个代码的日线（指数 → 指数端点；ETF 等 → 场内基金端点），窗口覆盖最近 days 交易日。"""
-    start = now - timedelta(days=max(30, days * 3 + 10))
+def _fetch_day_rows(code: str, days: int, now: datetime, timeout: float = 15.0,
+                    start: Optional[datetime] = None) -> List[dict]:
+    """拉单个代码的日线（指数 → 指数端点；ETF 等 → 场内基金端点），窗口覆盖最近 days 交易日。
+
+    start 给定时以其为起点（缺口补齐用：多日未运行 → 起点回退到本地最新行附近）；
+    缺省按 days 估算常规窗口。
+    """
+    start_dt = start or (now - timedelta(days=max(30, days * 3 + 10)))
     params = {
         "thscode": code,
         "interval": "1d",
-        "start": int(start.timestamp() * 1000),
+        "start": int(start_dt.timestamp() * 1000),
         "end": int(now.timestamp() * 1000),
     }
     path = HITHINK_INDEX_HISTORICAL_PATH if _is_index_code(code) else HITHINK_FUND_HISTORICAL_PATH
     return _parse_bars(_hithink_items(path, params, timeout=timeout))
+
+
+def _select_rows(rows: List[dict], latest_local: Optional[str], days: int,
+                 cutoff: str) -> List[dict]:
+    """窗口筛选：最近 days 根 ∪ 本地最新日之后的缺口行（≤ cutoff），按日期升序去重。
+
+    多日未运行后缺口可能早于常规窗口：把 latest_local 之后的全部行带上（缺口补齐）；
+    常规场景（本地最新已在近期）退化为原「最近 days 根」口径。
+    """
+    rows = sorted(
+        (r for r in rows if isinstance(r, dict) and r.get("date") and r["date"] <= cutoff),
+        key=lambda r: r["date"],
+    )
+    recent = rows[-days:]
+    if not latest_local:
+        return recent
+    gap = [r for r in rows if r["date"] > latest_local]
+    if not gap:
+        return recent
+    seen = {r["date"] for r in gap}
+    merged = gap + [r for r in recent if r["date"] not in seen]
+    merged.sort(key=lambda r: r["date"])
+    return merged
 
 
 def _same_index_row(old: Optional[dict], new: dict) -> bool:
@@ -180,8 +233,10 @@ def sync_market_feed(days: int = 10, index_codes: Optional[List[str]] = None,
                      path: Optional[str] = None, now: Optional[datetime] = None) -> dict:
     """抓同花顺日线并 upsert 进 feed：feed 里已登记的全部指数 + 两市成交额。
 
-    days：向源端请求的最近交易日数（1~60，默认 10）；index_codes 缺省取 feed 里
-    所有带市场后缀的键（科创50/沪深300/纳指ETF…）+ 科创50 保底。
+    days：常规窗口的最近交易日数（1~60，默认 10），保证最近 days 根会核对/更新；
+    本地 feed 最新日期更早（多日未启动）时，抓取起点自动回退到该日附近把中间
+    缺的交易日一次补齐。index_codes 缺省取 feed 里所有带市场后缀的键
+    （科创50/沪深300/纳指ETF…）+ 科创50 保底。
     只写 date <= cutoff_date 的行；已一致的行不重写。返回明细，不抛异常。
     """
     now = now or datetime.now()
@@ -202,15 +257,17 @@ def sync_market_feed(days: int = 10, index_codes: Optional[List[str]] = None,
     index_out: Dict[str, dict] = {}
 
     for code in codes:
+        have = {r.get("date"): r for r in (feed.get(code) or []) if r.get("date")}
+        latest_local = max(have) if have else None
         try:
-            rows = _fetch_day_rows(code, days, now)
+            rows = _fetch_day_rows(code, days, now, start=_sync_start(now, days, latest_local))
         except Exception as e:  # noqa: BLE001
             errors.append(f"{code}: {e}")
             index_out[code] = {"added": 0, "updated": 0, "unchanged": 0, "error": str(e),
                                "total": len(feed.get(code) or [])}
             continue
-        rows = [r for r in rows if r["date"] <= cutoff][-days:]
-        have = {r.get("date"): r for r in (feed.get(code) or []) if r.get("date")}
+        # 最近 days 根 ∪ 本地最新日之后的缺口行（多日未运行 → 缺口一次补齐）
+        rows = _select_rows(rows, latest_local, days, cutoff)
         fresh = [r for r in rows if not _same_index_row(have.get(r["date"]), r)]
         unchanged = len(rows) - len(fresh)
         if fresh:
@@ -225,17 +282,20 @@ def sync_market_feed(days: int = 10, index_codes: Optional[List[str]] = None,
 
     # 两市成交额：沪市 + 深市 同日都必须有值才写（缺一边不写半截）
     turnover_out: dict
+    have_t = {r.get("date"): r for r in (feed.get("turnover") or []) if r.get("date")}
+    latest_t = max(have_t) if have_t else None
     try:
-        sh_map = {r["date"]: r for r in _fetch_day_rows(SH_TURNOVER_CODE, days, now)
+        t_start = _sync_start(now, days, latest_t)
+        sh_map = {r["date"]: r for r in _fetch_day_rows(SH_TURNOVER_CODE, days, now, start=t_start)
                   if r["date"] <= cutoff}
-        sz_map = {r["date"]: r for r in _fetch_day_rows(SZ_TURNOVER_CODE, days, now)
+        sz_map = {r["date"]: r for r in _fetch_day_rows(SZ_TURNOVER_CODE, days, now, start=t_start)
                   if r["date"] <= cutoff}
         trows = []
-        for d in sorted(set(sh_map) & set(sz_map))[-days:]:
+        for d in sorted(set(sh_map) & set(sz_map)):
             amt_yi = (sh_map[d]["amount"] + sz_map[d]["amount"]) / 1e8
             if amt_yi > 0:
                 trows.append({"date": d, "amount": round(amt_yi, 2)})
-        have_t = {r.get("date"): r for r in (feed.get("turnover") or []) if r.get("date")}
+        trows = _select_rows(trows, latest_t, days, cutoff)
         fresh_t, unchanged_t = [], 0
         for r in trows:
             old = have_t.get(r["date"])
@@ -278,6 +338,47 @@ def sync_market_feed(days: int = 10, index_codes: Optional[List[str]] = None,
     }
 
 
+def backfill_turnover_history(start_date: str, path: Optional[str] = None,
+                              now: Optional[datetime] = None) -> dict:
+    """一次性回填两市成交额历史（同花顺口径与自动同步完全一致）。
+
+    start_date：回填起点 YYYY-MM-DD（建议取指数 feed 最早日期使两者覆盖对齐）。
+    只写 date <= cutoff_date 的已收盘交易日；按日期 upsert，已存在且一致的行不重写。
+    返回明细，不抛异常。
+    """
+    now = now or datetime.now()
+    cutoff = _cutoff_date(now)
+    try:
+        start_dt = datetime.strptime(str(start_date), "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return {"ok": False, "error": f"start_date 非法: {start_date!r}（需 YYYY-MM-DD）",
+                "errors": []}
+    try:
+        sh_map = {r["date"]: r for r in _fetch_day_rows(SH_TURNOVER_CODE, 10, now, start=start_dt)
+                  if r["date"] <= cutoff}
+        sz_map = {r["date"]: r for r in _fetch_day_rows(SZ_TURNOVER_CODE, 10, now, start=start_dt)
+                  if r["date"] <= cutoff}
+        rows = []
+        for d in sorted(set(sh_map) & set(sz_map)):
+            amt_yi = (sh_map[d]["amount"] + sz_map[d]["amount"]) / 1e8
+            if amt_yi > 0:
+                rows.append({"date": d, "amount": round(amt_yi, 2)})
+        if not rows:
+            return {"ok": False, "error": "源端未返回可回填的交易日行", "errors": []}
+        res = market.append_turnover_rows(rows, path=path)
+        logger.info(f"[market_sync] 成交额历史回填 {rows[0]['date']} → {rows[-1]['date']}: "
+                    f"+{res['added']} ~{res['updated']} 共{res['total']}行")
+        return {
+            "ok": True, "source": "hithink_fuyao", "start_date": start_date,
+            "rows_from_src": len(rows), "first": rows[0]["date"], "last": rows[-1]["date"],
+            "added": res["added"], "updated": res["updated"],
+            "skipped": res["skipped"], "total": res["total"], "errors": [],
+        }
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[market_sync] 成交额历史回填失败: {e}")
+        return {"ok": False, "error": str(e), "errors": [str(e)]}
+
+
 _auto_state = {"last_date": None}
 
 
@@ -298,5 +399,14 @@ def auto_sync_tick(now: Optional[datetime] = None) -> dict:
 
 
 if __name__ == "__main__":
+    import argparse
+
     logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
-    print(json.dumps(sync_market_feed(), ensure_ascii=False, indent=2))
+    ap = argparse.ArgumentParser(description="同花顺指数/两市成交额同步")
+    ap.add_argument("--backfill-turnover", metavar="START_DATE",
+                    help="一次性回填两市成交额历史（起点 YYYY-MM-DD，如取指数 feed 最早日期）")
+    ns = ap.parse_args()
+    if ns.backfill_turnover:
+        print(json.dumps(backfill_turnover_history(ns.backfill_turnover), ensure_ascii=False, indent=2))
+    else:
+        print(json.dumps(sync_market_feed(), ensure_ascii=False, indent=2))

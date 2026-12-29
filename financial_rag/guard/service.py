@@ -72,7 +72,7 @@ class ReliabilityService:
     """防幻觉统一入口：source 归一 + mode 透传 + check + 显式 skipped。
 
     所有调用点（scoring_tools / analysis_router / kb_router / pipeline /
-    conversation_tools / core.router CLI）必须经由此类，禁止直接实例化
+    core.router CLI）必须经由此类，禁止直接实例化
     HallucinationGuard —— 同一输出走任何入口分数都可复现。
     """
 

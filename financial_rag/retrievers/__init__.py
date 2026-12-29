@@ -3,8 +3,6 @@
 
 - dictionaries / dictionary_registry —— jieba 领域词典注册（Guard L1 分词在用）
   事件/情绪/公司名等语义词表在 data/dictionaries/lexicon.json（shared/lexicon.py）。
-
-证据 grounding 统一组装（context_builder）已移至 financial_rag/evidence/context_builder.py。
 """
 from .dictionaries import JIEBA_FINANCE_WORDS
 from .dictionary_registry import get_registry, DictionaryRegistry

@@ -18,11 +18,11 @@ from financial_rag.shared import data_layer
 
 pytestmark = pytest.mark.unit
 
-# 计划中声明的全部存储（source 7 + state 4 + input 1）
+# 计划中声明的全部存储（source 7 + state 3 + input 1）
 EXPECTED_STORE_IDS = {
     "kb_docs", "news_metadata", "news_archive", "verdict_ledger", "intercept_ledger",
     "dictionaries", "market_feed",
-    "stats", "kb_version", "conversations", "learning",
+    "stats", "kb_version", "learning",
     "financial_input",
 }
 
@@ -103,7 +103,7 @@ class TestFlowMap:
 
     def test_key_operations_present(self):
         flow_ids = {f["id"] for f in data_layer.FLOW_MAP}
-        required = {"chat_followup", "record_verdict", "review_verdict",
+        required = {"record_verdict", "review_verdict",
                     "register_market_feed", "sync_market_feed"}
         assert required <= flow_ids, f"缺关键操作: {required - flow_ids}"
 
@@ -157,17 +157,12 @@ class TestInspectLiveState:
         _write_json(os.path.join(state, "stats.json"), {"kb_doc_count": 3})
         with open(os.path.join(state, ".kb_version"), "w") as f:
             f.write("7")
-        conv_dir = os.path.join(state, "conversations")
-        os.makedirs(conv_dir, exist_ok=True)
-        for i in range(2):
-            _write_json(os.path.join(conv_dir, f"s{i}.json"), {"id": f"s{i}"})
 
         live = data_layer.inspect_live_state()
         assert live["kb_docs"]["count"] == 3
         assert live["news_metadata"]["count"] == 2
         assert live["news_archive"]["count"] == 4
         assert live["learning"]["count"] == 2
-        assert live["conversations"]["count"] == 2
         assert live["kb_version"]["exists"] is True
         assert live["stats"]["exists"] is True
         assert live["kb_docs"]["size_kb"] > 0

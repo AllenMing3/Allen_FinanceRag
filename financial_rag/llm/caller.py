@@ -514,9 +514,15 @@ class LLMCaller:
     # ---------- 缓存实现 ----------
 
     def _hash(self, messages: List[Dict], extra: dict) -> str:
-        """计算请求哈希用于缓存（包含 system prompt 在内已由 _build_messages 纳入 messages）"""
+        """计算请求哈希用于缓存（包含 system prompt 在内已由 _build_messages 纳入 messages）。
+
+        model 纳入哈希（2026-12-29）：_cache 是进程级类属性共享，键不含模型时
+        换模型做同一 prompt 对比会命中上一个模型的缓存，污染对比读数。
+        """
         content = json.dumps(
-            {"messages": messages, "extra": {k: v for k, v in extra.items() if k not in ("tools",)}},
+            {"messages": messages,
+             "extra": {k: v for k, v in extra.items() if k not in ("tools",)},
+             "model": getattr(self.llm, "model", "") or ""},
             ensure_ascii=False, sort_keys=True,
         )
         return hashlib.md5(content.encode("utf-8")).hexdigest()

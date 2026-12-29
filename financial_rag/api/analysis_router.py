@@ -95,30 +95,8 @@ def _attach_provenance(result: dict):
         result["provenance"] = {}
 
 
-def _finalize_analysis(result: dict, session_type: str, title: str,
-                       extra_context: dict = None, kb_title: str = None):
-    """分析结果后处理：会话创建 + 出处声明（研判建档留在 news 端点）。
-
-    kb_title 保留兼容（KB 写回已摘除，不再使用）。
-    """
-    context = {
-        "structured": result.get("structured", {}),
-        "metrics": result.get("metrics", {}),
-        "entities": result.get("entities", {}),
-        "assessment": result.get("assessment", ""),
-        "confidence": result.get("confidence", ""),
-    }
-    if extra_context:
-        context.update(extra_context)
-
-    cm = _state.get("conversation_manager")
-    if cm:
-        result["session_id"] = cm.create_session(
-            session_type=session_type, title=title[:50],
-            initial_analysis=_build_full_analysis_text(result),
-            context=context,
-        )
-
+def _finalize_analysis(result: dict):
+    """分析结果后处理：出处声明（追问会话已下线 2026-12，不再建会话；研判建档留在 news 端点）。"""
     _attach_provenance(result)
 
 
@@ -221,6 +199,8 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "probabilities": data.get("probabilities"),
         "reasoning_plan": data.get("reasoning_plan", ""),
         "index_volume": data.get("index_volume"),
+        # 量价定性快照（2026-12-29）：5v20 量能方向 × 同窗价格方向（9 象限标签）
+        "volume_price": data.get("volume_price"),
         "metrics": data.get("metrics", {}),
         "entities": data.get("entities", {}),
         "doc_type": data.get("doc_type", ""),
@@ -369,9 +349,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         logger.warning(f"[API] 操作节奏参考生成失败: {e}")
         result["action_plan"] = None
 
-    _finalize_analysis(result, "news", session_topic,
-                       extra_context={"news_text": text},
-                       kb_title=session_topic[:20])
+    _finalize_analysis(result)
 
     # --- 研判闭环建档：验证窗口 + 到期日，供复盘页回看裁决 ---
     # 建档失败只警告不阻断：闭环是增益，不是分析主链路的依赖
@@ -380,7 +358,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         tool = registry.get("record_news_verdict") if registry else None
         if tool:
             rec = tool.callback(
-                result=result, session_id=result.get("session_id", ""),
+                result=result,
                 news_text=text, topic=session_topic,
                 source_region=req.source_region,
             )
