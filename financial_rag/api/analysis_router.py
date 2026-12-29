@@ -201,6 +201,8 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "index_volume": data.get("index_volume"),
         # 量价定性快照（2026-12-29）：5v20 量能方向 × 同窗价格方向（9 象限标签）
         "volume_price": data.get("volume_price"),
+        # 建议仓位单点定标（2026-12 方案 A）：ATR 止损 + 风险预算 + 量能/K线修正
+        "position_plan": data.get("position_plan"),
         "metrics": data.get("metrics", {}),
         "entities": data.get("entities", {}),
         "doc_type": data.get("doc_type", ""),
@@ -344,7 +346,7 @@ def api_analyze_news(req: AnalyzeNewsRequest):
         from financial_rag.judge import judgment as _judgment
         result["action_plan"] = _judgment.build_action_plan(
             result.get("structured") or {}, result.get("star50_impact"),
-            result.get("market_regime") or "")
+            result.get("market_regime") or "", turnover=result.get("market_turnover"))
     except Exception as e:
         logger.warning(f"[API] 操作节奏参考生成失败: {e}")
         result["action_plan"] = None

@@ -145,9 +145,15 @@ def _build_active_events(cases: list) -> str:
             win_s += f"，发酵窗 {c['ferment_due_at']} 到期"
         node = c.get("next_node") or {}
         node_s = f"；下一节点：{node.get('event', '')}" if isinstance(node, dict) and node.get("event") else ""
+        extra = []
+        if c.get("volume_price_label"):
+            extra.append(f"建档量价：{c['volume_price_label']}")
+        if isinstance(c.get("position_pct"), int) and not isinstance(c.get("position_pct"), bool):
+            extra.append(f"建档时建议仓位 {c['position_pct']}%")
+        extra_s = ("；" + "，".join(extra)) if extra else ""
         title = c.get("topic") or c.get("news_excerpt", "")
         lines.append(f"- id={c.get('id', '')} {c.get('created_at', '')} {title}："
-                     f"{v}{grade_s}，预测 {pred_s}；{win_s}{node_s}")
+                     f"{v}{grade_s}，预测 {pred_s}；{win_s}{node_s}{extra_s}")
     return "\n".join(lines)
 
 
@@ -195,6 +201,7 @@ def _build_market_context(state: dict, external: dict = None, regime: dict = Non
                        if isinstance(_amt, (int, float)) and isinstance(_r, (int, float)) else "")
             base += (
                 f"\n长期低量环境{_detail}：存量资金博弈、增量承接不足，利好利空影响均受抑；"
+                "市场交易价值偏低，持仓应保持谨慎（勿追高重仓）；"
                 "系统已对事件幅度统一打折，你判幅度时按常规口径即可，不必再额外压低。"
             )
     if external is not None:

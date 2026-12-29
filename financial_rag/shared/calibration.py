@@ -53,6 +53,39 @@ VOLUME_PRICE_RECENT_DAYS = 5
 VOLUME_PRICE_BASELINE_DAYS = 20
 VOLUME_PRICE_BASELINE_MIN_DAYS = 10
 VOLUME_PRICE_PRICE_THRESHOLD_PCT = 1.0
+
+# ---- 建议仓位定标（2026-12 方案 A：波动率定仓 + 量能 / K 线修正）----
+# 单点规则在 judge/judgment/position.py；经验初值、非实测，待台账 by_position 分桶校准。
+# 基础：仓位 = 单笔风险预算 ÷ 止损幅度，再受「70% × 强度 × 置信度」软上限约束；
+# 止损 = max(5%, 1.5 × ATR(14)%)（封顶 15%，取真实 feed high/low/close 计算）；
+# 乘数：长期低量 ×0.7；量价定性谨慎标签（缩量反弹/放量滞涨/放量杀跌）×0.8；
+#       利好且追高位（距 MA20 ≥ +8%，或 20 日区间位置 ≥ 90% 且距 MA20 ≥ +3%）×0.8；
+# 硬封顶：单边下跌 25%。数据缺席/mock → 回退固定 5% 止损与旧口径（诚实降级）。
+POSITION_FULL_PCT = 70
+POSITION_DOWN_REGIME_CAP_PCT = 25
+POSITION_RISK_BUDGET_PCT = 3.5        # 止损 5% 时对应 70% 全仓上限（3.5 / 5 × 100）
+POSITION_ATR_LOOKBACK = 14
+POSITION_STOP_ATR_MULT = 1.5
+POSITION_STOP_MIN_PCT = 5.0
+POSITION_STOP_MAX_PCT = 15.0
+POSITION_LOW_VOLUME_FACTOR = 0.7
+POSITION_VOLUME_CAUTION_FACTOR = 0.8
+POSITION_VOLUME_CAUTION_LABELS = ("缩量反弹", "放量滞涨", "放量杀跌")
+POSITION_MA20_LOOKBACK = 20
+POSITION_HIGH_POSITION_DEV_PCT = 8.0
+POSITION_HIGH_POSITION_RANGE_PCT = 90.0
+POSITION_HIGH_POSITION_RANGE_DEV_PCT = 3.0
+POSITION_HIGH_POSITION_FACTOR = 0.8
+POSITION_STEP_PCT = 5
+POSITION_MIN_PCT = 10
+# 事件链仓位（2026-12）：同一事件链共享一个链内总仓上限（基础=70%，叠加长期低量 / 量价谨慎折扣，
+# 单边下跌封顶 25%）；链内已有在途条目的建议仓位累加为已占，本次只能给增量（不超过剩余空间）。
+# 量能确认：仅量价定性为「放量上攻 / 温和上涨」才算确认——reinforce 且未确认（真实 feed 有值
+# 但非确认，或长期低量）→ 仅持有观察不加仓；量能数据缺席/mock → 不做量能惩罚（按上限内加仓）。
+# weaken → 建议链内仓位按比例减半；override → 旧链仓位了结，本次按新事件独立定标。
+# 经验初值、非实测，待台账按链样本校准。
+POSITION_CHAIN_VOLUME_CONFIRM_LABELS = ("放量上攻", "温和上涨")
+POSITION_CHAIN_WEAKEN_REDUCE_RATIO = 0.5
 LOW_CONF_LLM_U = 0.6
 LOW_CONF_RULE_IN_SELF = 0.7
 SHORT_WINDOW_BASE_DAYS = 7.0

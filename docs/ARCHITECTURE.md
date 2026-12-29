@@ -23,7 +23,9 @@ FinRAG 是面向中国 AI / 科技板块的金融研判工作台，围绕一条�
 - **幅度**：经验基线 × 强度 × 影响面传导 × grade 乘数 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`；经验设定、非实测，明示在 `magnitude_basis`。
 - **可归因分解**：事件项 α（上面融合结果）+ 市场项 g（`clip(0.3 × 近20交易日涨跌%, ±4%)`，缺省 / 行情不足为 0，加法非乘法），落 `star50_impact.decomposition` 与 `judgment_trace.magnitude`。
 - **信号折扣**（`news_meta`）：旧闻重炒 ×0.6、传闻 ×0.5、匿名信源 ×0.6、对冲式投放 mild ×0.85 / strong ×0.6（下底 0.3），只作用于事件项 α 与置信度，不翻转方向；同事件旧闻重炒沿用最早起窗日。
-- **地域 / 量能因子**：内地新闻整体折价（`domestic 0.8`，利好再 ×0.65）、国际 1.1；长期低量环境 ×0.85；均为经验初值、待分桶校准。
+- **地域 / 量能因子**：内地新闻整体折价（`domestic 0.8`，利好再 ×0.65）、国际 1.1；长期低量环境（近 5 交易日两市成交额均额较此前 20 日基线低于 −10%）×0.85，并在操作节奏卡 / 结论卡 / prompt 背景给出「交易价值偏低，持仓保持谨慎」警示（mock / 缺席不触发）；均为经验初值、待分桶校准。
+- **建议仓位（单点规则 `judge/judgment/position.py`）**：止损 `max(5%, 1.5×ATR(14)%)`（封顶 15%，真实 feed high/low/close；不足缺省固定 5%）；基础仓位 = 单笔风险预算 3.5% ÷ 止损幅度（止损 5% 时恰为 70% 全仓上限），再受 `70% × 强度 × 置信度` 软上限约束；修正：长期低量 ×0.7、量价定性谨慎标签（缩量反弹 / 放量滞涨 / 放量杀跌）×0.8、利好追高位（距 MA20 ≥ +8%，或 20 日区间位置 ≥ 90% 且距 MA20 ≥ +3%）×0.8；硬封顶单边下跌 25%；取整 5%、下限 10%。mock / 数据缺席诚实降级回退固定 5% 止损与强度 × 置信度口径。结果随研判返回 `position_plan` 并建档落台账快照，前端直接消费（旧条目回退旧公式）。
+- **事件链仓位比例（信息链 × 量）**：`chain_position_context` 沿 `chain` / `chain_links` 取在途同链同向条目，汇总已建议仓位（快照或旧公式）为链内已占（按链上限封顶）；链上限 = 70% × 长期低量 0.7 × 量价谨慎 0.8，单边下跌封顶 25%。关系分支：`reinforce` + 量能确认（量价定性「放量上攻 / 温和上涨」）→ 本次增量 = min(单条建议仓位, 链剩余空间)；`reinforce` + 真实量能不确认（如缩量反弹）且非长期低量 → 仅持有不追高；量能数据缺席/mock 不做量能惩罚；`weaken` → 不新增、链内仓位建议减半；`override` → 旧链仓位了结，本次按新事件独立定标（受链上限约束）。结果写入 `position_plan.chain_position`（`action` / 增量 / 合计 / 上限 / 量能确认状态 / 说明）并随台账快照落盘。
 - **口径分列**：新条目 `caliber="terminal"`；存量旧条目读取时推导 `reaction_v1`（不回写）；统计按口径分列、不跨口径混算。
 
 ### 1.2 硬规则
@@ -72,7 +74,7 @@ Agent agents/    3 个：IngestionAgent · AnalysisAgent · ScaffoldAgent（只�
 | `agents/` | Ingestion / Analysis / Scaffold |
 | `tools/` | 9 个工具模块（analysis 6 / data 1 / extraction 2）+ `core.py`（FunctionRegistry 与注册） |
 | `pick_news/` | ① 筛选新闻：`hot_news.py`（热门四条：抓取 → 噪声过滤 → 分类 → 2×2 选槽）· `rss_fetcher.py`（权威快讯 + RSS + 检索） |
-| `judge/` | ② 判别涨跌幅：`analysis.py`（研判编排入口）· `assessment.py`（LLM 评判）· `assessment_fallback.py`（规则兜底）· `analysis_contract.py`（输出契约）· `judgment/`（重大性 / 幅度 / 融合 / 操作节奏）· `intercept.py`（拦截观察簿） |
+| `judge/` | ② 判别涨跌幅：`analysis.py`（研判编排入口）· `assessment.py`（LLM 评判）· `assessment_fallback.py`（规则兜底）· `analysis_contract.py`（输出契约）· `judgment/`（重大性 / 幅度 / 融合 / 操作节奏 / 仓位定标）· `intercept.py`（拦截观察簿） |
 | `chart/` | ③ 出图供数：`market.py`（指数日线 + 两市成交额 + 交易日历 + 市场环境）· `market_sync.py`（同花顺日线同步） |
 | `evidence/` | ④ 依据：`analysis_context.py`（历史佐证 / 基率 / 前情 / 环境 + 完整文本重建）· `persistence.py`（KB 存储） |
 | `review/` | ⑤ 复盘回流：`verdict.py`（台账 / 到期 / 裁决 / 统计 / 事件链 / 历史回流） |
@@ -154,7 +156,7 @@ analysis_router.api_analyze_news
    - `prompts.render_event_framework` / `render_next_node_playbook` / `render_terminal_playbook`：按事件类型的常识框架、节点与终局窗口常识清单（常识候选非事实，禁编造日期）；
    - `verdict.find_similar_verdicts` + `verdict.base_rate` → 同类历史佐证与基率（按口径分列渲染）；
    - `verdict.find_active_related` → 在途前情全量注入，不预筛。
-4. **市场环境**：`market.market_environment`（regime 分档 + turnover 两市成交额 + index_volume 自身量能 + volume_price 量价定性 + external 关联市场）→ `_build_market_context`。只有 `user_feed` 真实数据才渲染数字，mock 标「不可用」；自身量能缺失成交量时诚实缺席。量价定性 = 近 5 日均量 vs 前 20 日均量方向 × 同窗涨跌 9 象限，不改 regime，仅作背景。
+4. **市场环境**：`market.market_environment`（regime 分档 + turnover 两市成交额 + index_volume 自身量能 + volume_price 量价定性 + external 关联市场 + kline K 线结构：ATR(14) / MA20 偏离 / 20 日区间位置）→ `_build_market_context`。只有 `user_feed` 真实数据才渲染数字，mock 标「不可用」；自身量能缺失成交量时诚实缺席。量价定性 = 近 5 日均量 vs 前 20 日均量方向 × 同窗涨跌 9 象限，不改 regime，仅作背景。研判末尾用 `judgment.build_position_plan` 生成单点建议仓位（见 §1.1）随结果返回 `position_plan`。
 5. **LLM 结构化研判**：`_llm_news_assessment`（JSON 主路径 + 修复一轮 + free-text 降级）；无 LLM → `_heuristic_assessment`。
 6. **语义融合**：`judgment.synthesize`（默认 `llm_primary`）：
    - 重大性只认 `materiality_view`（`is_material` / `confidence` → 强度分 / `impact_scope` → 传导系数 / `basis` / `key_terms` / `key_numbers`）；无有效视图 → 诚实降级 `llm_missing_view` 判非重大、不给幅度；
@@ -206,7 +208,7 @@ analysis_router.api_analyze_news
 | 过程观察窗 | `verification`（不计对错、不做幅度对照） | 即原裁决窗 |
 | `p_big_move` 大波动阈值 | 累计 \|涨跌\| ≥ **3%** | ≥ 1% |
 
-- `record()`：新条目一律 `caliber="terminal"`；`fermentation` 缺失补默认 30 自然日（`source="default"`）；去重只在同口径内复用；建档落 `judgment_trace` / `source_region` / `key_signals` / `impact` / `news_meta` 等留证字段。
+- `record()`：新条目一律 `caliber="terminal"`；`fermentation` 缺失补默认 30 自然日（`source="default"`）；去重只在同口径内复用；建档落 `judgment_trace` / `source_region` / `key_signals` / `impact` / `news_meta` / `volume_price` / `position_plan`（建议仓位快照：仓位 / 止损 / 目标 / 修正项 / ATR·MA20·量能因子 / 事件链仓位 `chain_position`）等留证字段。
 - `news_meta`（新闻时效 / 存货对冲式投放干扰）：LLM 核验 `event_time` / `freshness` / `source_grade` / `claim_type` / `hedge_level` / `hedge_type` / `hedge_evidence`；`_check_news_meta` 软校验；超 20 天且标 `new` 强制回落 `recycled`；仅 `bullish` 可标对冲，非 none 必须有依据。系统交叉核验：近 7 自然日有大利空建档时，本条大利好强制标记强对冲（`strong` / `counter_negative`）。
 - `_decorate()` 派生：`caliber` / `status` / `days_left` / `ferment_days_left` / `terminal_due_at` / `terminal_days_left`；未裁决且未废弃附 `machine_review`（纯派生不落盘）。
 - 废弃（`deprecate` / `restore`）：`deprecated` 优先于其他状态；不进任何统计、不自动裁断、不进历史佐证 / 在途前情 / 同资料去重，不可裁决 / 改窗口（需先恢复），可恢复。
@@ -231,7 +233,7 @@ analysis_router.api_analyze_news
 
 - 分析时 `find_active_related` 全量注入在途前情 → LLM 给 `chain_relation`（reinforce / weaken / override / independent）→ 建档落 `chain` + 反向 `chain_links`；override 不自动关闭旧条目。人工 link / unlink 兜底。
 - 事件关系（前情 / 后续 / `combined_view`）仅作文字说明，**不参与预测带计算**；每条研判按自身锚点 / 窗口独立画带。
-- **自动成链**（读取时派生，`_compute_guards`）：高影响事件（`verdict_grade=="major"` 且非废弃 / 非黑天鹅 / 非熔断）= 链头（`chain_start=True`）；一般 / 低影响条目若建档时刻落在某条链头的闭环周期（链头建档 → 链头终局到期日）内，自动并入最近一条链（派生 `chain_id` / `chain_role` / `chain_end`）；黑天鹅与熔断作废条目不进链。
+- **自动成链**（读取时派生，`_compute_guards`）：高影响事件（`verdict_grade=="major"` 且非废弃 / 非黑天鹅 / 非熔断）= 链头（`chain_start=True`，链尾 = 链头终局到期日）；一般 / 低影响条目须同时满足「建档时刻落在链头闭环周期（链头建档日 → 链头终局到期日）内」且「其事件链关系 `chain.relation` 为 reinforce / weaken / override 并沿 `related_verdict_id` 可追溯到该链头（直接或经成员传递）」，才自动并入该链（派生 `chain_id` / `chain_role` / `chain_end`）；无链关系 / `independent` / 指向已排除或独立条目的条目为独立条目不进链；黑天鹅与熔断作废条目不进链。
 - **黑天鹅**：LLM 输出 `black_swan`（人工可标 / 取消）；黑天鹅不开启链、不进统计、不自动裁断 / 注入分析。
 - **熔断保护**：对每个非废弃黑天鹅，黑天鹅时在途的未裁决条目、以及熔断期内新建条目（直到下一条非废弃 / 非黑天鹅 major 重启）标 `circuit_breaker=True`，不进统计 / 裁断。
 - **排除与写保护**：`_active_entries` 排除 deprecated / 黑天鹅 / 熔断作废 → 接入 `summarize`、基率、`find_similar_verdicts`、`find_active_related`；`save_review` / `update_window` 对黑天鹅与熔断作废抛 `ValueError`。
@@ -247,7 +249,8 @@ analysis_router.api_analyze_news
 - **买卖点对账**（`trade_stats`）：建档锚点进、区间远端止盈、锚点 ∓5% 止损；按收盘价逐日先到先判 `hit` / `stopped` / `miss` / `pending`，胜率 = `hit/(hit+stopped+miss)`；窗末守住 `hold` / `fade` 另算 `hold_rate`；`max_adverse_pct` 供校准止损。
 - **行情分档 × 回调判别**（`regime_stats`）：窗末累计涨跌落 ±1% 中性带或 `uncertain` → 不进 `tv_hit_rate` 胜负分母；`trend_view_check` 记 `path_min_pct` / `path_max_pct`。
 - **量价定性 × 战绩**（`volume_stats`）：按建档落盘的 `volume_price.label` 分桶（放量上攻 / 缩量反弹 / 温和上涨 / 放量滞涨 / 量价平稳 / 缩量整理 / 放量杀跌 / 温和下跌 / 缩量阴跌 / unknown）；旧条目归 unknown 不回填。
-- **手段 breakdown**（`means_stats`）：七维分桶（KB 命中 / 置信度档 / 事件类型 / 强度档 / 是否降级 / 新闻时效 `news_lag` / 存货对冲 `news_hedge`）；旧条目归 `no_trace` / `unknown`。
+- **建议仓位档 × 战绩**（`position_stats`）：按建档落盘的 `position_plan.position_pct` 分档（轻仓试探 <25 / 中仓 25–49 / 重仓 50–69 / 全仓 ≥70 / unknown），附档内均仓位与均止损；旧条目归 unknown 不回填。
+- **手段 breakdown**（`means_stats`）：九维分桶（KB 命中 / 置信度档 / 事件类型 / 强度档 / 是否降级 / 新闻时效 `news_lag` / 存货对冲 `news_hedge` / 事件链关系 `chain`（reinforce / weaken / override / independent / none）/ 成链角色 `chain_role`（head / member / none））；旧条目归 `no_trace` / `unknown` / `none`。
 - **地域对比**（`region_stats`）：按 `source_region`（domestic / international / unlabeled）分桶。
 - **注入 prompt 的同类基率**：按口径分列渲染，优先终局口径，无样本时回落旧口径并显式标注。
 
@@ -265,7 +268,7 @@ analysis_router.api_analyze_news
 
 - 时间线（`graph.js`）：点位取自 `GET /api/market/index`（feed → mock 兜底，显式标 source）；无锚点不画目标带；建档后无行情画「行情待登记」区，不补造点位；不画当日涨跌幅；里程碑旗标带同口径历史区间命中率；可导出 / 复制 SVG；已废弃条目不入图；v3 自动成链按链展示（目标带按链头自身锚点与窗口绘制，不跨事件合成）。
 - 复盘（`verdict.js`）：卡片展示四维影响 / 关键信号（旧条目不补造）、手段构成、事件关系（仅文字说明）；按链分组展示（链头 / 链尾闭环日 / 成员数，链组到期未裁整组浮顶）；黑天鹅 / 熔断作废徽标与人工标记；二者不进待裁决计数与自动裁断、仅「全部」筛选可见。
-- 深度分析（`analyze.js` + `az_trend.js`）：结论卡 → 看板（走势主图 + 事件次序 / 持仓位置推荐 / 同类事件胜率）→ 吸顶阅读条 → 四段手风琴 → 技术明细。走势主图取 `GET /api/market/index?days=140`（近 120 交易日 + 未来窗，叠加预判区间带 / 目标位 / 需观察节点 / 过程观察窗 / 闭环节点，图注显式标 mock），底部成交量副图 + 量比线；结论卡附两市成交额 / 科创50 量能 / 量价定性 chip（仅真实 feed）；持仓位置推荐前端镜像 `verdict_tools._trade_check/_position_pct`；同类事件胜率读 `base_rate`。
+- 深度分析（`analyze.js` + `az_trend.js`）：结论卡 → 看板（走势主图 + 事件次序 / 持仓位置推荐 / 同类事件胜率）→ 吸顶阅读条 → 四段手风琴 → 技术明细。走势主图取 `GET /api/market/index?days=140`（近 120 交易日 + 未来窗，叠加预判区间带 / 目标位 / 需观察节点 / 过程观察窗 / 闭环节点，图注显式标 mock），底部成交量副图 + 量比线；结论卡附两市成交额 / 科创50 量能 / 量价定性 chip（仅真实 feed），长期低量时额外给「交易价值偏低，持仓保持谨慎」警示条；持仓位置推荐直接消费后端返回的 `position_plan`（新条目不再前端镜像计算，旧结果无该字段时回退旧公式）。
 
 ## 5. API 一览（22 个端点）
 
@@ -356,6 +359,7 @@ LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` �
 - **magnitude.py**：`rule_magnitude`（方向性区间非对称；grade 乘数 major 2.0 / moderate 1.0 / minor 0.55；`window_factor`）、`kb_magnitude`（零命中不校准）、`normalize_llm_magnitude`（非法 / 越界丢弃）、`market_term`（市场项 g）等。
 - **synthesize.py**：融合总装。重大性策略：`llm_primary` 只认 `materiality_view`，无视图诚实降级 `llm_missing_view`；`rule_only` 仅无 LLM 离线降级。终局锚定：`window_factor = min(3.0, sqrt(终局自然日 / 7))`；`star50_impact.horizon_*` 取自终局窗；`trace.magnitude` 记 `window_factor` / `terminal_days` / `grade_factor`。
 - **action.py**：`build_action_plan`——关注窗口 / 兑现条件 / 离场条件三段式操作节奏参考（纯规则、不含价位、不编造日期）；未达门槛或方向中性返回 `None`。
+- **position.py**：`build_position_plan`——建议仓位单点定标（ATR 止损 + 风险预算 + 量能 / K 线修正，见 §1.1）；前端与结算对账统一消费该结果，旧条目由 `verdict_tools._position_pct` / `TRADE_STOP_PCT` 回退兜底。
 
 ### 7.2 `judge/analysis*` 与 `evidence/`
 
@@ -370,7 +374,7 @@ verdict 见 §4；intercept 见 §4.6。
 
 ### 7.4 `chart/market.py` · `market_sync.py`
 
-- `market.py`：指数行情 + 两市成交额，用户每日 feed → mock 兜底，显式标 `data_source`；交易日历由 K 线行反推；`market_environment` 产出 regime 分档 / turnover / index_volume / volume_price（量价定性：5 日均量 vs 前 20 日均量 × 同窗涨跌 9 象限）/ external 供研判增强。
+- `market.py`：指数行情 + 两市成交额，用户每日 feed → mock 兜底，显式标 `data_source`；交易日历由 K 线行反推；`market_environment` 产出 regime 分档 / turnover / index_volume / volume_price（量价定性：5 日均量 vs 前 20 日均量 × 同窗涨跌 9 象限）/ external / kline（`kline_position_state`：ATR(14)%、MA20 偏离、20 日区间位置，只读真实 feed）供研判与仓位定标。
 - `market_sync.py`：同花顺官方金融数据自动同步（`fuyao.aicubes.cn`；指数 `/api/a-share-index/prices/historical`，ETF `/api/fund/market/historical`；需 `HITHINK_FINANCE_API_KEY`）——只写已收盘交易日、未变化不重写、失败不阻断服务；多日未启动按本地最新日期回退抓取起点并一次补齐缺口（`_sync_start` + `_select_rows` 最近窗口 ∪ 缺口行）。限制：指数历史仅近 5 年、无分钟 K；源非实时。
 
 ### 7.5 `pick_news/hot_news.py` · `shared/lexicon.py` · `shared/calibration.py`

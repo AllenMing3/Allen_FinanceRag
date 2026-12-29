@@ -27,6 +27,7 @@ Financial RAG — 自研评判机制（重大新闻 → 科创50 影响量化）
 
 
 from financial_rag.judge.judgment.action import build_action_plan
+from financial_rag.judge.judgment.position import build_position_plan
 from financial_rag.judge.judgment.assets import (
     EVENT_TYPES, MAGNITUDE_CAP, MATERIALITY_THRESHOLD, STAR50_PATH, W_KB, W_RULE_IN_SELF, W_SELF,
     load_star50,
@@ -49,5 +50,5 @@ __all__ = [
     "llm_confidence_score", "confidence_label",
     "rule_magnitude", "kb_magnitude", "market_term", "normalize_llm_magnitude", "region_factor",
     "turnover_factor",
-    "synthesize", "normalize_materiality_view", "build_action_plan",
+    "synthesize", "normalize_materiality_view", "build_action_plan", "build_position_plan",
 ]

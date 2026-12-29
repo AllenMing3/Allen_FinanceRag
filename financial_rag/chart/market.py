@@ -506,12 +506,71 @@ def volume_price_state(index_code: str = DEFAULT_INDEX, path: Optional[str] = No
     }
 
 
+def kline_position_state(index_code: str = DEFAULT_INDEX, path: Optional[str] = None) -> dict:
+    """K 线结构快照（持仓定标用）：ATR(14%) / MA20 偏离 / 近 20 日区间位置。
+
+    只读真实 feed（mock 永不参与）；行情不足 20 行或价格非法 → 诚实缺席。
+    ATR = 最近 14 个交易日真实波幅（max(高-低, |高-昨收|, |低-昨收|)）的简单均值。
+    """
+    from financial_rag.shared.calibration import POSITION_ATR_LOOKBACK, POSITION_MA20_LOOKBACK
+    feed = _load_feed(path or MARKET_FEED_PATH)
+    rows = sorted((r for r in feed.get(index_code, [])
+                   if r.get("date") and r.get("close") is not None),
+                  key=lambda x: x["date"])
+    name = INDEX_NAMES.get(index_code, index_code)
+    base = {"index_code": index_code, "index_name": name}
+    need = max(POSITION_MA20_LOOKBACK, POSITION_ATR_LOOKBACK + 1)
+    if len(rows) < need:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name}行情不足 {need} 行（当前 {len(rows)} 行），无法计算 K 线结构"}
+    try:
+        closes = [float(r["close"]) for r in rows]
+        highs = [float(r.get("high") if r.get("high") is not None else r["close"]) for r in rows]
+        lows = [float(r.get("low") if r.get("low") is not None else r["close"]) for r in rows]
+    except (TypeError, ValueError):
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name}行情价格非法，无法计算 K 线结构"}
+    close = closes[-1]
+    if close <= 0:
+        return {**base, "available": False, "data_source": "absent",
+                "reason": f"{name}最新收盘价异常，无法计算 K 线结构"}
+    trs = []
+    for i in range(len(rows) - POSITION_ATR_LOOKBACK, len(rows)):
+        if i <= 0:
+            continue
+        trs.append(max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+    atr = sum(trs) / len(trs) if trs else 0.0
+    atr_pct = atr / close * 100 if close else 0.0
+    ma20 = sum(closes[-POSITION_MA20_LOOKBACK:]) / POSITION_MA20_LOOKBACK
+    ma20_dev_pct = (close / ma20 - 1) * 100 if ma20 else 0.0
+    hi20 = max(highs[-POSITION_MA20_LOOKBACK:])
+    lo20 = min(lows[-POSITION_MA20_LOOKBACK:])
+    rng = hi20 - lo20
+    range_pos_pct = ((close - lo20) / rng * 100) if rng > 0 else 50.0
+    return {
+        **base,
+        "available": True,
+        "data_source": "user_feed",
+        "last_date": rows[-1]["date"],
+        "close": round(close, 2),
+        "atr": round(atr, 2),
+        "atr_pct": round(atr_pct, 2),
+        "atr_days": len(trs),
+        "ma20": round(ma20, 2),
+        "ma20_dev_pct": round(ma20_dev_pct, 2),
+        "high20": round(hi20, 2),
+        "low20": round(lo20, 2),
+        "range_pos_pct": round(range_pos_pct, 1),
+    }
+
+
 def market_environment(index_code: str = DEFAULT_INDEX, lookback: int = 20,
                        path: Optional[str] = None) -> dict:
     """市场环境统一快照（研判背景 / 工具 / API 共用入口，MCP-ready）。
 
-    聚合五块：regime（行情分档）+ turnover（两市成交额）+ index_volume（指数自身量能）
-    + volume_price（量价定性）+ external（关联市场）。各块契约与独立入口一致，缺省参数即可整体取用。
+    聚合六块：regime（行情分档）+ turnover（两市成交额）+ index_volume（指数自身量能）
+    + volume_price（量价定性）+ external（关联市场）+ kline（K 线结构：ATR / MA20 / 区间位置）。
+    各块契约与独立入口一致，缺省参数即可整体取用。
     """
     return {
         "regime": market_regime(index_code=index_code, lookback=lookback, path=path),
@@ -519,4 +578,5 @@ def market_environment(index_code: str = DEFAULT_INDEX, lookback: int = 20,
         "index_volume": index_volume_state(index_code=index_code, lookback=lookback, path=path),
         "volume_price": volume_price_state(index_code=index_code, path=path),
         "external": external_lead_state(lookback=lookback, path=path),
+        "kline": kline_position_state(index_code=index_code, path=path),
     }

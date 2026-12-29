@@ -18,7 +18,20 @@ _ACTION_CHAIN_WORD = {"reinforce": "增强", "weaken": "削弱", "override": "�
 _ACTION_SPIN_NODE_RE = re.compile(r"验证窗|窗口到期|观察窗")
 
 
-def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -> dict | None:
+def _sustained_low_detail(turnover: dict) -> str:
+    days = turnover.get("sustained_days") or "数"
+    parts = []
+    amt = turnover.get("recent_avg_amount")
+    ratio = turnover.get("sustained_ratio_pct")
+    if isinstance(amt, (int, float)):
+        parts.append(f"近{days}交易日均额 {amt:.0f} 亿元")
+    if isinstance(ratio, (int, float)):
+        parts.append(f"较此前基线 {ratio:+.1f}%")
+    return f"（{'，'.join(parts)}）" if parts else ""
+
+
+def build_action_plan(structured: dict, impact: dict | None, regime: str = "",
+                      turnover: dict | None = None) -> dict | None:
     """操作节奏参考：关注窗口 / 兑现条件 / 离场条件（纯规则推导）。
 
     只翻译本次研判已有字段，不调 LLM、不编造价位与日期：
@@ -30,6 +43,10 @@ def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -
     regime：建档时行情分档（缺省 "" 旧行为不变）；down 时首条显式警示保护仓位
     （2026-12-14 review 修复：不能只后台默默封顶，要告诉用户）；up 时把 trend_view
     回调vs反转判别翻译进节奏卡首条（2026-12-15）。
+
+    turnover：两市成交额快照（market.market_turnover_state()）；真实 feed 且
+    sustained_low=True（长期低量）→ 首条显式警示「交易价值偏低，持仓保持谨慎」。
+    mock / 缺席永不触发；缺省 None 旧行为不变。
     """
     structured = structured or {}
     impact = impact or {}
@@ -43,6 +60,10 @@ def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -
         lo, hi = float(mag[0]), float(mag[1])
     except (TypeError, ValueError):
         return None
+    sustained_low = bool(
+        isinstance(turnover, dict) and turnover.get("available") is True
+        and str(turnover.get("data_source") or "").strip().lower() != "mock"
+        and turnover.get("sustained_low") is True)
     # 近端 = 承诺方向的一端（绝对值小），远端 = 随不确定度放宽的一端
     near, far = (lo, hi) if abs(lo) <= abs(hi) else (hi, lo)
 
@@ -76,6 +97,10 @@ def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -
     watch_items = [
         f"这条{dir_word}新闻的影响主要在验证窗内被市场定价：未来 {v_days} 个{v_unit}是主要定价期",
     ]
+    # 长期低量环境：显式持仓谨慎警示（真实 feed 且 sustained_low；mock/缺席不触发）
+    if sustained_low:
+        watch_items.insert(
+            0, f"⚠️ 长期低量环境{_sustained_low_detail(turnover)}：交易价值偏低，持仓保持谨慎，勿追高重仓")
     # 单边下跌市：显式保护仓位警示（分析照常，仓位纪律优先于置信度）
     if regime == "down":
         watch_items.insert(0, "⚠️ 当前单边下跌行情：保护好仓位，建议仓位已封顶 25%，勿因单条利好重仓抄底")
@@ -140,6 +165,8 @@ def build_action_plan(structured: dict, impact: dict | None, regime: str = "") -
         basis.append(f"发酵窗：{f_days} 自然日")
     if n_days:
         basis.append(f"下一节点：约 {n_days} {n_unit}后")
+    if sustained_low:
+        basis.append("流动性：长期低量")
 
     return {
         "stance": direction,

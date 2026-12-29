@@ -57,6 +57,31 @@ def _preclassify_event_llm(llm, text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 事件链关系语义软校验（2026-12）：只警告不翻转、不阻断
+# ---------------------------------------------------------------------------
+
+def _chain_relation_warning(structured: dict, active_cases: list) -> str:
+    """检验 chain_relation 的语义一致性：关联 id 须在注入前情列表；
+    reinforce 方向须与前情一致（prompt 已禁止反向 reinforce，这里留痕兜底）。"""
+    cr = structured.get("chain_relation") if isinstance(structured, dict) else None
+    if not isinstance(cr, dict) or not cr.get("related_verdict_id"):
+        return ""
+    rid = str(cr.get("related_verdict_id"))
+    target = next((c for c in (active_cases or [])
+                   if isinstance(c, dict) and c.get("id") == rid), None)
+    if target is None:
+        return f"chain_relation 关联前情 {rid} 不在注入前情列表（建档时将被丢弃该关联）"
+    rel = str(cr.get("relation") or "").strip().lower()
+    if rel == "reinforce":
+        d_now = str(structured.get("verdict") or "").strip().lower()
+        d_prev = str(target.get("verdict") or "").strip().lower()
+        if d_now in ("bullish", "bearish") and d_prev in ("bullish", "bearish") and d_now != d_prev:
+            return (f"chain_relation=reinforce 但本条方向（{d_now}）与前情"
+                    f"「{target.get('topic', '')}」方向（{d_prev}）相反，应改判 weaken/override/independent")
+    return ""
+
+
+# ---------------------------------------------------------------------------
 # News text analysis (user pastes text → structured extraction + verdict)
 # ---------------------------------------------------------------------------
 
@@ -207,6 +232,12 @@ def analyze_news_text(
     # Extract plain-text analysis from structured dict
     analysis_text = structured.get("analysis", "") if isinstance(structured, dict) else str(structured)
 
+    # 事件链关系语义软校验（2026-12）：reinforce 方向/前情 id 一致性留痕，不阻断主链路
+    if isinstance(structured, dict):
+        _chain_warn = _chain_relation_warning(structured, active_cases)
+        if _chain_warn:
+            assessment_stats.setdefault("validation_warnings", []).append(_chain_warn)
+
     # 4. 自研评判机制合成（llm_primary 主链路纯语义；无 LLM 离线降级走 rule_only）
     #    方向不翻转；温度只对重大新闻给
     if not isinstance(structured, dict):
@@ -235,6 +266,36 @@ def analyze_news_text(
     else:
         structured.pop("star50_impact", None)
     confidence = judged["confidence_fused"] or confidence
+
+    # 4c. 建议仓位单点定标（方案 A）：波动率定仓（ATR 止损）+ 量能 / K 线修正；
+    #     落在研判结果里供前端直接消费，建档时原样落台账快照（前端不再镜像计算）
+    position_plan = None
+    try:
+        anchor_price, anchor_date, anchor_source = 0.0, "", "absent"
+        try:
+            df_anchor, anchor_source = market.get_index_kline(market.DEFAULT_INDEX, days=1)
+            if not df_anchor.empty:
+                _ar = df_anchor.iloc[-1]
+                anchor_price = float(_ar["close"])
+                anchor_date = _ar["date"].strftime("%Y-%m-%d")
+        except Exception as _e:
+            logger.warning(f"[analyze_news] 仓位锚点行情获取失败: {_e}")
+        chain_rel = structured.get("chain_relation") if isinstance(structured.get("chain_relation"), dict) else None
+        chain_ctx = None
+        if chain_rel and chain_rel.get("related_verdict_id"):
+            try:
+                chain_ctx = verdict_ledger.chain_position_context(chain_rel["related_verdict_id"])
+            except Exception as _e:
+                logger.warning(f"[analyze_news] 事件链仓位上下文读取失败: {_e}")
+        position_plan = judgment.build_position_plan(
+            structured, judged["star50_impact"], confidence=confidence,
+            anchor_price=anchor_price, anchor_date=anchor_date,
+            anchor_source=anchor_source, regime=regime_state.get("regime") or "",
+            turnover=turnover_state, volume_price=volume_price,
+            kline=env_state.get("kline"), chain_relation=chain_rel, chain_context=chain_ctx)
+    except Exception as e:
+        logger.warning(f"[analyze_news] 建议仓位定标失败: {e}")
+        position_plan = None
 
     # 4b. 下一个重要节点：LLM 未给则回落（优先从 watch_next 提升观察点，否则用验证窗口）
     if not isinstance(structured.get("next_node"), dict) or not structured.get("next_node"):
@@ -275,6 +336,8 @@ def analyze_news_text(
         "index_volume": volume_state,
         # 量价定性快照（2026-12-29）：5日均量 vs 前20日均量方向 × 同窗价格方向（9 象限标签）
         "volume_price": volume_price,
+        # 建议仓位单点定标（2026-12 方案 A）：ATR 止损 + 风险预算 + 量能/K线修正（前端直读，建档落快照）
+        "position_plan": position_plan,
     }
 
 

@@ -462,6 +462,7 @@
   color: var(--text2);
 }
 .az-regime-note.az-regime-down { color: var(--warn); font-weight: 600; }
+.az-regime-note.az-regime-lowvol { color: var(--warn); font-weight: 600; }
 .az-action {
   display: flex;
   flex-direction: column;
@@ -735,6 +736,16 @@
 .az-pos-bar span { display: block; height: 100%; border-radius: 99px; }
 .az-pos-meter-txt { margin-top: 6px; font-size: var(--fs-2); color: var(--text2); }
 .az-pos-meter-txt strong { font-size: var(--fs-3); color: var(--text); }
+.az-pos-chain {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface2);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-2);
+  line-height: 1.65;
+  color: var(--text2);
+}
 .az-pos-plan { margin-top: 10px; display: flex; flex-direction: column; gap: 5px; }
 .az-pos-plan > div { font-size: var(--fs-2); line-height: 1.65; color: var(--text2); }
 .az-pos-plan > div span {

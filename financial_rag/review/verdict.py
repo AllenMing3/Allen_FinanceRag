@@ -13,9 +13,11 @@ status 不落盘，读取时派生（reviewed / due / pending / deprecated），
 废弃（deprecated）是人工数据治理标记：保留原记录与证据，但不进任何统计、
 不自动补行情/机器裁断、不注入分析与同资料去重；可恢复。
 v3 单事件链模型（2026-12）：每条研判是独立事件影响段，不再跨事件合成链级目标带；
-高影响事件（verdict_grade=major）为链头 chain_start，开启一条自动成链——一般/低影响事件
-若建档时刻落在该链头的闭环周期（链头建档 → 链头终局到期日）内，自动并入该链成为链成员
-（派生 chain_id / chain_role / chain_end）；下一个高影响事件另起新链；
+高影响事件（verdict_grade=major）为链头 chain_start，开启一条链（链尾 = 链头终局到期日）；
+一般/低影响事件须在链头闭环周期内、且其事件链关系（chain.relation 为 reinforce/weaken/override）
+可沿 related_verdict_id 追溯到该链头（直接或经成员传递）才自动并入成为链成员
+（派生 chain_id / chain_role / chain_end）；无链关系 / independent 条目为独立条目不进链；
+下一个高影响事件另起新链；
 黑天鹅（全球性/全行业系统性冲击，LLM 判定或人工标记）本身不开启链、不进统计，
 并触发熔断保护（黑天鹅时在途重叠 + 熔断期内新建条目标 circuit_breaker 熔断作废），
 熔断作废条目不进统计/不自动裁断/不注入分析，直到下一条高影响事件重启。
@@ -265,9 +267,10 @@ def _win_complete(ref: dict) -> bool:
 #    不重定锚、不乘关系权重；chain_relation（接前情/原因/combined_view）仅保留为文字说明；
 # 2) 链起点 chain_start：verdict_grade == "major" 且未被排除；下一个高影响事件开启下一条链；
 #    自动成链（派生 chain_id / chain_role / chain_end）：高影响事件 = 链头开启一条链，链尾 = 链头
-#    闭环周期（_adjudicate_due 到期日）；一般/低影响事件若建档时刻落在某链头闭环周期内，自动并入
-#    覆盖它的最近一条链成为链成员（不跨事件求和，目标带仍按链头自身口径）；不在任何链头周期内
-#    的一般/低影响条目为独立条目（chain_id/chain_role/chain_end 为空）；
+#    闭环周期（_adjudicate_due 到期日）；一般/低影响事件须在链头闭环周期内，且其事件链关系
+#    （chain.relation ∈ reinforce/weaken/override）可沿 related_verdict_id 追溯到该链头
+#    （直接或经成员传递）才自动并入成为链成员（信息链优先，时间窗不再吞并无关事件）；
+#    无链关系 / independent / 指向已排除或独立条目的条目为独立条目（chain_id/chain_role/chain_end 为空）；
 # 3) 黑天鹅（全球性/全行业系统性冲击，LLM 判定或人工标记）：本身不开启链、不参与统计；
 # 4) 熔断保护（派生，不落盘）：黑天鹅时刻 D 起熔断，直到下一条高影响事件（major 且非废弃/
 #    非黑天鹅、建于 D 之后）重新开启；黑天鹅时在途（未裁决且自身裁决窗到期日 >= D）与熔断
@@ -324,10 +327,14 @@ def _compute_guards(entries: list) -> None:
         e["chain_start"] = bool(e.get("verdict_grade") == "major"
                                 and not e.get("deprecated") and not e["is_black_swan"]
                                 and not e.get("circuit_breaker"))
-    # 自动成链（派生，不落盘）：高影响事件（major，有效）= 链头开启一条链，链尾 = 链头闭环周期
-    # （_adjudicate_due 到期日）；一般/低影响条目若建档时刻落在某链头周期内（链头建档 <= 本条建档，
-    # 且本条建档日 <= 链头闭环截止日），自动并入最近一条覆盖它的链成为链成员；下一个高影响事件
-    # 另起新链；废弃 / 黑天鹅 / 熔断作废不入任何链。
+    # 自动成链（派生，不落盘）：信息链优先——高影响事件（major，有效）= 链头开启一条链，
+    # 链尾 = 链头闭环周期（_adjudicate_due 到期日）；一般/低影响条目须同时满足：
+    # ① 建档时刻落在某链头闭环周期内（链头建档日 <= 本条建档日 <= 链尾），
+    # ② 其事件链关系（chain.relation ∈ reinforce/weaken/override）指向链内条目并沿
+    #    related_verdict_id 追溯到该链头（直接或经成员传递），
+    # 才自动并入该链成为链成员；无链关系 / independent / 指向已排除或独立条目的条目保持独立
+    # （chain_id/chain_role/chain_end 为空）；下一个高影响事件另起新链；
+    # 废弃 / 黑天鹅 / 熔断作废不入任何链。
     for e in entries:
         e["chain_id"] = ""
         e["chain_role"] = ""
@@ -337,7 +344,7 @@ def _compute_guards(entries: list) -> None:
          if not e.get("deprecated") and not e["is_black_swan"] and not e.get("circuit_breaker")],
         key=lambda e: (str(e.get("created_at") or ""), str(e.get("id") or "")),
     )
-    heads = []
+    id_map = {e.get("id"): e for e in active if e.get("id")}
     for e in active:
         if not e.get("chain_start"):
             continue
@@ -345,19 +352,31 @@ def _compute_guards(entries: list) -> None:
         e["chain_id"] = e.get("id") or ""
         e["chain_role"] = "head"
         e["chain_end"] = end
-        heads.append((str(e.get("created_at") or ""), end, e.get("id") or ""))
-    for e in active:
-        if e.get("chain_start"):
-            continue
-        ts = str(e.get("created_at") or "")
-        day_str = ts[:10]
-        hit = None
-        for h_ts, h_end, h_id in heads:   # heads 按建档升序 → 最后一个命中即最近链头
-            if h_ts and ts >= h_ts and h_end and day_str <= h_end:
-                hit = (h_id, h_end)
-        if hit:
-            e["chain_id"], e["chain_end"] = hit
-            e["chain_role"] = "member"
+    changed = True
+    while changed:   # 允许经成员传递：目标先归链后再传导给引用它的条目
+        changed = False
+        for e in active:
+            if e.get("chain_start") or e.get("chain_role"):
+                continue
+            ch = e.get("chain") if isinstance(e.get("chain"), dict) else {}
+            rel = str(ch.get("relation") or "").strip().lower()
+            rid = ch.get("related_verdict_id") or ""
+            if rel not in ("reinforce", "weaken", "override") or not rid or rid == e.get("id"):
+                continue
+            target = id_map.get(rid)
+            if not target:
+                continue
+            cid = target.get("chain_id") or ""
+            h_end = target.get("chain_end") or ""
+            if not cid or not h_end:
+                continue
+            head = id_map.get(cid) or {}
+            day = str(e.get("created_at") or "")[:10]
+            h_start = str(head.get("created_at") or "")[:10]
+            if not day or (h_start and day < h_start) or day > h_end:
+                continue
+            e["chain_id"], e["chain_end"], e["chain_role"] = cid, h_end, "member"
+            changed = True
 
 
 def _guarded_view(entries: list) -> list:
@@ -644,6 +663,8 @@ def _summarize_group(entries: list, caliber: str = None) -> dict:
         "by_regime": regime_stats(entries),
         # 量价定性战绩（2026-12-29）：放量上攻/缩量阴跌…分桶，给量能校准/因子入库攒样本
         "by_volume": volume_stats(entries),
+        # 建议仓位档战绩（2026-12 方案 A）：轻仓试探/中仓/重仓/全仓分桶，给仓位定标校准攒样本
+        "by_position": position_stats(entries),
         # 买卖点推荐胜率：建档锚点进、区间远端出，推荐错了也是样本
         "trades": trade_stats(entries),
     }
@@ -909,7 +930,23 @@ def milestone_stats(entries: list, phase: str, today: str = None) -> dict:
 
 # 手段分桶维度（前端表头顺序）：KB 佐证 / 置信度档 / 事件类型 / 强度档 / 是否降级
 # + 新闻时效分档 / 存货对冲式投放档（2026-12 干扰可观测：发布滞后与存货择时投放进战绩统计）
-_MEANS_DIMS = ("kb", "confidence", "event", "grade", "degraded", "news_lag", "news_hedge")
+# + 事件链关系档 / 自动成链角色档（2026-12：信息链是核心能力，reinforce/weaken/override/
+#   independent 与 链头/链成员/独立 按战绩校准）
+_MEANS_DIMS = ("kb", "confidence", "event", "grade", "degraded", "news_lag", "news_hedge",
+               "chain", "chain_role")
+
+
+def _chain_relation_bucket(entry: dict) -> str:
+    """事件链关系档：reinforce / weaken / override / independent / none（未关联/旧条目）。"""
+    ch = entry.get("chain") if isinstance(entry.get("chain"), dict) else {}
+    rel = ch.get("relation")
+    return rel if rel in ("reinforce", "weaken", "override", "independent") else "none"
+
+
+def _chain_role_bucket(entry: dict) -> str:
+    """自动成链角色档：head / member / none（独立/旧条目）。"""
+    role = entry.get("chain_role")
+    return role if role in ("head", "member") else "none"
 
 
 def _news_lag_bucket(news_meta) -> str:
@@ -958,6 +995,8 @@ def _means_buckets(entry: dict) -> dict:
         "degraded": "degraded" if entry.get("degraded") else "full",
         "news_lag": _news_lag_bucket(nm),
         "news_hedge": _news_hedge_bucket(nm),
+        "chain": _chain_relation_bucket(entry),
+        "chain_role": _chain_role_bucket(entry),
     }
 
 
@@ -1229,6 +1268,84 @@ def volume_stats(entries: list) -> dict:
             "dir_hit_rate": round(s["dir_hit"] / s["dir_n"], 4) if s["dir_n"] else None,
             "bull_n": bn,
             "bull_actual_median_pct": bull_med,
+        })
+    return {"rows": rows}
+
+
+_POSITION_BUCKET_ORDER = ("轻仓试探", "中仓", "重仓", "全仓", "unknown")
+
+
+def _position_bucket(entry: dict) -> str:
+    plan = entry.get("position_plan") if isinstance(entry.get("position_plan"), dict) else {}
+    pct = plan.get("position_pct")
+    if not isinstance(pct, (int, float)) or isinstance(pct, bool):
+        return "unknown"
+    if pct >= 70:
+        return "全仓"
+    if pct >= 50:
+        return "重仓"
+    if pct >= 25:
+        return "中仓"
+    return "轻仓试探"
+
+
+def position_stats(entries: list) -> dict:
+    """建议仓位档 × 战绩（2026-12 方案 A）：按建档时 position_plan.position_pct 分档。
+
+    档位：轻仓试探(<25) / 中仓(25-49) / 重仓(50-69) / 全仓(≥70)；旧条目无 position_plan
+    归 unknown 单列不回填。与 volume_stats 同纪律：命中率分母只含 correct+wrong；
+    区间命中率只统计窗口走完且有 magnitude_check 的样本；附档内均仓位 / 均止损供校准。
+    """
+    entries = _active_entries(entries)
+    buckets = {k: {"n": 0, "correct": 0, "wrong": 0, "mag_n": 0, "mag_in": 0,
+                   "mag_x_n": 0, "mag_x_in": 0, "dir_n": 0, "dir_hit": 0,
+                   "pos_sum": 0.0, "pos_n": 0, "stop_sum": 0.0, "stop_n": 0}
+               for k in _POSITION_BUCKET_ORDER}
+    for e in entries:
+        s = buckets[_position_bucket(e)]
+        s["n"] += 1
+        plan = e.get("position_plan") if isinstance(e.get("position_plan"), dict) else {}
+        for field, acc in (("position_pct", "pos"), ("stop_pct", "stop")):
+            v = plan.get(field)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                s[acc + "_sum"] += float(v)
+                s[acc + "_n"] += 1
+        hv = (e.get("review") or {}).get("human_verdict")
+        if hv in ("correct", "wrong"):
+            s[hv] += 1
+        ref = _price_ref(e)
+        mc = ref.get("magnitude_check")
+        if ref.get("available") and ref.get("window_complete") and isinstance(mc, dict):
+            s["mag_n"] += 1
+            if mc.get("in_range"):
+                s["mag_in"] += 1
+        mcx = ref.get("magnitude_check_excess")
+        if ref.get("available") and ref.get("window_complete") and isinstance(mcx, dict):
+            s["mag_x_n"] += 1
+            if mcx.get("in_range"):
+                s["mag_x_in"] += 1
+        dm = ref.get("direction_match")
+        if ref.get("available") and ref.get("window_complete") and isinstance(dm, bool):
+            s["dir_n"] += 1
+            if dm:
+                s["dir_hit"] += 1
+    rows = []
+    for key in _POSITION_BUCKET_ORDER:
+        s = buckets[key]
+        denom = s["correct"] + s["wrong"]
+        rows.append({
+            "key": key,
+            "n": s["n"],
+            "reviewed": denom,
+            "hit_rate": round(s["correct"] / denom, 4) if denom else None,
+            "mag_n": s["mag_n"],
+            "in_range_rate": round(s["mag_in"] / s["mag_n"], 4) if s["mag_n"] else None,
+            "excess_n": s["mag_x_n"],
+            "excess_in_range_rate": round(s["mag_x_in"] / s["mag_x_n"], 4) if s["mag_x_n"] else None,
+            "dir_n": s["dir_n"],
+            "dir_hit_rate": round(s["dir_hit"] / s["dir_n"], 4) if s["dir_n"] else None,
+            "avg_position_pct": round(s["pos_sum"] / s["pos_n"], 1) if s["pos_n"] else None,
+            "avg_stop_pct": round(s["stop_sum"] / s["stop_n"], 2) if s["stop_n"] else None,
         })
     return {"rows": rows}
 
@@ -1549,9 +1666,84 @@ def find_active_related(news_text: str = "",
             "ferment_due_at": e.get("ferment_due_at", ""),
             "terminal_due_at": e.get("ferment_due_at", "") if cal == CALIBER_TERMINAL else "",
             "next_node": e.get("next_node"),
+            # 事件链 × 量/仓位（2026-12）：前情建档时的量价定性与建议仓位，供 prompt 判断量能是否延续
+            "volume_price_label": ((e.get("volume_price") or {}).get("label")
+                                   if isinstance(e.get("volume_price"), dict) else None),
+            "position_pct": _suggested_position_pct(e),
         })
     matched.sort(key=lambda c: c["created_at"], reverse=True)
     return matched[:limit] if limit else matched
+
+
+def _suggested_position_pct(entry: dict) -> int:
+    """条目已建议仓位：优先读建档 position_plan 快照；旧条目回退强度×置信度旧公式。"""
+    from financial_rag.shared.calibration import (
+        POSITION_DOWN_REGIME_CAP_PCT, POSITION_FULL_PCT, POSITION_MIN_PCT, POSITION_STEP_PCT,
+    )
+    plan = entry.get("position_plan") if isinstance(entry.get("position_plan"), dict) else None
+    raw_pos = plan.get("position_pct") if plan else None
+    if isinstance(raw_pos, (int, float)) and not isinstance(raw_pos, bool):
+        return int(raw_pos)
+    gf = {"major": 1.0, "moderate": 0.5, "minor": 0.25}.get(entry.get("verdict_grade") or "", 0.5)
+    cf = {"high": 1.0, "medium": 0.7, "low": 0.4}.get(
+        (entry.get("confidence") or "").strip().lower(), 0.7)
+    raw = POSITION_FULL_PCT * gf * cf
+    cap = (POSITION_DOWN_REGIME_CAP_PCT if entry.get("market_regime") == "down"
+           else POSITION_FULL_PCT)
+    return max(POSITION_MIN_PCT, min(cap, int(raw / POSITION_STEP_PCT + 0.5) * POSITION_STEP_PCT))
+
+
+def chain_position_context(related_verdict_id: str = "",
+                           path: str = VERDICT_LEDGER_PATH) -> dict:
+    """事件链在途仓位上下文（2026-12）：沿 chain / chain_links 找同链在途条目并汇总建议仓位。
+
+    只统计在途未裁决条目（_active_entries 排除废弃/黑天鹅/熔断，且 review 为空），
+    用于新研判的链内仓位比例推荐（已有仓位 vs 链上限 → 本次增量）。
+    返回 found / entries / count / existing_position_pct；找不到关联条或已闭环 → found=False。
+    """
+    if not related_verdict_id:
+        return {"found": False, "entries": [], "count": 0, "existing_position_pct": 0}
+    with _lock:
+        all_entries = dict(load_ledger(path)["entries"])
+    active = {e.get("id"): e for e in _active_entries(list(all_entries.values()))
+              if e.get("id") and not e.get("review")}
+    if related_verdict_id not in active:
+        return {"found": False, "entries": [], "count": 0, "existing_position_pct": 0}
+    adjacency = {eid: set() for eid in active}
+    for eid, e in active.items():
+        ch = e.get("chain") if isinstance(e.get("chain"), dict) else {}
+        rid = ch.get("related_verdict_id")
+        if rid in active and rid != eid:
+            adjacency[eid].add(rid)
+            adjacency[rid].add(eid)
+        for link in (e.get("chain_links") or []):
+            lid = link.get("id") if isinstance(link, dict) else None
+            if lid in active and lid != eid:
+                adjacency[eid].add(lid)
+                adjacency[lid].add(eid)
+    seen = set()
+    stack = [related_verdict_id]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack.extend(adjacency.get(cur, ()))
+    members = sorted((active[i] for i in seen), key=lambda x: x.get("created_at") or "")
+    total = sum(_suggested_position_pct(e) for e in members)
+    return {
+        "found": True,
+        "entries": [{
+            "id": e.get("id", ""),
+            "created_at": (e.get("created_at") or "")[:10],
+            "topic": (e.get("topic") or "")[:30],
+            "verdict": e.get("verdict", ""),
+            "verdict_grade": e.get("verdict_grade", ""),
+            "position_pct": _suggested_position_pct(e),
+        } for e in members],
+        "count": len(members),
+        "existing_position_pct": total,
+    }
 
 
 def recent_major_negatives(news_text: str = "", days: int = None, limit: int = 3,
@@ -1816,11 +2008,26 @@ def unmark_black_swan(verdict_id: str, path: str = VERDICT_LEDGER_PATH) -> dict:
     return _decorate_with_ledger(entry, data)
 
 
+def _position_plan_snapshot(plan) -> dict | None:
+    """建议仓位快照归一（2026-12 方案 A）：只落 ok=True 的完整计划，缺失/异常存 None。"""
+    if not isinstance(plan, dict) or plan.get("ok") is not True:
+        return None
+    keys = ("ok", "direction", "side", "anchor_price", "anchor_date", "anchor_source",
+            "target_price", "target_pct", "far_pct", "stop_price", "stop_pct", "stop_basis",
+            "position_pct", "tier", "cap_pct", "down_regime_capped", "base_soft_cap",
+            "risk_position_pct", "risk_budget_pct", "grade", "confidence",
+            "modifiers", "chain_position", "degraded", "degraded_reason")
+    snap = {k: plan.get(k) for k in keys}
+    snap["factors"] = plan.get("factors") if isinstance(plan.get("factors"), dict) else {}
+    return snap
+
+
 def record(session_id: str, topic: str, news_text: str, structured: dict,
            assessment: str = "", confidence: str = "", analysis_path: str = "",
            entities: dict = None, materiality: dict = None,
            judgment_trace: dict = None, source_region: str = "domestic",
-           market_regime: str = "", volume_price: dict = None, model: str = "",
+           market_regime: str = "", volume_price: dict = None,
+           position_plan: dict = None, model: str = "",
            path: str = VERDICT_LEDGER_PATH) -> dict:
     """新闻研判建档。verification 缺失时补诚实默认（不编造口径）。
 
@@ -1953,6 +2160,9 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
         "market_regime": regime,
         # 建档时量价定性快照（2026-12-29）：放量上攻/缩量阴跌…，供分能量桶战绩校准
         "volume_price": vp_snap,
+        # 建档时建议仓位快照（2026-12 方案 A）：ATR 止损 + 风险预算 + 量能/K线修正，
+        # 供复盘按仓位档分桶校准与结算对账（旧条目无此字段，不补造）
+        "position_plan": _position_plan_snapshot(position_plan),
         # 单边上涨市的回调vs反转判别（LLM 输出软校验）；2026-12-15 硬兜底：
         # 仅 up 市利空/回调信号保留，其他行情或利好/中性强制 null（不污染 tv_hit_rate）
         "trend_view": (structured.get("trend_view")
@@ -2027,6 +2237,7 @@ def record(session_id: str, topic: str, news_text: str, structured: dict,
                 "source_region": entry["source_region"],
                 "market_regime": entry["market_regime"],
                 "volume_price": entry["volume_price"],
+                "position_plan": entry["position_plan"],
                 "trend_view": entry["trend_view"],
                 # 黑天鹅：人工标记优先保留，否则跟随新结论刷新
                 "black_swan": (dup.get("black_swan")

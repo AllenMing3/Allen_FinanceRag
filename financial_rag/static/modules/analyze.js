@@ -428,6 +428,19 @@ export const AnalyzePanel = {
     // 结论卡一句话：幅度依据优先，其次判定依据首句
     const heroLine = (d) => firstSentence((d.star50_impact || {}).basis, 110) || firstSentence(sOf(d).verdict_reasoning, 110);
     const regimeOf = (d) => { const r = d && d.market_regime; return (r === 'up' || r === 'range' || r === 'down') ? r : ''; };
+    // 长期低量环境（真实 feed 且 sustained_low）：交易价值偏低、持仓谨慎警示
+    const sustainedLowOf = (d) => {
+      const t = (d && d.market_turnover) || {};
+      return (t.available === true && t.sustained_low === true && t.data_source !== 'mock') ? t : null;
+    };
+    const sustainedLowText = (d) => {
+      const t = sustainedLowOf(d);
+      if (!t) return '';
+      const parts = [];
+      if (typeof t.recent_avg_amount === 'number') parts.push(`近${t.sustained_days || '数'}交易日均额 ${Math.round(t.recent_avg_amount)} 亿元`);
+      if (typeof t.sustained_ratio_pct === 'number') parts.push(`较此前基线 ${t.sustained_ratio_pct > 0 ? '+' : ''}${t.sustained_ratio_pct}%`);
+      return parts.length ? `（${parts.join('，')}）` : '';
+    };
     const tvOf = (d) => {
       const tv = sOf(d).trend_view;
       return (tv && (tv.stance === 'pullback' || tv.stance === 'reversal' || tv.stance === 'uncertain')) ? tv : null;
@@ -473,7 +486,8 @@ export const AnalyzePanel = {
       const rows = (((market.data || {}).rows) || []).filter((x) => x && x.date && Number.isFinite(Number(x.close)));
       return rows.length ? rows[rows.length - 1] : null;
     };
-    // 持仓位置推荐：前端镜像后端 verdict_tools._trade_check/_position_pct 同规则（零编造，不给则说原因）
+    // 持仓位置推荐（2026-12 方案 A）：优先直读后端单点定标的 position_plan（ATR 止损 +
+    // 风险预算 + 量能/K线修正）；仅旧历史结果无该字段时回退旧公式（强度×置信度，单边下跌封顶）
     const POS_FULL = 70;       // 全仓上限（%）——70% 仓位即用户口径的「全仓」
     const POS_DOWN_CAP = 25;   // 单边下跌行情封顶
     const POS_GRADE = { major: 1.0, moderate: 0.5, minor: 0.25 };
@@ -484,6 +498,39 @@ export const AnalyzePanel = {
     const posRec = (d) => {
       const imp = (d && d.star50_impact) || {};
       const dir = imp.direction || (d && d.assessment) || '';
+      const grade = String(sOf(d).verdict_grade || '').toLowerCase();
+      const conf = String((d && d.confidence) || '').trim().toLowerCase();
+      const gradeText = GRADE_TEXT[grade] || '强度未标（按中等保守折算）';
+      const confText = CONF_TEXT[conf] || '置信未标（按中置信保守折算）';
+      if (d && d.position_plan !== undefined) {
+        const p = d.position_plan;
+        if (!p) {
+          if (dir !== 'bullish' && dir !== 'bearish') {
+            return { ok: false, reason: '方向判为中性：不给进出场基准与仓位建议（无方向不硬给数字）' };
+          }
+          return { ok: false, reason: '本次无幅度区间：不给目标位与仓位建议（依据不足，不编数字）' };
+        }
+        if (p.ok !== true) return { ok: false, reason: p.reason || '行情缺失：暂不给价位与仓位' };
+        const pos = Number(p.position_pct) || 0;
+        const tgtPct = Number(p.target_pct) || 0;
+        const mods = Array.isArray(p.modifiers) ? p.modifiers : [];
+        return {
+          ok: true, up: p.direction === 'bullish', side: p.side,
+          anchorDate: String(p.anchor_date || ''), anchor: Number(p.anchor_price).toFixed(2),
+          target: Number(p.target_price).toFixed(2),
+          targetPct: (tgtPct > 0 ? '+' : '') + tgtPct.toFixed(2) + '%',
+          pos, tier: p.tier || posTierOf(pos), down: !!p.down_regime_capped, cap: p.cap_pct,
+          stop: p.stop_price != null ? Number(p.stop_price).toFixed(2) : '—',
+          stopPct: p.stop_pct, stopBasis: p.stop_basis || 'fixed',
+          baseCap: p.base_soft_cap, riskPos: p.risk_position_pct, riskBudget: p.risk_budget_pct,
+          modText: mods.map((m) => m.label).filter(Boolean).join(' · '),
+          chain: (p.chain_position && typeof p.chain_position === 'object') ? p.chain_position : null,
+          degraded: !!p.degraded, degradedReason: p.degraded_reason || '',
+          barPct: Math.min(100, Math.round((pos / POS_FULL) * 100)),
+          gradeText, confText,
+          mock: p.anchor_source === 'mock',
+        };
+      }
       const mag = Array.isArray(imp.magnitude_pct) && imp.magnitude_pct.length === 2
         ? imp.magnitude_pct.map((v) => Number(v)) : null;
       if (dir !== 'bullish' && dir !== 'bearish') {
@@ -503,8 +550,6 @@ export const AnalyzePanel = {
       const s = up ? 1 : -1;
       const target = Math.round(anchor * (1 + (s * far) / 100) * 100) / 100;
       const pct = Math.round(s * far * 100) / 100;
-      const grade = String(sOf(d).verdict_grade || '').toLowerCase();
-      const conf = String((d && d.confidence) || '').trim().toLowerCase();
       const gf = POS_GRADE[grade] ?? 0.5;
       const cf = POS_CONF[conf] ?? 0.7;
       const down = regimeOf(d) === 'down';
@@ -515,9 +560,11 @@ export const AnalyzePanel = {
         anchorDate: String(row.date), anchor: anchor.toFixed(2),
         target: target.toFixed(2), targetPct: (pct > 0 ? '+' : '') + pct.toFixed(2) + '%',
         pos, tier: posTierOf(pos), down, cap,
+        stop: '—', stopPct: null, stopBasis: 'fixed',
+        baseCap: null, riskPos: null, riskBudget: null, modText: '', chain: null,
+        degraded: false, degradedReason: '',
         barPct: Math.min(100, Math.round((pos / POS_FULL) * 100)),
-        gradeText: GRADE_TEXT[grade] || '强度未标（按中等保守折算）',
-        confText: CONF_TEXT[conf] || '置信未标（按中置信保守折算）',
+        gradeText, confText,
         mock: ((market.data || {}).source === 'mock'),
       };
     };
@@ -609,7 +656,7 @@ export const AnalyzePanel = {
       chainRelOf, chainMeta, chainPrior,
       icMeta, icObs, dirLabel, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
       openSec, allOpen, techOpen, isOpen, toggleSec, jumpSec, openTech, backToTop,
-      newsSections, heroLine, heroFlags, regimeOf, tvOf,
+      newsSections, heroLine, heroFlags, regimeOf, tvOf, sustainedLowOf, sustainedLowText,
     };
   },
   components: { AzSection, AzClamp, AzTrendChart },
@@ -763,6 +810,7 @@ export const AnalyzePanel = {
 
           <div v-if="regimeOf(newsResult) === 'down'" class="az-regime-note az-regime-down">⚠️ 当前单边下跌行情：建议仓位封顶 25%，勿因单条利好重仓抄底</div>
           <div v-else-if="tvOf(newsResult)" class="az-regime-note">📈 单边上涨 · 趋势判别：{{ TREND_VIEW_LABELS[tvOf(newsResult).stance] || tvOf(newsResult).stance }}<template v-if="tvOf(newsResult).basis"> · {{ tvOf(newsResult).basis }}</template></div>
+          <div v-if="sustainedLowOf(newsResult)" class="az-regime-note az-regime-lowvol">⚠️ 长期低量环境{{ sustainedLowText(newsResult) }}：交易价值偏低，持仓保持谨慎，勿追高重仓</div>
       
           <div v-if="heroFlags(newsResult).length" class="az-flags">
             <span>⚠️ {{ heroFlags(newsResult).join(' · ') }}</span>
@@ -785,7 +833,7 @@ export const AnalyzePanel = {
             <div v-if="(newsResult.market_turnover || {}).data_source === 'user_feed' || ((newsResult.index_volume || {}).data_source === 'user_feed' && newsResult.index_volume.available) || ((newsResult.volume_price || {}).data_source === 'user_feed' && newsResult.volume_price.available)" class="az-action-mkt">
               <div v-if="(newsResult.market_turnover || {}).data_source === 'user_feed'"
                    :title="'近'+newsResult.market_turnover.lookback_days+'日均值 '+newsResult.market_turnover.avg_amount+'亿 · 用户每日feed'">
-                💹 两市 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : ''}}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%
+                💹 两市 {{ newsResult.market_turnover.latest_amount }}亿 · {{ newsResult.market_turnover.trend }} {{ newsResult.market_turnover.ratio_vs_avg_pct > 0 ? '+' : ''}}{{ newsResult.market_turnover.ratio_vs_avg_pct }}%<template v-if="sustainedLowOf(newsResult)"> · 长期低量</template>
               </div>
               <div v-if="(newsResult.index_volume || {}).data_source === 'user_feed' && newsResult.index_volume.available"
                    :title="'最新成交量 '+newsResult.index_volume.latest_volume+'（'+newsResult.index_volume.last_date+'）· 近'+newsResult.index_volume.lookback_days+'日均量 '+newsResult.index_volume.avg_volume+' · 用户每日feed'">
@@ -842,12 +890,13 @@ export const AnalyzePanel = {
                 <div class="az-pos-bar"><span :style="{ width: board.trade.barPct + '%', background: board.trade.up ? 'var(--ok)' : 'var(--danger)' }"></span></div>
                 <div class="az-pos-meter-txt">建议仓位 <strong>{{ board.trade.pos }}%</strong> · {{ board.trade.tier }}<template v-if="board.trade.down">（单边下跌封顶 {{ board.trade.cap }}%）</template></div>
               </div>
+              <div v-if="board.trade.chain" class="az-pos-chain">⛓ 事件链仓位：{{ board.trade.chain.note }}</div>
               <div v-if="newsResult.action_plan" class="az-pos-plan">
                 <div><span>👀 关注</span>{{ newsResult.action_plan.watch.items.join('；') }}</div>
                 <div><span>🎯 兑现</span>{{ newsResult.action_plan.realize.items.join('；') }}</div>
                 <div><span>🚪 离场</span>{{ newsResult.action_plan.exit.items.join('；') }}</div>
               </div>
-              <div class="az-bcard-note">{{ board.trade.gradeText }}强度 × {{ board.trade.confText }} → 70% 全仓上限折算<template v-if="board.trade.mock"> · ⚠️ 模拟行情锚点（非真实 feed）</template> · 仅供参考，可能错</div>
+              <div class="az-bcard-note"><template v-if="board.trade.baseCap != null">{{ board.trade.gradeText }}强度 × {{ board.trade.confText }} → 上限 {{ board.trade.baseCap }}% · 风险定仓 {{ board.trade.riskPos }}%（止损 {{ board.trade.stop }} / {{ board.trade.stopPct }}%{{ board.trade.stopBasis === 'atr' ? '，ATR 推导' : '，固定' }}）<template v-if="board.trade.modText"> · {{ board.trade.modText }}</template></template><template v-else>{{ board.trade.gradeText }}强度 × {{ board.trade.confText }} → 70% 全仓上限折算</template><template v-if="board.trade.mock"> · ⚠️ 模拟行情锚点（非真实 feed）</template><template v-if="board.trade.degraded && board.trade.degradedReason"> · ⚠️ {{ board.trade.degradedReason }}</template> · 仅供参考，可能错</div>
             </template>
             <div v-else class="az-bcard-empty">{{ board.trade.reason }}</div>
           </div>

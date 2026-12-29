@@ -95,6 +95,7 @@ def record_news_verdict(
             source_region=source_region,
             market_regime=result.get("market_regime", ""),
             volume_price=result.get("volume_price"),
+            position_plan=result.get("position_plan"),
             model=model,
         )
     except Exception as e:
@@ -273,8 +274,9 @@ def _trade_check(entry: dict, base_close: float, within, window_complete: bool) 
     """买卖点推荐对账（2026-12 用户拍板：推荐错了也是样本，先统计才能算胜率）。
 
     纯规则推导零 LLM：买点 = 建档锚点收盘（利好）/ 卖点 = 锚点收盘（利空），
-    对手价 = 锚点 × (1 ± 区间远端%)（止盈/回补目标），止损价 = 锚点 × (1 ∓ 5%)
-    （固定经验初值 TRADE_STOP_PCT，待校准）。中性/无合法幅度 → None。
+    对手价 = 锚点 × (1 ± 区间远端%)（止盈/回补目标）；止损与建议仓位优先读建档落盘的
+    position_plan 快照（新条目：ATR 止损 + 风险预算 + 量能/K线修正），旧条目回退
+    固定经验初值 TRADE_STOP_PCT 与 _position_pct 旧公式。中性/无合法幅度 → None。
     四态（按收盘价逐日先到先判）：hit = 先触及目标价；stopped = 先触发止损（最大回撤出口）；
     miss = 窗走完都未触及；pending = 进行中。胜率 = hit/(hit+stopped+miss)，pending 不进分母。
     第二口径 hold（窗末守住目标）：hold = 窗末收盘仍达目标，fade = 窗末未达（冲高回落），
@@ -300,8 +302,19 @@ def _trade_check(entry: dict, base_close: float, within, window_complete: bool) 
     if far <= 0:
         return None
     s = 1.0 if direction == "bullish" else -1.0
+    plan = entry.get("position_plan") if isinstance(entry.get("position_plan"), dict) else {}
+    raw_stop = plan.get("stop_pct") if plan else None
+    try:
+        stop_pct = float(raw_stop) if raw_stop is not None else TRADE_STOP_PCT
+    except (TypeError, ValueError):
+        stop_pct = TRADE_STOP_PCT
+    if stop_pct <= 0:
+        stop_pct = TRADE_STOP_PCT
+    raw_pos = plan.get("position_pct") if plan else None
+    pos_pct = (int(raw_pos) if isinstance(raw_pos, (int, float)) and not isinstance(raw_pos, bool)
+               and raw_pos > 0 else _position_pct(entry))
     target = round(base * (1 + s * far / 100.0), 2)
-    stop = round(base * (1 - s * TRADE_STOP_PCT / 100.0), 2)
+    stop = round(base * (1 - s * stop_pct / 100.0), 2)
     hit_date = stop_date = None
     outcome = "pending"
     end_close = max_adverse_pct = hold = None
@@ -329,8 +342,8 @@ def _trade_check(entry: dict, base_close: float, within, window_complete: bool) 
             hold = "pending"
     return {"side": "buy" if s > 0 else "sell", "entry_price": round(base, 2),
             "target_price": target, "target_pct": round(s * far, 2),
-            "stop_price": stop, "stop_pct": TRADE_STOP_PCT,
-            "position_pct": _position_pct(entry),
+            "stop_price": stop, "stop_pct": stop_pct,
+            "position_pct": pos_pct,
             "outcome": outcome, "hit_date": hit_date, "stop_date": stop_date,
             "hold": hold, "end_close": end_close, "max_adverse_pct": max_adverse_pct}
 
@@ -461,8 +474,9 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
         note += "；中性研判不做区间对账：无方向≠指数不动，指数全量涨跌含市场 beta，对照会结构性出界"
     trade_check = _trade_check(entry, base_close, win_rows, window_complete) if do_mag_check else None
     if trade_check:
-        note += (f"；买卖点为规则推导的指数点位参考（建档锚点进、区间远端出、锚点 {TRADE_STOP_PCT:g}% 止损——"
-                 f"经验初值待校准），仓位按 70% 全仓上限折算，可能错，落盘供胜率统计")
+        note += (f"；买卖点为规则推导的指数点位参考（建档锚点进、区间远端出；止损按 ATR(14) 推导，"
+                 f"旧条目固定 {TRADE_STOP_PCT:g}%——经验初值待校准），仓位按单笔风险预算 × 强度 × "
+                 "置信度 × 量能/K线修正推导，可能错，落盘供胜率统计")
         if entry.get("market_regime") == "down":
             note += "；单边下跌行情建议仓位封顶 25%（低仓位试探）"
     # beta 剥离（2026-12-14）：超额 = 指数涨跌 − β×基准同窗漂移（沪深300，β=2.8 经验初值）。

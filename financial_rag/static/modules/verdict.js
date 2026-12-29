@@ -6,7 +6,7 @@
 // 列表卡片默认只显一行摘要（方向/标题/幅度/状态/到期 + 主行动），点开看编号分段手风琴（默认只开①结论）；
 // 统计与预测质量对账收进折叠区；事件关系（前情/后续/综合看法）仅作文字说明，不参与预测带计算；
 // v3 单事件链模型（自动成链）：每条研判是独立影响段（不跨事件合成分组）；高影响（重大）事件为链头，
-// 链头闭环周期内的一般/低影响事件自动并入该链（服务端派生 chain_id/chain_role/chain_end），链尾 = 链头闭环周期；
+// 链头闭环周期内、事件链关系（增强/削弱/覆盖）归属于该链的一般/低影响事件自动并入该链（服务端派生 chain_id/chain_role/chain_end），链尾 = 链头闭环周期；
 // 黑天鹅（LLM 判 + 人工可标 🌊）不开启链、不进统计，并触发熔断保护（在途重叠/保护期内新建条目熔断作废）。
 // 单条卡片可 ✕ 隐藏（偏好存 localStorage，列表上方可一键恢复；纯展示偏好，不影响台账与命中率）；
 // 🗑 废弃写入台账 deprecated 标记（保留原记录，不计入任何统计、不自动裁断、不注入分析，「已废弃」里可恢复）。
@@ -312,7 +312,7 @@ export const VerdictPanel = {
     };
 
     // ── 自动成链（服务端派生 chain_id / chain_role / chain_end）：高影响（重大）= 链头；
-    //    建档落在链头闭环周期内的一般/低影响事件自动并入；链尾 = 链头闭环周期；黑天鹅/熔断作废不入链 ──
+    //    链头闭环周期内、事件链关系（增强/削弱/覆盖）归属于该链的一般/低影响事件自动并入；链尾 = 链头闭环周期；黑天鹅/熔断作废不入链 ──
     const chainCount = computed(() => {
       const m = {};
       for (const e of entries.value) {
@@ -450,6 +450,8 @@ export const VerdictPanel = {
       { key: 'degraded', label: 'LLM 幅度', buckets: { full: '齐全', degraded: '降级（仅规则）' } },
       { key: 'news_lag', label: '新闻时效', buckets: { d0: '当日发生', d1_3: '滞后 1-3 天', d4_20: '滞后 4-20 天', gt20: '超 20 天（旧闻）', unknown: '未给线索（旧版）' } },
       { key: 'news_hedge', label: '对冲式投放', buckets: { none: '常规披露', mild: '疑似对冲/托市', strong: '明显对冲/托市', unknown: '未评估（旧版）' } },
+      { key: 'chain', label: '事件链关系', buckets: { reinforce: '增强前情', weaken: '削弱前情', override: '覆盖前情', independent: '独立（判无关）', none: '未关联（旧版/无）' } },
+      { key: 'chain_role', label: '成链角色', buckets: { head: '⛓ 链头（高影响）', member: '⛓ 链成员', none: '独立（不成链）' } },
     ];
     const meansRows = (s, dim) => ((s || {}).by_means || {})[dim] || [];
     const bucketLabel = (dim, key) => {
@@ -467,6 +469,9 @@ export const VerdictPanel = {
     // 量价定性对比（2026-12-29）：建档时量价标签（放量上攻/缩量阴跌…）分桶战绩
     const volumeRows = (s) => ((s || {}).by_volume || {}).rows || [];
     const volumeLabel = (key) => (key === 'unknown' ? '❓ 未记录（旧版/数据不足）' : key);
+    // 建议仓位档对比（2026-12 方案 A）：建档时 position_plan 建议仓位分档战绩
+    const positionRows = (s) => ((s || {}).by_position || {}).rows || [];
+    const positionLabel = (key) => (key === 'unknown' ? '❓ 未记录（旧版/数据不足）' : key);
     const TREND_VIEW_LABELS = { pullback: '↩️ 回调·二次启动', reversal: '⚠️ 趋势反转', uncertain: '❓ 证据不足' };
     const milestoneRows = (s) => {
       const m = (s || {}).milestones || {};
@@ -625,7 +630,8 @@ export const VerdictPanel = {
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
       MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange, decompOf,
-      regionRows, regionLabel, regimeRows, regimeLabel, volumeRows, volumeLabel, TREND_VIEW_LABELS,
+      regionRows, regionLabel, regimeRows, regimeLabel, volumeRows, volumeLabel,
+      positionRows, positionLabel, TREND_VIEW_LABELS,
       FILTERS, STATUS_MAP, MARKET_MAP, MAT_SCOPE_MAP, CHAIN_MAP,
       cardOpen, statsOpen, toggleCard, day, filterCount, refState,
       secOpen, toggleSec, secIsOpen, expandAll,
@@ -657,7 +663,7 @@ export const VerdictPanel = {
       </div>
     </div>
 
-    <div v-if="showChainHint" class="vd-chain-hint">💡 自动成链无需手工：高影响事件是链头，链头闭环周期内的一般/低影响事件自动并入。还有 <b>{{ unlinkedCount }}</b> 条未手动标注事件关系：同一件事的进展可在较新那条卡片上点「🔗 关联前情」（关系仅作文字说明，不合并预测带）。</div>
+    <div v-if="showChainHint" class="vd-chain-hint">💡 自动成链无需手工：高影响事件是链头，链头闭环周期内、事件链关系（增强/削弱/覆盖）归属于该链的一般/低影响事件自动并入（独立/无链关系不并入）。还有 <b>{{ unlinkedCount }}</b> 条未手动标注事件关系：同一件事的进展可在较新那条卡片上点「🔗 关联前情」（关系仅作文字说明，不合并预测带）。</div>
 
     <!-- 裁决工作台：一次一条，当时判断 / 客观证据 / 裁决按钮同屏，判完自动跳下一条 -->
     <div v-if="focusEntry" id="vd-focus" class="vd-focus">
@@ -668,7 +674,7 @@ export const VerdictPanel = {
         <span v-else-if="focusEntry.circuit_breaker" class="vd-v3-badge vd-v3-circuit">⛔ 熔断作废</span>
         <span v-else class="vd-status" :class="'vd-status-' + focusEntry.status">{{ STATUS_MAP[focusEntry.status] || focusEntry.status }}</span>
         <span v-if="focusEntry.chain_role === 'head'" class="vd-v3-badge vd-v3-start" :title="'链头：高影响（重大）事件开启自动成链，链尾 = 链头闭环周期 ' + (focusEntry.chain_end || '—')">⛓ 链头</span>
-        <span v-else-if="focusEntry.chain_role === 'member'" class="vd-v3-badge vd-v3-start" :title="'链成员：建档时刻落在链头闭环周期内，自动并入该链'">⛓ 链成员</span>
+        <span v-else-if="focusEntry.chain_role === 'member'" class="vd-v3-badge vd-v3-start" :title="'链成员：链头闭环周期内经事件链关系（增强/削弱/覆盖）归属于该链'">⛓ 链成员</span>
         <span class="vd-focus-spacer"></span>
         <button class="vd-mini-btn" @click="cardOpen[focusEntry.id] = true; jumpTo(focusEntry.id)">详情与改窗口</button>
         <button class="vd-mini-btn" :disabled="focusIdx <= 0" @click="stepFocus(-1)">← 上一条</button>
@@ -901,6 +907,16 @@ export const VerdictPanel = {
               </span>
             </div>
           </div>
+          <!-- 建议仓位档对比：建档时 position_plan 建议仓位档位分桶战绩（2026-12 方案 A） -->
+          <div class="vd-price-detail vd-means-stats">
+            <b>🎯 建议仓位档对比</b> <span class="vd-chip-sub">建档时建议仓位（ATR 止损 + 风险预算 + 量能/K线修正）分档战绩：给仓位定标校准攒样本；旧条目未记录单列</span>
+            <div class="vd-means-row">
+              <span class="vd-means-dim">建议仓位</span>
+              <span v-for="r in positionRows(g.stat)" :key="r.key" class="vd-means-bucket">
+                {{ positionLabel(r.key) }} <b>{{ r.n }}</b> 条<template v-if="r.reviewed"> · 裁决 {{ pct(r.hit_rate) }}</template><template v-if="r.dir_n"> · 方向 {{ pct(r.dir_hit_rate) }}（n={{ r.dir_n }}）</template><template v-if="r.mag_n"> · 区间 {{ pct(r.in_range_rate) }}（n={{ r.mag_n }}）</template><template v-if="r.excess_n"> · β超额 {{ pct(r.excess_in_range_rate) }}（n={{ r.excess_n }}）</template><template v-if="r.avg_position_pct != null"> · 均仓位 {{ r.avg_position_pct }}% / 止损 {{ r.avg_stop_pct }}%</template><span v-if="!r.n" class="vd-chip-sub"> 样本不足</span>
+              </span>
+            </div>
+          </div>
         </div>
         <div v-if="!statGroups.length" class="vd-price-detail">台账暂无样本。</div>
       </div>
@@ -944,7 +960,7 @@ export const VerdictPanel = {
         <span v-if="e.is_black_swan" class="vd-v3-badge vd-v3-swan" title="黑天鹅：全球性/全行业系统性冲击，不开启链、不进统计，并触发熔断保护">🌊 黑天鹅</span>
         <span v-else-if="e.circuit_breaker" class="vd-v3-badge vd-v3-circuit" title="熔断作废：黑天鹅时在途重叠或保护期内新建，不进统计、不自动裁断">⛔ 熔断作废</span>
         <span v-else-if="e.chain_role === 'head'" class="vd-v3-badge vd-v3-start" :title="'链头：高影响（重大）事件开启自动成链，链尾 = 链头闭环周期 ' + (e.chain_end || '—')">⛓ 链头<template v-if="chainCount[e.id]"> · {{ chainCount[e.id] }} 条</template></span>
-        <span v-else-if="e.chain_role === 'member'" class="vd-v3-badge vd-v3-start" :title="'链成员：建档时刻落在链头闭环周期内，自动并入该链（链尾 ' + (e.chain_end || '—') + '）'">⛓ 链成员</span>
+        <span v-else-if="e.chain_role === 'member'" class="vd-v3-badge vd-v3-start" :title="'链成员：链头闭环周期内经事件链关系（增强/削弱/覆盖）归属于该链（链尾 ' + (e.chain_end || '—') + '）'">⛓ 链成员</span>
         <span v-else-if="e.chain_start" class="vd-v3-badge vd-v3-start" title="链起点：高影响（重大）事件开启一条独立预测链">⛓ 链起点</span>
         <span v-if="e.status === 'deprecated'" class="vd-status vd-status-deprecated" title="已废弃：保留原始记录，不计入任何统计、不自动裁断、不注入分析">🗑 已废弃</span>
         <template v-else>
@@ -1036,8 +1052,8 @@ export const VerdictPanel = {
           <template v-if="e.trend_view && e.trend_view.stance"> · {{ TREND_VIEW_LABELS[e.trend_view.stance] || e.trend_view.stance }}</template>
         </div>
         <div class="vd-meta-sub" v-if="e.chain_role === 'head' || e.chain_role === 'member'">
-          ⛓ <template v-if="e.chain_role === 'head'">链头（高影响事件）：开启自动成链，链头闭环周期内的一般/低影响事件自动并入；链尾 = 链头闭环周期 <strong>{{ e.chain_end || '—' }}</strong><template v-if="chainCount[e.id]">，当前已并入 {{ chainCount[e.id] }} 条</template></template>
-          <template v-else>链成员：建档时刻落在链头闭环周期内自动并入 · 链头 <button class="vd-link" @click="jumpTo(e.chain_id)">{{ chainHeadOf(e) ? day(chainHeadOf(e).created_at) + ' ' + eventName(chainHeadOf(e)) : e.chain_id }}</button> · 链尾 {{ e.chain_end || '—' }}</template>
+          ⛓ <template v-if="e.chain_role === 'head'">链头（高影响事件）：开启自动成链，链头闭环周期内、事件链关系（增强/削弱/覆盖）归属于该链的一般/低影响事件自动并入；链尾 = 链头闭环周期 <strong>{{ e.chain_end || '—' }}</strong><template v-if="chainCount[e.id]">，当前已并入 {{ chainCount[e.id] }} 条</template></template>
+          <template v-else>链成员：链头闭环周期内经事件链关系（增强/削弱/覆盖）归属于该链 · 链头 <button class="vd-link" @click="jumpTo(e.chain_id)">{{ chainHeadOf(e) ? day(chainHeadOf(e).created_at) + ' ' + eventName(chainHeadOf(e)) : e.chain_id }}</button> · 链尾 {{ e.chain_end || '—' }}</template>
         </div>
       </div>
 

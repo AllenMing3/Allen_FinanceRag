@@ -235,6 +235,8 @@ class AnalysisAgent(BaseAgent):
                 "index_volume": result.get("index_volume"),
                 # 量价定性快照（2026-12-29）：5v20 量能方向 × 同窗价格方向（9 象限标签）
                 "volume_price": result.get("volume_price"),
+                # 建议仓位单点定标（2026-12 方案 A）：ATR 止损 + 风险预算 + 量能/K线修正
+                "position_plan": result.get("position_plan"),
                 # 自研评判机制：重大性 / 科创50 温度 / 融合明细 / 下一个节点
                 "materiality": result.get("materiality"),
                 "star50_impact": result.get("star50_impact"),

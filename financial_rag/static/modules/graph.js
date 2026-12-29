@@ -4,8 +4,8 @@
 //   真实走向 = 用户每日 feed 的指数收盘点位（mock 兜底时显式标注，不冒充真实）
 //   最后目标 = 建档锚点收盘 × 预期幅度区间 → 目标点位带，延伸到结算日
 //   里程碑   = 链头 / 链成员 / 链条闭环 / 黑天鹅·熔断 / 下一节点 / 人工裁决 / 终局结算
-// v3 单事件链模型（自动成链）：高影响事件（重大）为链头开启一条链；一般/低影响事件若建档时刻落在
-// 链头闭环周期内自动并入该链（服务端派生 chain_id/chain_role/chain_end）；链尾 = 链头闭环周期，
+// v3 单事件链模型（自动成链）：高影响事件（重大）为链头开启一条链；一般/低影响事件若在
+// 链头闭环周期内、且事件链关系（增强/削弱/覆盖）归属于该链，自动并入该链（服务端派生 chain_id/chain_role/chain_end）；链尾 = 链头闭环周期，
 // 下一个高影响事件另起新链，黑天鹅触发熔断保护。目标带按链头自身锚点/窗口/幅度绘制，不跨事件求和；
 // 事件关系（前情/后续/综合看法）仅作文字说明。
 // 不画当日涨跌幅（对研判无意义），只给点位与相对锚点的累计变化。
@@ -239,7 +239,7 @@ export const GraphPanel = {
     const showChain = ref(false);      // 下方「事件关系」卡片展开
 
     // ── 自动成链（服务端派生 chain_id / chain_role / chain_end，读取时算）──
-    // 高影响（major）条目 = 链头，开启一条链；建档时刻落在链头闭环周期内的一般/低影响条目自动并入
+    // 高影响（major）条目 = 链头，开启一条链；链头闭环周期内经事件链关系（增强/削弱/覆盖）归属于该链的一般/低影响条目自动并入
     // 成为链成员；下一个高影响事件另起新链；废弃 / 黑天鹅 / 熔断作废不入任何链（各自独立可选）。
     const chainGroups = computed(() => {
       const map = new Map();
@@ -302,17 +302,21 @@ export const GraphPanel = {
     const anchor = computed(() => anchorOf(entry.value, series.value));
     const target = computed(() => targetOf(entry.value, anchor.value));
 
-    // 建议仓位（与后端 _position_pct 同规则；已结算条目优先读快照落盘值，旧快照同规则补算）
+    // 建议仓位（2026-12 方案 A）：已结算条目优先读 trade_check 快照，其次建档落盘的
+    // position_plan（ATR 止损 + 风险预算 + 量能/K线修正）；旧条目才回退旧公式
     function posOf(e) {
       const ref0 = e.ferment_price_ref || e.price_ref;
       const tc = (ref0 && ref0.trade_check) || null;
+      const plan = (e.position_plan && typeof e.position_plan === 'object' && e.position_plan.ok === true)
+        ? e.position_plan : null;
       const gf = POS_GRADE[e.verdict_grade] !== undefined ? POS_GRADE[e.verdict_grade] : 0.5;
       const cf = POS_CONF[String(e.confidence || '').trim().toLowerCase()] !== undefined
         ? POS_CONF[String(e.confidence || '').trim().toLowerCase()] : 0.7;
       const posCap = e.market_regime === 'down' ? POS_DOWN_CAP : POS_FULL;
-      const posPct = (tc && tc.position_pct) || Math.max(10, Math.min(posCap, Math.round(POS_FULL * gf * cf / 5) * 5));
-      const posTier = posPct >= 70 ? '全仓' : posPct >= 50 ? '重仓' : posPct >= 25 ? '中仓' : '轻仓试探';
-      return { tc, posPct, posTier };
+      const posPct = (tc && tc.position_pct) || (plan && plan.position_pct)
+        || Math.max(10, Math.min(posCap, Math.round(POS_FULL * gf * cf / 5) * 5));
+      const posTier = (plan && plan.tier) || (posPct >= 70 ? '全仓' : posPct >= 50 ? '重仓' : posPct >= 25 ? '中仓' : '轻仓试探');
+      return { tc, plan, posPct, posTier };
     }
 
     // ── 买卖点推荐（2026-12 用户拍板）：建档锚点进、区间远端出；纯规则推导，
@@ -323,9 +327,9 @@ export const GraphPanel = {
       const dir = ((e.star50_impact || {}).direction) || e.verdict;
       if (dir !== 'bullish' && dir !== 'bearish') return null;
       const buySide = dir === 'bullish';
-      // 已结算条目优先读快照落盘值；旧快照无仓位字段时前端同规则补算（含单边下跌封顶）
+      // 已结算条目优先读快照落盘值；新条目读 position_plan；旧条目回退前端旧规则补算
       const pos = posOf(e);
-      const stopPct = (pos.tc && pos.tc.stop_pct) || POS_STOP_PCT;
+      const stopPct = (pos.tc && pos.tc.stop_pct) || (pos.plan && pos.plan.stop_pct) || POS_STOP_PCT;
       return {
         buySide, entryP: a.close, targetP: buySide ? tg.hiP : tg.loP, dueT: tg.dueT,
         stopPct, stopP: Math.round(a.close * (1 - (buySide ? 1 : -1) * stopPct / 100) * 100) / 100,
@@ -423,7 +427,7 @@ export const GraphPanel = {
           memberId: e.id, memberTitle: mtag(e), baseLabel: '链头',
           detail: { 归属: mtag(e),
             判定: `${VERDICT[e.verdict] || e.verdict || '—'}${e.verdict_grade ? ' · ' + (GRADE[e.verdict_grade] || e.verdict_grade) : ''}`,
-            成链规则: '高影响事件（重大）= 链头，开启一条链；一般/低影响事件落在链头闭环周期内自动成链',
+            成链规则: '高影响事件（重大）= 链头，开启一条链；一般/低影响事件在链头闭环周期内经事件链关系（增强/削弱/覆盖）归属于该链时自动成链',
             闭环周期: `链尾 = 链头闭环周期（${e.chain_end || '—'}）`,
             本条数: `${cnt} 条（链头 1 + 自动成链 ${cnt - 1}）`,
             带口径: '目标带按链头自身锚点/窗口/幅度绘制，不与其他事件求和；低影响事件只作链内节点' } });
@@ -440,7 +444,7 @@ export const GraphPanel = {
             detail: { 归属: mtag(m),
               分级: `${GRADE[m.verdict_grade] || m.verdict_grade || '—'}${m.verdict ? ' · ' + (VERDICT[m.verdict] || m.verdict) : ''}`,
               归属链: `链头 ${(h.created_at || '').slice(0, 10)} ${clip(eventName(h), 22)}`,
-              成链规则: '一般/低影响事件建档时刻落在链头闭环周期内，自动并入该链（无需人工关联）',
+              成链规则: '一般/低影响事件在链头闭环周期内经事件链关系（增强/削弱/覆盖）归属于该链，自动并入（无需人工关联）',
               链头闭环: cg.end || '—',
               本条到期: (m.terminal_due_at || m.ferment_due_at || m.due_at || '').slice(0, 10) || '—' } });
         }
@@ -831,15 +835,15 @@ export const GraphPanel = {
         const cg0 = chainGroup.value;
         const mList = cg0 && cg0.isChain ? cg0.members.filter((m) => m.id !== e.id) : [];
         const mTxt = mList.length
-          ? `链头闭环周期内已有 ${mList.length} 条一般/低影响事件自动并入（${mList.map((m) => (m.created_at || '').slice(5, 10)).join('、')}），只作本图链内节点、不另画带。`
-          : '链头闭环周期内还没有一般/低影响事件并入。';
+          ? `链头闭环周期内经事件链关系归属于该链的 ${mList.length} 条一般/低影响事件已自动并入（${mList.map((m) => (m.created_at || '').slice(5, 10)).join('、')}），只作本图链内节点、不另画带。`
+          : '链头闭环周期内还没有事件链关系归属于该链的一般/低影响事件并入。';
         out.push({ tone: 'info', text: `当前条目为链头（高影响事件）：开启一条自动成链，链尾 = 链头闭环周期（${e.chain_end || '—'}）。${mTxt}下一个高影响事件另起新链，黑天鹅触发熔断；目标带按链头自身锚点/窗口/幅度绘制，不跨事件求和。` });
       }
       if (isMock.value) out.push({ tone: 'warn', text: '当前点位为 MOCK 演示数据（未登记真实行情），走势与目标带对照仅供界面验证，不可当实证。到「数据层 · 行情每日登记」补真实收盘。' });
       if (tg && tg.reason) out.push({ tone: 'warn', text: tg.reason });
       if (a && a.close === null) out.push({ tone: 'warn', text: '该条研判取不到锚点收盘点位，目标带与累计变化缺席（不编造点位）。' });
       if (e && !e.key_signals && !e.impact) out.push({ tone: 'info', text: '该条为旧台账条目，未存结构化关键信号与四维影响；下方「影响与依据」只展示已落盘字段。新做一次深度分析即会补齐。' });
-      if (view.trades && trade.value) out.push({ tone: 'info', text: '买卖点为规则推导的指数点位参考（建档锚点收盘进、区间远端目标出、锚点 ∓5% 止损为经验初值待校准）；「窗内首触及」与「窗末守住」分列统计，建议仓位按 70% 全仓上限 × 强度 × 置信度折算，可能错——落盘是为了统计胜率，不是投资建议。' });
+      if (view.trades && trade.value) out.push({ tone: 'info', text: '买卖点为规则推导的指数点位参考（建档锚点收盘进、区间远端目标出；止损按 ATR(14) 推导，旧条目固定 ∓5% 为经验初值待校准）；「窗内首触及」与「窗末守住」分列统计，建议仓位按 风险预算 × 强度 × 置信度 × 量能/K线修正推导，可能错——落盘是为了统计胜率，不是投资建议。' });
       const lastP = lastSeries.value;
       if ((view.volume || view.qratio) && lastP && !isMock.value && (lastP.volume === null || lastP.volume <= 0)) {
         out.push({ tone: 'warn', text: `最新交易日（${lastP.date}）成交量未登记，量能柱与量比线在该日缺席；到「数据层 · 行情每日登记」补成交量即可补齐。` });
@@ -1196,7 +1200,7 @@ export const GraphPanel = {
     <div class="panel-header gp-head">
       <div class="gp-head-txt">
         <h2>研判时间线 <span class="gp-kicker">科创50 真实走势 · 目标点位带 · 里程碑</span></h2>
-        <p>每条研判（或自动成链的整条链）之后，指数实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。高影响事件（重大）为链头，链头闭环周期内的一般/低影响事件自动并入同一条链、链尾即链头闭环周期；下一个高影响事件另起新链，黑天鹅触发熔断。只画台账与行情里真实存在的数据，缺数据就留空不补造。</p>
+        <p>每条研判（或自动成链的整条链）之后，指数实际走到哪个点位、目标点位带在哪、路上有哪些关键节点。高影响事件（重大）为链头，链头闭环周期内经事件链关系（增强/削弱/覆盖）归属于该链的一般/低影响事件自动并入同一条链、链尾即链头闭环周期；下一个高影响事件另起新链，黑天鹅触发熔断。只画台账与行情里真实存在的数据，缺数据就留空不补造。</p>
       </div>
       <div class="gp-head-act">
         <span class="gp-src" :class="isMock ? 'mock' : (source === 'user_feed' ? 'real' : 'none')">
@@ -1279,9 +1283,9 @@ export const GraphPanel = {
             <div class="gp-rule"><i class="gp-rule-sw band"></i>
               <div><b>目标点位带（琥珀带）</b><p>锚点 × (1 + 预期幅度区间)，从建档日横向延伸到结算日；带右端即结算日。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw flag"></i>
-              <div><b>里程碑旗标（顶部）</b><p>链头（高影响事件）/ 链成员（落在链头闭环周期内自动并入的一般影响事件）/ 链条闭环（链头闭环周期终点）/ 下一节点 / 人工裁决 / 终局结算；黑天鹅 / 熔断作废各有旗标。成链时目标带按链头自身口径绘制，低影响事件只作链内节点。点旗标看判据与依据。</p></div></div>
+              <div><b>里程碑旗标（顶部）</b><p>链头（高影响事件）/ 链成员（链头闭环周期内经事件链关系归属于该链的一般影响事件）/ 链条闭环（链头闭环周期终点）/ 下一节点 / 人工裁决 / 终局结算；黑天鹅 / 熔断作废各有旗标。成链时目标带按链头自身口径绘制，低影响事件只作链内节点。点旗标看判据与依据。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw trade"></i>
-              <div><b>买卖点（可选开关）</b><p>三角 = 锚点进场，上方/下方虚线 = 区间远端出场，另一侧短虚线 = 止损（锚点 ∓5%，经验初值）；仓位 = 70% × 强度 × 置信度。规则推导，可能错。</p></div></div>
+              <div><b>买卖点（可选开关）</b><p>三角 = 锚点进场，上方/下方虚线 = 区间远端出场，另一侧短虚线 = 止损（新条目按 ATR(14) 推导，旧条目 ∓5% 经验初值）；仓位 = 风险预算 × 强度 × 置信度 × 量能/K线修正。规则推导，可能错。</p></div></div>
             <div class="gp-rule"><i class="gp-rule-sw hatch"></i>
               <div><b>斜纹区（观察窗 / 待登记）</b><p>斜纹 = 过程观察窗或行情待登记段；缺行情、无锚点、无幅度一律留空，不补造点位。</p></div></div>
           </div>
@@ -1581,7 +1585,7 @@ export const GraphPanel = {
         </div>
 
         <div class="gp-card" v-if="chainMembers.length">
-          <div class="gp-card-k">链成员 <span class="gp-card-sum">一般影响 · 链头闭环周期内自动并入</span></div>
+          <div class="gp-card-k">链成员 <span class="gp-card-sum">一般影响 · 链头闭环周期内经事件链关系并入</span></div>
           <div class="gp-clist">
             <div v-for="m in chainMembers" :key="m.id" class="gp-citem">
               <span class="gp-cdate">{{ m.date }}</span>
