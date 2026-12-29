@@ -146,11 +146,16 @@ class TestAssessmentPlaceholderContract:
 class TestAssessmentSchemaLock:
     def test_news_schema_fields(self):
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
-        for field in ("verdict", "confidence", "impact", "key_signals",
+        for field in ("verdict", "verdict_grade", "confidence", "impact", "key_signals",
                       "analysis", "risks", "watch_next",
+                      "news_meta", "event_time", "freshness", "source_grade", "claim_type",
+                      "hedge_level", "hedge_type", "hedge_evidence",
+                      "probabilities", "p_hit", "p_big_move",
+                      "trend_view", "stance", "black_swan", "is_black_swan",
                       "event_type", "materiality_view", "impact_scope", "key_terms", "key_numbers",
                       "star50_impact", "next_node", "dimension", "reasoning_plan",
-                      "verification", "fermentation", "chain_relation"):
+                      "verification", "target", "criteria", "basis",
+                      "fermentation", "chain_relation"):
             assert field in tpl, f"NEWS_ASSESSMENT 缺字段 {field}"
 
     def test_terminal_caliber_contract(self):
@@ -324,3 +329,36 @@ class TestAssessmentDirectionContract:
         tpl = prompts.NEWS_ASSESSMENT_SYSTEM
         assert "信息分级：方向/grade/幅度只由一级信息" in tpl
         assert "二级信息（盘面行情涨跌）只作情绪/已定价参考" in tpl
+
+
+# ===================== 枚举同步锁（代码校验口径 ↔ prompt 声明） =====================
+
+@pytest.mark.critical
+class TestAssessmentEnumSync:
+    """声明/执法防漂移：contract 每个枚举值都必须出现在研判 prompt 的 schema 里。"""
+
+    def test_contract_enums_in_prompt(self):
+        from financial_rag.judge import analysis_contract as ac
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        for name in (
+            "_VERDICT_ENUM", "_GRADE_ENUM", "_CONFIDENCE_ENUM", "_HORIZON_TYPE_ENUM",
+            "_CHAIN_RELATION_ENUM", "_NODE_DIMENSION_ENUM",
+            "_NEWS_META_FRESHNESS_ENUM", "_NEWS_META_SOURCE_ENUM", "_NEWS_META_CLAIM_ENUM",
+            "_NEWS_META_HEDGE_LEVEL_ENUM", "_NEWS_META_HEDGE_TYPE_ENUM",
+            "_MATERIALITY_VIEW_CONF_ENUM", "_MATERIALITY_VIEW_SCOPE_ENUM",
+            "_MATERIALITY_TERM_KIND_ENUM", "_TREND_VIEW_ENUM",
+            "_SIGNAL_TYPE_ENUM", "_IMPACT_DIRECTION_ENUM",
+        ):
+            for v in getattr(ac, name):
+                assert v in tpl, f"{name} 枚举 {v!r} 未出现在 NEWS_ASSESSMENT_SYSTEM"
+
+    def test_event_types_in_prompt(self):
+        from financial_rag.judge.judgment import EVENT_TYPES
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        for et in EVENT_TYPES:
+            assert et in tpl, f"EVENT_TYPES 枚举 {et!r} 未出现在 NEWS_ASSESSMENT_SYSTEM"
+
+    def test_verification_horizon_bounds_in_prompt(self):
+        from financial_rag.judge import analysis_contract as ac
+        tpl = prompts.NEWS_ASSESSMENT_SYSTEM
+        assert f"{ac._VERIFICATION_MIN_DAYS}到{ac._VERIFICATION_MAX_DAYS}的整数" in tpl

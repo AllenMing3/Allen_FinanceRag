@@ -86,6 +86,8 @@ def _valid_data(**over):
     """合法主路径输出基线（evidence 逐字来自 _NEWS_TEXT）。"""
     data = {
         "verdict": "bullish", "confidence": "high",
+        # verdict_grade 是 schema 必填字段（verdict=neutral 时为 null）；基线补齐防误报
+        "verdict_grade": "moderate",
         "verdict_reasoning": "营收增长30%支撑利好",
         "key_signals": [
             {"signal": "营收增长", "severity": 4, "type": "positive",
@@ -434,3 +436,56 @@ class TestSemanticContextAndScope:
         _, warns = svc._validate_assessment(data, _NEWS_TEXT)
         assert data["materiality_view"]["impact_scope"] == "unknown"
         assert any("impact_scope" in w for w in warns)
+
+
+# ======================================================================
+# ④ 回归锁定：schema 契约一致性（2026-12-29 健康度 review 修复）
+# ======================================================================
+
+class TestSchemaContractConsistency:
+    """兜底节点自洽 / verification 窗口契约 3-10 / 结构校验补齐 / verdict_grade 缺失留痕。"""
+
+    def test_fallback_next_node_reaudit_idempotent(self):
+        """合法 null 输出→兜底节点；终态复核（脚手架审计同路径）不再产生假警告。"""
+        data = _valid_data(next_node=None)
+        _, warns1 = svc._validate_assessment(data, _NEWS_TEXT)
+        assert data["next_node"]["dimension"] == "fallback"
+        _, warns2 = svc._validate_assessment(data, _NEWS_TEXT)
+        assert not [w for w in warns2 if w not in warns1]
+
+    def test_verification_horizon_contract_3_10(self):
+        data = _valid_data()
+        data["verification"]["horizon_days"] = 12
+        _, warns = svc._validate_assessment(data, _NEWS_TEXT)
+        assert data["verification"]["horizon_days"] == 10
+        assert any("horizon_days 越界" in w and "3-10" in w for w in warns)
+
+    def test_verdict_grade_missing_warns(self):
+        data = _valid_data()
+        data.pop("verdict_grade")   # schema 必填、方向非中性
+        _, warns = svc._validate_assessment(data, _NEWS_TEXT)
+        assert any("verdict_grade 缺失" in w for w in warns)
+
+    def test_impact_structure_warns(self):
+        data = _valid_data(impact={
+            "industry": {"direction": "UP", "summary": 123},
+            "company": {"direction": "bullish", "summary": "订单增厚"},
+        })
+        _, warns = svc._validate_assessment(data, _NEWS_TEXT)
+        assert any("impact.industry.direction" in w for w in warns)
+        assert any("impact.industry.summary" in w for w in warns)
+        assert any("impact.tech" in w for w in warns)   # 四维须齐备
+
+    def test_signal_type_enum_warns(self):
+        data = _valid_data(key_signals=[
+            {"signal": "营收增长", "severity": 4, "type": "POSITIVE", "evidence": "营收增长30%"},
+            {"signal": "订单充足", "severity": 3, "type": "positive", "evidence": "订单额超50亿美元"},
+        ])
+        _, warns = svc._validate_assessment(data, _NEWS_TEXT)
+        assert any("key_signals[0] type" in w for w in warns)
+
+    def test_risks_watch_next_must_be_list(self):
+        data = _valid_data(risks="不是数组", watch_next="也不是数组")
+        _, warns = svc._validate_assessment(data, _NEWS_TEXT)
+        assert any("risks 非数组" in w for w in warns)
+        assert any("watch_next 非数组" in w for w in warns)

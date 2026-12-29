@@ -6,6 +6,7 @@ Financial RAG — Analysis Output Contract
 
 Functions:
     _validate_assessment   — 研判输出校验入口（hard_errors, warnings）
+    _check_impact_dims     — impact 四维结构校验（direction 枚举 / summary 类型）
     _normalize_verification — 验证窗口规范化
     _normalize_fermentation — 终局结算窗规范化（预测与裁决锚定的终局窗）
     _normalize_chain_relation — 事件链关系规范化（id 真实性由台账建档时校验）
@@ -31,7 +32,14 @@ _VERDICT_ENUM = {"bullish", "bearish", "neutral"}
 _GRADE_ENUM = {"major", "moderate", "minor"}
 _CONFIDENCE_ENUM = {"high", "medium", "low"}
 _HORIZON_TYPE_ENUM = {"trading", "calendar"}
+# key_signals.type 与 impact 四维 direction（前端卡片直接消费，schema 契约）
+_SIGNAL_TYPE_ENUM = {"positive", "negative", "neutral"}
+_IMPACT_DIMS = ("industry", "company", "tech", "market")
+_IMPACT_DIRECTION_ENUM = {"bullish", "bearish", "neutral"}
 _VERIFICATION_DEFAULT_DAYS = 5
+# verification 是过程观察窗：与 prompt 契约一致 3-10（终局窗 fermentation 固定 30 见 calibration）
+_VERIFICATION_MIN_DAYS = 3
+_VERIFICATION_MAX_DAYS = 10
 # 终局结算窗（fermentation）：固定 30 自然日（2026-12 用户拍板：90 天窗里市场漂移主导，
 # 对账测的不是新闻影响；缩短到 30 天先保规则准确率），缺失/越界一律回落 30
 # 单一来源：shared.calibration.TERMINAL_DEFAULT_DAYS（不再本地写死 30）
@@ -135,9 +143,10 @@ def _normalize_verification(data: dict, source_text: str, warns: list) -> None:
         except (TypeError, ValueError):
             days = _VERIFICATION_DEFAULT_DAYS
         warns.append(f"verification.horizon_days 非整数: {v.get('horizon_days')!r}，已回落默认值")
-    if not 1 <= days <= 60:
-        warns.append(f"verification.horizon_days 越界: {days}（契约 1-60），已 clamp")
-        days = max(1, min(60, days))
+    if not _VERIFICATION_MIN_DAYS <= days <= _VERIFICATION_MAX_DAYS:
+        warns.append(f"verification.horizon_days 越界: {days}"
+                     f"（契约 {_VERIFICATION_MIN_DAYS}-{_VERIFICATION_MAX_DAYS}），已 clamp")
+        days = max(_VERIFICATION_MIN_DAYS, min(_VERIFICATION_MAX_DAYS, days))
     v["horizon_days"] = days
 
     htype = v.get("horizon_type")
@@ -275,6 +284,11 @@ def _normalize_next_node(data: dict, warns: list, source_text: str = "") -> None
         data["next_node"] = _fallback_next_node(
             data.get("verification"), data.get("watch_next"))
         warns.append("next_node 缺失，已回落系统兜底节点")
+        return
+
+    # 系统兜底节点（首轮校验 / analysis.py 生成）：终态复核幂等放行。
+    # dimension/source=fallback 是契约自身产物，不重复报「非法枚举/空转节点」假警告
+    if n.get("dimension") == "fallback" and n.get("source") == "fallback":
         return
 
     dim = (n.get("dimension") or "").strip()
@@ -471,6 +485,32 @@ def _check_trend_view(data: dict, warns: list) -> None:
                           "basis": str(tv.get("basis") or "")[:200]}
 
 
+def _check_impact_dims(data: dict, warns: list) -> None:
+    """校验 impact 四维结构（全软错：警告不阻断，不改写数据）。
+
+    impact 是前端「多维影响」卡片直接消费的数据源（analyze.js / graph.js 读
+    direction/summary），此前无任何程序校验，非法枚举/非字符串会静默流到前端。
+    缺失（freetext 降级路径诚实不伪造 impact）不警告；存在则四维须齐备。
+    """
+    imp = data.get("impact")
+    if imp is None:
+        return
+    if not isinstance(imp, dict):
+        warns.append("impact 非对象，已忽略")
+        return
+    for key in _IMPACT_DIMS:
+        dim = imp.get(key)
+        if not isinstance(dim, dict):
+            warns.append(f"impact.{key} 缺失或非对象（契约四维齐备）")
+            continue
+        direction = dim.get("direction")
+        if direction not in _IMPACT_DIRECTION_ENUM:
+            warns.append(f"impact.{key}.direction 非法枚举: {direction!r}"
+                         "（契约 bullish/bearish/neutral）")
+        if not isinstance(dim.get("summary"), str):
+            warns.append(f"impact.{key}.summary 非字符串: {type(dim.get('summary')).__name__}")
+
+
 def _check_black_swan(data: dict, warns: list) -> None:
     """校验黑天鹅判定（2026-12 v3，additive 可选字段，全软错不重试）。
 
@@ -515,6 +555,8 @@ def _check_verdict_grade(data: dict, warns: list, kind: str = "news",
     if unconfirmed and (data.get("confidence") or "") == "high":
         warns.append("新闻处于传闻/拟议等未正式落地语境，confidence 应降档（当前 high）")
     if "verdict_grade" not in data:
+        if data.get("verdict") in ("bullish", "bearish"):
+            warns.append("verdict_grade 缺失（schema 必填）但方向非中性，强度分层缺失")
         return
     grade = data.get("verdict_grade")
     verdict = data.get("verdict", "")
@@ -788,6 +830,7 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
     _check_verdict_grade(data, warns, kind, source_text)
     _check_trend_view(data, warns)
     _check_materiality_view(data, warns, source_text)
+    _check_impact_dims(data, warns)
 
     src_nows = _norm_ws(source_text)   # 去空白比对，与 next_node 同口径：摘录多打空格不算幻觉
 
@@ -803,6 +846,9 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
 
     if kind == "news":
         _check_news_meta(data, warns)
+        for label in ("risks", "watch_next"):
+            if label in data and not isinstance(data.get(label), list):
+                warns.append(f"{label} 非数组: {type(data.get(label)).__name__}（契约数组）")
         sigs = data.get("key_signals") or []
         if not 2 <= len(sigs) <= 4:
             warns.append(f"key_signals 条数越界: {len(sigs)}（契约 2-4）")
@@ -812,6 +858,10 @@ def _validate_assessment(data: dict, source_text: str, kind: str = "news") -> tu
             sev = s.get("severity")
             if not isinstance(sev, int) or not 1 <= sev <= 5:
                 warns.append(f"key_signals[{i}] severity 越界: {sev!r}（契约 1-5 整数）")
+            stype = s.get("type")
+            if stype not in _SIGNAL_TYPE_ENUM:
+                warns.append(f"key_signals[{i}] type 非法枚举: {stype!r}"
+                             "（契约 positive/negative/neutral）")
         _check_evidence(sigs, "key_signals")
         _normalize_verification(data, source_text, warns)
         _normalize_fermentation(data, warns)
