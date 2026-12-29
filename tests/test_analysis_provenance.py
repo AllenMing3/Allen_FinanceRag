@@ -165,3 +165,42 @@ class TestGuardPassedPassthrough:
         ref = ReliabilityService().check(answer, sources, mode="analysis")
         assert "passed" in out
         assert out["passed"] == ref["passed"]
+
+
+# ===================== Agent 链 / 直调路径同形回归锁 =====================
+
+class TestAgentChainResultParity:
+    """Agent 链（AnalysisAgent→ScaffoldAgent）与直调 analyze_news_text 的
+    result 顶层键必须同形：此前新增返回字段（probabilities/index_volume/news_facts/
+    reasoning_plan）漏进 agent 白名单 → 双路径响应静默不同形。"""
+
+    def test_agent_chain_covers_direct_service_keys(self, monkeypatch):
+        from financial_rag.api import analysis_router
+        monkeypatch.setattr(analysis_router, "_state", {})
+        text = "国家发改委宣布设立科创50专项再贷款额度3000亿元，支持半导体设备国产化。"
+        chain = analysis_router._run_analysis_via_agent_chain(
+            intent="news", raw_input=text,
+            metadata={"query": "对科创50影响多大", "source_region": "domestic"},
+            parsed_data=[{"text": text}],
+        )
+        assert chain is not None
+        direct = svc.analyze_news_text(
+            text, query="对科创50影响多大", llm=None, retriever=None,
+            kb_built=False, source_region="domestic",
+        )
+        missing = set(direct) - set(chain)
+        assert missing == set(), f"agent 链丢失直调路径顶层键: {sorted(missing)}"
+
+    def test_error_findings_return_failure(self):
+        """带 stage 的链错误 dict（kline/event）必须走错误快速返回，不得落进成功分支"""
+        from financial_rag.core.base import AgentContext
+        from financial_rag.agents.analysis_agent import AnalysisAgent
+        agent = AnalysisAgent()
+        ctx = AgentContext(raw_input="看看走势")
+        res = agent._generate_report(
+            "看看走势",
+            {"error": "无法识别股票代码", "stage": "kline_analysis"},
+            ctx,
+        )
+        assert res.success is False
+        assert res.message == "无法识别股票代码"

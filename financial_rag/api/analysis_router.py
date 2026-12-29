@@ -216,6 +216,11 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         "scaffold": scaffold,
         # LLM 评估阶段统计（重试/修复/校验警告/截断）：此前 agent 链丢弃 → 前端校验警告框恒不可见
         "assessment_stats": data.get("assessment_stats"),
+        # 与直调路径同形：长文压缩统计 / 概率输出层 / 思考计划 / 指数量能快照（此前 agent 链丢弃）
+        "news_facts": data.get("news_facts"),
+        "probabilities": data.get("probabilities"),
+        "reasoning_plan": data.get("reasoning_plan", ""),
+        "index_volume": data.get("index_volume"),
         "metrics": data.get("metrics", {}),
         "entities": data.get("entities", {}),
         "doc_type": data.get("doc_type", ""),

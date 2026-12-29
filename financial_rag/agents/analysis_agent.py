@@ -5,10 +5,10 @@ AnalysisAgent — 统一分析 Agent
 Agent 只做编排决策，所有重活委托给 tools。
 
 根据 context.metadata.intent (由 Coordinator 设置) 选择工具链:
-- kline        → analyze_kline + generate_kline_analysis → synthesize_report
-- event_impact → fetch_date_events + assess_event_impact → synthesize_report
-- report/news  → extract_metrics + extract_entities + generate_queries → synthesize_report
-- general      → extract_metrics + extract_entities → synthesize_report
+- kline        → analyze_kline + generate_kline_analysis（直接返回 analysis 文本）
+- event_impact → fetch_date_events ‖ fetch_kline_context → assess_event_impact → render_analysis_markdown
+- news（有 parsed_data）→ analyze_news_deep → render_analysis_markdown
+- report/general → extract_metrics + extract_entities + generate_queries → synthesize_report → render_analysis_markdown
 """
 import re
 import logging
@@ -180,7 +180,8 @@ class AnalysisAgent(BaseAgent):
 
     def _run_deep_news_chain(self, context: AgentContext) -> AgentResult:
         """新闻解读: 调用 analyze_news_deep 工具获取结构化多维分析"""
-        query = context.raw_input or ""
+        # 用户聚焦问题在 metadata.query（raw_input 是新闻正文）
+        query = context.metadata.get("query", "")
         # 组合文本: parsed_data + intermediate_findings
         text_parts = []
         for d in (context.parsed_data or []):
@@ -227,6 +228,11 @@ class AnalysisAgent(BaseAgent):
                 "analysis_path": result.get("analysis_path", ""),
                 # LLM 评估阶段统计（重试/修复/校验警告/截断）：供脚手架审计与前端「输出校验警告」使用
                 "assessment_stats": result.get("assessment_stats"),
+                # 以下 4 键与直调路径同形透传（此前 agent 链丢失 → 双路径响应不同形）
+                "news_facts": result.get("news_facts"),
+                "probabilities": result.get("probabilities"),
+                "reasoning_plan": result.get("reasoning_plan", ""),
+                "index_volume": result.get("index_volume"),
                 # 自研评判机制：重大性 / 科创50 温度 / 融合明细 / 下一个节点
                 "materiality": result.get("materiality"),
                 "star50_impact": result.get("star50_impact"),
@@ -347,8 +353,9 @@ class AnalysisAgent(BaseAgent):
 
     def _generate_report(self, query: str, findings: Dict, context: AgentContext) -> AgentResult:
         """所有工具链的结果统一生成报告"""
-        # 错误快速返回
-        if findings.get("error") and not findings.get("stage"):
+        # 错误快速返回（各链错误 dict 均带 stage，不能以「无 stage」作为错误判据，
+        # 否则 kline/event 出错会落进下方成功分支返回空答复）
+        if findings.get("error"):
             return AgentResult(
                 success=False, message=findings["error"],
                 context_updates={"final_answer": findings["error"]},
