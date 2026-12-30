@@ -1,13 +1,23 @@
 // FinRAG — overview.js | System overview panel (Vue)
+// 只做架构说明：分层图 + 一次研判流程 + 事件链/实证闭环 + 页签导览；工具与路由细节收进折叠区。
 import { apiGet } from './api.js';
-import { refreshKBStatus } from './store.js';
+import { refreshKBStatus, gotoPanel } from './store.js';
 
 const { reactive, onActivated } = Vue;
 
+const TABS = [
+  { panel: 'analyze', icon: '🧠', title: '深度分析', desc: '粘贴新闻 / 热门四选 → 结论、看板、操作节奏、拦截观察' },
+  { panel: 'verdict', icon: '🎯', title: '研判复盘', desc: '台账、到期裁决、事件链、分口径统计' },
+  { panel: 'graph', icon: '📈', title: '时间线', desc: '指数点位、目标带、里程碑、成交量' },
+  { panel: 'datalayer', icon: '🗄️', title: '数据层', desc: '五大真相源、行情登记与自动同步' },
+  { panel: 'overview', icon: '🤖', title: '系统概览', desc: '架构与实现一页看懂' },
+];
+
 export const OverviewPanel = {
   setup() {
-    // tests 为静态口径（无后端字段，随用例数手动同步）；agents / tools / model 与 KB 状态以 API 实时值为准
-    const stats = reactive({ agents: 3, tools: 24, tests: 272, docs: '-', index: '-', model: '-' });
+    const stats = reactive({
+      agents: 3, tools: 24, model: '-', docs: '-', index: '-', mode: '—',
+    });
 
     async function load() {
       try {
@@ -19,10 +29,11 @@ export const OverviewPanel = {
           stats.model = cfg.llm_model || '-';
           if (cfg.tool_count) stats.tools = cfg.tool_count;
           if (cfg.agent_count) stats.agents = cfg.agent_count;
+          stats.mode = cfg.mock_mode ? 'MOCK 模拟' : '真实数据';
         }
         if (kb) {
           stats.docs = kb.doc_count ?? 0;
-          stats.index = kb.kb_built ? 'Built' : 'Not built';
+          stats.index = kb.kb_built ? '已就绪' : '未构建';
         }
         refreshKBStatus();
       } catch (e) {
@@ -31,107 +42,195 @@ export const OverviewPanel = {
     }
 
     onActivated(load);
-    return { stats, load };
+    return { stats, load, tabs: TABS, gotoPanel };
   },
   template: `
-  <div class="panel active">
-    <div class="panel-header">
+  <div class="panel active ov-page">
+    <div class="panel-header ov-head">
       <h2>系统概览</h2>
-      <p>FinRAG — 金融研判 Agent：<strong>重大新闻 → 科创50（000688.SH）终局影响研判</strong>。主线是「深度分析 → 自动建档 → 到期行情验证 → 裁决复盘」闭环：深度分析页（粘贴新闻 / 热门四选）走 Agent 链 Analysis → Scaffold，AnalysisAgent 按 intent 调用注册工具（自研 judgment 规则 + LLM 融合研判、L1-L4 护栏校验，重大性达标才建档），ScaffoldAgent 做确定性脚手架体检（契约/证据/一致性/降级审计，零 LLM）与防幻觉校验；台账到期自动收集机器裁决、人工可改判，历史同类研判回流为下一次判断的实证佐证</p>
+      <p>FinRAG —— 把 AI / 科技板块的<b>重大新闻</b>，变成一份<b>可核对、能复盘</b>的科创50（000688.SH）研判。</p>
     </div>
 
+    <!-- 实时状态条 -->
     <div class="overview-stats">
       <div class="stat-chip"><span class="stat-num">{{ stats.agents }}</span><span class="stat-label">Agents</span></div>
       <div class="stat-chip"><span class="stat-num">{{ stats.tools }}</span><span class="stat-label">Tools</span></div>
-      <div class="stat-chip"><span class="stat-num">{{ stats.tests }}</span><span class="stat-label">Tests</span></div>
-      <div class="stat-chip"><span class="stat-num">{{ stats.docs }}</span><span class="stat-label">KB Docs</span></div>
-      <div class="stat-chip"><span class="stat-num">{{ stats.index }}</span><span class="stat-label">Index</span></div>
-      <div class="stat-chip"><span class="stat-num">{{ stats.model }}</span><span class="stat-label">LLM</span></div>
+      <div class="stat-chip"><span class="stat-num stat-num-sm">{{ stats.model }}</span><span class="stat-label">LLM 模型</span></div>
+      <div class="stat-chip"><span class="stat-num">{{ stats.docs }}</span><span class="stat-label">KB 文档</span></div>
+      <div class="stat-chip"><span class="stat-num stat-num-sm" :style="{ color: stats.index === '已就绪' ? 'var(--ok)' : 'var(--text2)' }">{{ stats.index }}</span><span class="stat-label">KB 状态</span></div>
+      <div class="stat-chip"><span class="stat-num stat-num-sm" :style="{ color: stats.mode.indexOf('MOCK') === 0 ? 'var(--warn)' : 'var(--ok)' }">{{ stats.mode }}</span><span class="stat-label">数据模式</span></div>
     </div>
 
-    <div class="ov-section">
-      <h3 class="ov-title">核心研判通路 · 重大新闻 → 科创50</h3>
-      <div class="pipeline-vis">
-        <div class="pv-step"><div class="pv-icon">📰</div><div class="pv-name">新闻输入</div><div class="pv-desc">粘贴新闻正文 / 热门四选（国内·国际 × 利好·利空）<br>手动标记来源地域</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🧩</div><div class="pv-name">抽取 + 重大性门控</div><div class="pv-desc">文档类型识别 + 指标 ‖ 实体并行抽取<br>自研中英双语规则 · 硬门槛 40 分，只做大节点不硬凑数字</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🧭</div><div class="pv-name">判断增强</div><div class="pv-desc">事件金融常识框架 + 终局窗口径/节点候选<br>+ 台账同类历史佐证与基率 + 在途前情 + 市场环境（零编造）</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🧠</div><div class="pv-name">LLM 研判</div><div class="pv-desc">方向 / 终局累计幅度区间 / 强度分级 / 四维影响<br>/ 关键信号 / 风险 / 下一个重要节点（无 LLM 走规则兜底）</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">⚖️</div><div class="pv-name">规则融合</div><div class="pv-desc">KB 佐证 20%（零命中弃权）+ 规则/LLM 80%<br>终局锚定：基线 × 强度 × 影响面 × grade × 窗口系数；非法幅度丢弃</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🛡️</div><div class="pv-name">护栏校验</div><div class="pv-desc">L1-L4 确定性规则（来源/数值/引用/结构）<br>零 LLM · 毫秒级 · 全软错不阻断</div></div>
-      </div>
-      <div class="pipe-caption">🚦 重大性是硬门槛：达标新闻才给指数幅度区间并建档复盘；小新闻只给方向与简析。<strong>幅度区间与裁决锚定终局结算窗</strong>（固定 30 自然日，缺失补默认 30；到终局日的累计方向 + 累计幅度），短期反应窗（3-10 交易日）仅作过程观察、不计对错。每次判断后给<strong>下一个重要节点</strong>（相对窗口 + 事件 + 届时判据，不给绝对日期）。深度分析主路径的 KB 检索段已摘除（2026-12 减负），20% 零命中弃权口径不变。</div>
-    </div>
-
-    <div class="ov-section">
-      <h3 class="ov-title">Agent-Tool 协作映射（系统核心）</h3>
-      <div class="agent-row">
-        <div class="agent-card">
-          <div class="agent-icon">📥</div><div class="agent-name">Ingestion</div>
-          <div class="agent-role">数据摄取：清洗 + 门控 + 分类 + 元数据</div>
-          <div class="agent-tools">
-            <span class="tool-tag">extract_document_metadata</span><span class="tool-tag">detect_document_type</span>
-            <span class="tool-tag">parse_pdf_file</span>
+    <!-- 01 架构分层 -->
+    <section class="ov-section">
+      <h3 class="ov-title"><span class="ov-title-no">01</span>架构分层 · 从上到下六层</h3>
+      <div class="arch-stack">
+        <div class="arch-row">
+          <div class="arch-layer"><b>前端工作台</b><small>Vue 3 · 无构建 ES Modules</small></div>
+          <div class="arch-cells">
+            <span class="arch-cell primary">深度分析</span>
+            <span class="arch-cell">研判复盘</span>
+            <span class="arch-cell">时间线</span>
+            <span class="arch-cell">数据层</span>
+            <span class="arch-cell">系统概览</span>
+            <span class="arch-cell tail">5 个页签</span>
           </div>
         </div>
-        <div class="agent-arrow">→</div>
-        <div class="agent-card">
-          <div class="agent-icon">🧠</div><div class="agent-name">Analysis</div>
-          <div class="agent-role">统一分析引擎（按 metadata.intent 分发 4 条工具链）</div>
-          <div class="agent-tools">
-            <div class="intent-chain"><span class="ic-label">news（Web 主线）:</span> analyze_news_deep → render_analysis_markdown</div>
-            <div class="intent-chain"><span class="ic-label">kline:</span> analyze_kline → generate_kline_analysis</div>
-            <div class="intent-chain"><span class="ic-label">event_impact:</span> fetch_date_events ‖ fetch_kline_context → assess_event_impact → render_analysis_markdown</div>
-            <div class="intent-chain"><span class="ic-label">report / general:</span> extract_financial_metrics ‖ extract_entities → generate_search_queries → score_extraction_quality → synthesize_report → render_analysis_markdown</div>
+        <div class="arch-link">↓</div>
+        <div class="arch-row">
+          <div class="arch-layer"><b>API 接口层</b><small>FastAPI · 4 组 Router</small></div>
+          <div class="arch-cells">
+            <span class="arch-cell">研判 <code>/api/analyze</code></span>
+            <span class="arch-cell">复盘 <code>/api/verdicts</code></span>
+            <span class="arch-cell">数据 <code>/api/data-layer</code></span>
+            <span class="arch-cell">知识库 <code>/api/kb</code></span>
           </div>
         </div>
-        <div class="agent-arrow">→</div>
-        <div class="agent-card">
-          <div class="agent-icon">🛡️</div><div class="agent-name">Scaffold</div>
-          <div class="agent-role">脚手架强化：契约/证据/一致性/降级审计 + 防幻觉（链末端）</div>
-          <div class="agent-tools"><span class="tool-tag">audit_analysis_scaffold</span><span class="tool-tag">check_hallucination</span></div>
+        <div class="arch-link">↓</div>
+        <div class="arch-row">
+          <div class="arch-layer"><b>Agent 编排</b><small>每请求独立 · 只做编排</small></div>
+          <div class="arch-cells">
+            <span class="arch-cell primary">Analysis(news)</span>
+            <span class="arch-arrow-in">→</span>
+            <span class="arch-cell">Scaffold</span>
+            <span class="arch-cell muted">Ingestion（文件 / 非新闻链路）</span>
+            <span class="arch-cell tail">全部 <code>call_tool()</code> 委托</span>
+          </div>
+        </div>
+        <div class="arch-link">↓</div>
+        <div class="arch-row">
+          <div class="arch-layer"><b>工具层</b><small>Function Calling · 注册表</small></div>
+          <div class="arch-cells">
+            <span class="arch-cell primary">{{ stats.tools }} 个注册工具</span>
+            <span class="arch-cell">分析 / 数据 / 抽取 三组</span>
+            <span class="arch-cell">统一入参校验与回调注册</span>
+          </div>
+        </div>
+        <div class="arch-link">↓</div>
+        <div class="arch-row">
+          <div class="arch-layer"><b>领域能力</b><small>六个包 · 业务逻辑都在这里</small></div>
+          <div class="arch-cells">
+            <span class="arch-cell">pick_news 选新闻</span>
+            <span class="arch-cell primary">judge 研判</span>
+            <span class="arch-cell">chart 行情与量价</span>
+            <span class="arch-cell">evidence 依据回流</span>
+            <span class="arch-cell">review 台账复盘</span>
+            <span class="arch-cell">shared 口径词典</span>
+          </div>
+        </div>
+        <div class="arch-link">↓</div>
+        <div class="arch-row">
+          <div class="arch-layer"><b>数据与真相源</b><small>本地 JSON / JSONL · 原子写</small></div>
+          <div class="arch-cells">
+            <span class="arch-cell">行情 feed</span>
+            <span class="arch-cell">研判台账</span>
+            <span class="arch-cell">拦截观察簿</span>
+            <span class="arch-cell">新闻档案</span>
+            <span class="arch-cell">词典</span>
+            <span class="arch-cell tail">+ 运行状态</span>
+          </div>
         </div>
       </div>
-      <div class="routing-examples" style="margin-top:10px">
-        <strong>🔀 链路与意图路由</strong> — Web 深度分析入口固定走 <code>POST /api/analyze/news → Analysis(news) → Scaffold</code>（链失败或无 LLM 时回落直调服务 + 独立 Guard + 脚手架体检）。AgentRouter 维护意图→链映射：kline / event_impact → Analysis → Scaffold；report / news / general → Ingestion → Analysis → Scaffold（链差异由 metadata.intent 驱动 AnalysisAgent 内部分发）。研判台账与复盘操作直调 verdict 工具，不走 Agent 链。
-      </div>
-    </div>
+      <div class="ov-note"><b>分工原则</b>：Agent 只编排，工具做动作，领域包管业务，台账记事实。深度分析固定走 <code>Analysis(news) → Scaffold</code>；复盘 / 时间线 / 数据层直调领域服务，不绕 Agent 链。</div>
+    </section>
 
-    <div class="ov-section">
-      <h3 class="ov-title">研判实证闭环 · 台账与事件链</h3>
-      <div class="pipeline-vis">
-        <div class="pv-step"><div class="pv-icon">📒</div><div class="pv-name">建档</div><div class="pv-desc">重大性达标才建 · 同口径资料去重<br>终局累计幅度 + 终局结算窗留证（judgment_trace 落盘）</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">⏳</div><div class="pv-name">到期</div><div class="pv-desc">终局窗按自然日截止 · 到期提醒<br>窗口走完 + 真实行情 → 自动收集机器裁决（source=machine）</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">📈</div><div class="pv-name">行情验证</div><div class="pv-desc">科创50 指数主口径（个股仅辅助）<br>终局累计预期 vs 实际涨跌 · 里程碑对账（观察窗区间命中率）</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">👤</div><div class="pv-name">裁决</div><div class="pv-desc">人工优先、可改判覆盖机器收集（overrode_machine）<br>判对 / 判错 / 无法判定 / 未发酵 / 被覆盖 · 涨跌 ≠ 判断对错</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🎯</div><div class="pv-name">统计</div><div class="pv-desc">命中率 = correct / (correct + wrong)<br>新旧口径分列 · 人工/机器来源分列 · 手段 breakdown · 地域对比</div></div>
-        <div class="pv-arrow">→</div>
-        <div class="pv-step"><div class="pv-icon">🔗</div><div class="pv-name">事件关系</div><div class="pv-desc">新事件增强/削弱/覆盖前情（机器连 + 人工补链）<br>v3 自动成链：高影响（重大）事件为链头，链头闭环周期内的一般/低影响事件自动并入，链尾 = 链头闭环周期；黑天鹅触发熔断保护</div></div>
+    <!-- 02 一次新闻研判 -->
+    <section class="ov-section">
+      <h3 class="ov-title"><span class="ov-title-no">02</span>一次新闻研判，系统做了什么</h3>
+      <div class="flow-row">
+        <div class="flow-step">
+          <div class="flow-n">1</div>
+          <div class="flow-name">输入预处理</div>
+          <div class="flow-desc">新闻正文 / 热门四选 → 文档类型识别；指标与实体并行抽取</div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-n">2</div>
+          <div class="flow-name">研判上下文</div>
+          <div class="flow-desc">在途前情（事件链）· 同类历史与基率 · 市场环境（分档 / 成交额 / 量价 / K 线）</div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-n">3</div>
+          <div class="flow-name">LLM 结构化研判</div>
+          <div class="flow-desc">方向、终局幅度区间、四维影响、关键信号、风险、下一个节点</div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-n">4</div>
+          <div class="flow-name">规则融合与护栏</div>
+          <div class="flow-desc">重大性门控 + 幅度定档（事件项 α + 市场项 g）；L1–L4 与脚手架审计</div>
+        </div>
+        <div class="flow-step">
+          <div class="flow-n">5</div>
+          <div class="flow-name">落地与闭环</div>
+          <div class="flow-desc">重大 → 建台账（终局 30 日）；非重大 → 拦截观察簿；到期验证 → 裁决 → 回流</div>
+        </div>
       </div>
-      <div class="loop-back">↺ 历史同类研判（当时预测 vs 指数实际走势 + 裁决）回流进新新闻的「判断增强」环节——样本越积越准，零编造，空样本诚实标「暂无」。v3 每条研判按自身锚点与窗口独立画带，不跨事件合成；事件关系（前情/后续/综合看法）仅作文字说明。</div>
-      <div class="pipe-caption">行情口径：用户每日 feed 优先 → mock 兜底，全程显式标注数据来源；feed 由同花顺官方金融数据自动同步（服务启动 + 交易日 15:05 后，只写已收盘交易日），数据层可手填兜底或修正；拿不到行情只给原因不填 0。<strong>幅度区间与裁决锚定终局结算窗；短期反应窗仅作过程观察</strong>——旧台账条目保留原短期窗口径，新旧分列统计、不迁移不改写。</div>
-    </div>
-
-    <div class="ov-section">
-      <h3 class="ov-title">页签与能力现状</h3>
-      <div class="routing-examples">
-        <strong>🧭 5 个页签 · 侧栏三组</strong>：核心研判（深度分析 / 研判复盘 / 时间线）· 数据（数据层）· 支撑工具（系统概览），默认落在深度分析。<br>
-        <strong>深度分析</strong>：粘贴新闻研判（四段结论 + 操作节奏）· 热门四选（/api/analyze/hot-quad）· 拦截观察（被拦信号留档 + 30 自然日科创50行情检验是否误杀）<br>
-        <strong>研判复盘</strong>：台账列表 + 到期自动收集机器裁决 + 人工裁决 / 改窗口 / 事件链补链 / 废弃恢复 + 按口径分列统计（命中率 / 里程碑 / 手段 / 地域）<br>
-        <strong>时间线</strong>：指数点位 + 目标点位带 + 里程碑旗标 + 事件关系说明 + 成交量副图（可导出 SVG）<br>
-        <strong>数据层</strong>：金融真相源（行情 / 研判 / 拦截 / 新闻 / 词典）+ 行情每日登记与自动同步（唯一写入口）+ 其他基建折叠（只读巡检）<br>
-        <strong>系统概览</strong>：架构与当前能力一页总览（动态统计 / 核心研判通路 / Agent-Tool 映射 / 研判实证闭环与当前边界）<br>
-        <strong>已下线（2026-12）</strong>：「数据管理」「智能查询」页签及后端端点 · 「质量评估」示例页签（mock）· 追问会话（/api/chat/*）· 5 阶段 Pipeline · 旧 CLI 子命令（仅保留 web）· 混合检索引擎与离线评估（eval/）；知识库问答 / 管理 Web 入口已移除，知识库降级为辅助证据源（20%，零命中弃权）
+      <div class="ov-chips">
+        <span class="ov-chip accent">LLM 语义主导 + 规则融合</span>
+        <span class="ov-chip">重大性硬门槛</span>
+        <span class="ov-chip">终局窗 30 自然日</span>
+        <span class="ov-chip">过程观察窗 3–10 交易日</span>
+        <span class="ov-chip">护栏 L1–L4 恒跑</span>
+        <span class="ov-chip">无 LLM → 规则离线降级</span>
       </div>
-    </div>
+    </section>
 
+    <!-- 03 事件链与实证闭环 -->
+    <section class="ov-section">
+      <h3 class="ov-title"><span class="ov-title-no">03</span>两条关键回路：事件链 × 实证闭环</h3>
+      <div class="loop-grid">
+        <div class="loop-card">
+          <div class="loop-head">⛓ 事件链 · 新闻不是孤立的</div>
+          <ul class="loop-list">
+            <li><b>前情注入</b>：观察期内的在途重大研判全量进入研判 prompt</li>
+            <li><b>关系判定</b>：增强 / 削弱 / 覆盖 / 独立，建档时双向留痕</li>
+            <li><b>自动成链</b>：重大事件为链头，链尾 = 链头终局到期日；链关系可追溯的后续事件才并入</li>
+            <li><b>链内仓位</b>：按链内已占仓位 + 量能确认，给加仓 / 持有 / 减仓 / 重置</li>
+          </ul>
+        </div>
+        <div class="loop-card">
+          <div class="loop-head">📒 实证闭环 · 靠结果校准判断</div>
+          <ul class="loop-list">
+            <li><b>自动建档</b>：重大性达标才入研判台账，同资料复用已有建档</li>
+            <li><b>到期验证</b>：科创50 累计涨跌对账方向、幅度区间、止损目标与 Brier</li>
+            <li><b>裁决</b>：机器按证据给预裁，人工可改判覆盖并留痕</li>
+            <li><b>复盘回流</b>：按口径分列统计；同类历史研判回流进下一次判断</li>
+          </ul>
+        </div>
+      </div>
+      <div class="ov-note">边界：幅度为经验基线（α+g），明示未校准；涨跌 ≠ 判断对错；拿不到行情只给原因不猜数；新闻研判页不展示可信度分数，但护栏仍在后台恒跑。</div>
+    </section>
+
+    <!-- 04 页签导览 -->
+    <section class="ov-section">
+      <h3 class="ov-title"><span class="ov-title-no">04</span>工作台导览</h3>
+      <div class="tab-grid">
+        <button v-for="t in tabs" :key="t.panel" type="button" class="tab-card" :class="{ current: t.panel === 'overview' }" @click="gotoPanel(t.panel)">
+          <span class="tab-icon">{{ t.icon }}</span>
+          <span class="tab-body">
+            <span class="tab-name">{{ t.title }}</span>
+            <span class="tab-desc">{{ t.desc }}</span>
+          </span>
+          <span class="tab-go">→</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 技术明细（默认折叠） -->
+    <details class="ov-details">
+      <summary>技术明细 · 意图路由与工具清单</summary>
+      <div class="ov-details-body">
+        <div class="ov-kv"><span>Web 主入口</span><code>POST /api/analyze/news → Analysis(news) → Scaffold</code></div>
+        <div class="ov-kv"><span>意图 → 链</span><code>kline / event_impact：Analysis → Scaffold；report / news / general：Ingestion → Analysis → Scaffold</code></div>
+        <div class="ov-kv"><span>Ingestion</span><code>extract_document_metadata · detect_document_type · parse_pdf_file</code></div>
+        <div class="ov-kv"><span>Analysis</span><code>news：analyze_news_deep → render_analysis_markdown；kline：analyze_kline → generate_kline_analysis；event_impact：fetch_date_events ‖ fetch_kline_context → assess_event_impact → render_analysis_markdown</code></div>
+        <div class="ov-kv"><span>Scaffold</span><code>audit_analysis_scaffold ‖ check_hallucination（独立降级）</code></div>
+        <div class="ov-kv"><span>技术栈</span><code>FastAPI · Vue 3 CDN · DeepSeek Chat Completions（含 function calling）· 本地 JSON 真相源</code></div>
+      </div>
+    </details>
+
+    <div class="ov-foot">
+      <span>{{ stats.agents }} Agents · {{ stats.tools }} Tools · 唯一标的 科创50（000688.SH）</span>
+      <span>研判为经验规则 + LLM 辅助，不构成投资建议</span>
+    </div>
   </div>`,
 };
