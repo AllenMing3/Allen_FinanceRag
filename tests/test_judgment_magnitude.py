@@ -236,6 +236,59 @@ class TestLLMPrimaryDecisionConsistency:
         assert trace["decision"]["final"]["is_material"] is False
         assert trace["decision"]["final"]["event_type"] == "other"
 
+    def test_view_not_material_directional_weak_reference(self):
+        """中间档弱参考（2026-12）：非重大但方向明确 → 给规则侧弱幅度参考，
+        正式契约不变（star50_impact 仍 None、skipped 仍 True，不建档不入台账）。"""
+        structured = {
+            "verdict": "bullish", "verdict_grade": "minor",
+            "event_type": "other",
+            "materiality_view": {"is_material": False, "confidence": "low",
+                                 "impact_scope": "company", "basis": "仅例行表态"},
+        }
+        out = judgment.synthesize(self.text, structured, "bullish", "high", policy="llm_primary")
+        ref, trace = out["reference_impact"], out["judgment_trace"]
+        assert out["star50_impact"] is None
+        assert trace["magnitude"]["skipped"] is True
+        assert ref is not None and ref["direction"] == "bullish"
+        assert ref["grade"] == "minor"
+        assert ref["label"] == "非重大 · 弱幅度参考"
+        lo, hi = ref["magnitude_pct"]
+        assert 0 < lo < hi
+        assert trace["magnitude"]["reference"] == ref
+        assert "仅供参考" in ref["note"]
+        # 利空镜像：两端恒负且有序
+        out_b = judgment.synthesize(self.text, {**structured, "verdict": "bearish"},
+                                    "bearish", "high", policy="llm_primary")
+        blo, bhi = out_b["reference_impact"]["magnitude_pct"]
+        assert blo < bhi < 0
+
+    def test_reference_respects_grade_and_region(self):
+        """弱参考沿用正式路径缩放序：grade 拉开差距、国内利好降档因子生效。"""
+        def run(verdict, grade, region=""):
+            structured = {
+                "verdict": verdict, "verdict_grade": grade, "event_type": "other",
+                "materiality_view": {"is_material": False, "confidence": "low",
+                                     "impact_scope": "company", "basis": "仅例行表态"},
+            }
+            return judgment.synthesize(self.text, structured, verdict, "high",
+                                       policy="llm_primary", source_region=region)
+
+        maj, mnr = run("bullish", "major"), run("bullish", "minor")
+        assert _mid(maj["reference_impact"]["magnitude_pct"]) == pytest.approx(
+            _mid(mnr["reference_impact"]["magnitude_pct"]) * (2.0 / 0.55), rel=0.02)
+        dom = run("bullish", "minor", "domestic")
+        assert dom["reference_impact"]["magnitude_pct"][0] == pytest.approx(
+            mnr["reference_impact"]["magnitude_pct"][0] * 0.65, abs=0.02)
+
+    def test_reference_absent_for_neutral(self):
+        """方向中性/缺失 → 无方向承诺，不给弱参考（reference_impact None）。"""
+        structured = {"verdict": "neutral", "event_type": "other",
+                      "materiality_view": {"is_material": False, "confidence": "low",
+                                           "impact_scope": "company", "basis": "无方向"}}
+        out = judgment.synthesize(self.text, structured, "neutral", "high", policy="llm_primary")
+        assert out["reference_impact"] is None
+        assert "reference" not in out["judgment_trace"]["magnitude"]
+
     def test_rule_only_offline_degradation_still_works(self):
         """无 LLM 离线降级：词表只在此路径使用，规则门槛照常出幅度。"""
         out = judgment.synthesize(self.text, {"verdict": "bullish"}, "bullish", "high",
@@ -270,21 +323,86 @@ class TestMarketTermDecomposition:
         assert "可归因分解" not in out["star50_impact"]["magnitude_basis"]
 
     def test_up_regime_adds_bounded_market_term(self):
-        """单边上涨（近20日 +15%）→ g=clip(0.3×15, ±4)=+4，总幅度=α+4，落 trace 与 basis。"""
+        """单边上涨（近20日 +15%）→ g=clip(0.3×15, ±4)=+4（同向不封顶），总幅度=α+4，落 trace 与 basis。"""
         out = self._run({"available": True, "regime": "up", "change_pct": 15.0})
         dec = out["star50_impact"]["decomposition"]
         assert dec["market_pct"] == 4.0 and dec["available"] is True
+        assert dec["market_raw_pct"] == 4.0 and dec["market_capped"] is False
         total = out["star50_impact"]["magnitude_pct"]
         assert total[0] == pytest.approx(dec["event_pct"][0] + 4.0, abs=0.01)
         assert total[1] == pytest.approx(dec["event_pct"][1] + 4.0, abs=0.01)
         m = out["judgment_trace"]["magnitude"]
         assert m["market_term"] == 4.0 and m["market_regime"] == "up"
+        assert m["market_term_raw"] == 4.0 and m["market_term_capped"] is False
         assert m["fused_range"] == total
         assert "可归因分解" in out["star50_impact"]["magnitude_basis"]
 
-    def test_down_regime_negative_market_term(self):
+    def test_down_regime_opposing_cap_keeps_direction(self):
+        """方向保护（2026-12）：下跌市反向 g=clip(0.3×-12)=-3.6 与 bullish 相反 → 封顶为
+        -floor(近端α×0.7) 生效、原值落 raw；总区间恒正（方向承诺不翻向），basis/trace 留痕。"""
         out = self._run({"available": True, "regime": "down", "change_pct": -12.0})
-        assert out["star50_impact"]["decomposition"]["market_pct"] == -3.6
+        dec = out["star50_impact"]["decomposition"]
+        assert dec["market_raw_pct"] == -3.6
+        assert dec["market_capped"] is True
+        assert -3.6 < dec["market_pct"] < 0
+        total = out["star50_impact"]["magnitude_pct"]
+        assert 0 < total[0] < total[1]
+        assert total[0] == pytest.approx(dec["event_pct"][0] + dec["market_pct"], abs=0.02)
+        m = out["judgment_trace"]["magnitude"]
+        assert m["market_term"] == dec["market_pct"]
+        assert m["market_term_raw"] == -3.6 and m["market_term_capped"] is True
+        basis = out["star50_impact"]["magnitude_basis"]
+        assert "可归因分解" in basis and "方向保护" in basis
+
+    def test_opposing_cap_keeps_bearish_direction(self):
+        """利空镜像：上涨市反向 g=+4 封顶生效，bearish 总区间恒负（上限不翻正）。"""
+        structured = {"verdict": "bearish", "verdict_grade": "moderate",
+                      "event_type": "policy_regulation",
+                      "materiality_view": _view()}
+        out = judgment.synthesize(self.text, structured, "bearish", "high",
+                                  market_regime={"available": True, "regime": "up",
+                                                 "change_pct": 15.0})
+        assert out["star50_impact"] is not None
+        dec = out["star50_impact"]["decomposition"]
+        assert dec["market_raw_pct"] == 4.0 and dec["market_capped"] is True
+        assert 0 < dec["market_pct"] < 4.0
+        total = out["star50_impact"]["magnitude_pct"]
+        assert total[0] < total[1] < 0
+        assert total[1] == pytest.approx(dec["event_pct"][1] + dec["market_pct"], abs=0.02)
+
+    def test_opposing_cap_scales_with_small_alpha(self):
+        """封顶值随事件项近端缩放：minor 小 α 下跌市仍保方向（|封顶g| 向下截断 ≤ 近端×0.7）。"""
+        import math
+        structured = {"verdict": "bullish", "verdict_grade": "minor",
+                      "event_type": "policy_regulation",
+                      "materiality_view": _view()}
+        out = judgment.synthesize(self.text, structured, "bullish", "high",
+                                  market_regime={"available": True, "regime": "down",
+                                                 "change_pct": -12.0})
+        assert out["star50_impact"] is not None
+        dec = out["star50_impact"]["decomposition"]
+        assert dec["market_raw_pct"] == -3.6 and dec["market_capped"] is True
+        near = dec["event_pct"][0]
+        assert dec["market_pct"] == pytest.approx(
+            -math.floor(near * 0.7 * 100) / 100.0, abs=0.001)
+        assert dec["market_pct"] > -3.6
+        total = out["star50_impact"]["magnitude_pct"]
+        assert 0 < total[0] < total[1]
+
+    def test_neutral_direction_not_capped(self):
+        """中性无方向承诺 → 不做方向保护：下跌市 g 原样生效（total=α+g，可跨零）。"""
+        structured = {"verdict": "neutral", "verdict_grade": "moderate",
+                      "event_type": "policy_regulation",
+                      "materiality_view": _view()}
+        out = judgment.synthesize(self.text, structured, "neutral", "high",
+                                  market_regime={"available": True, "regime": "down",
+                                                 "change_pct": -12.0})
+        assert out["star50_impact"] is not None
+        dec = out["star50_impact"]["decomposition"]
+        assert dec["market_pct"] == -3.6 and dec["market_capped"] is False
+        total = out["star50_impact"]["magnitude_pct"]
+        assert total[0] == pytest.approx(dec["event_pct"][0] - 3.6, abs=0.02)
+        assert total[1] == pytest.approx(dec["event_pct"][1] - 3.6, abs=0.02)
 
     def test_unavailable_or_mock_regime_no_term(self):
         """行情不足/缺涨跌/mock 标记 → g=0，诚实缺席不猜。"""
