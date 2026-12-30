@@ -16,13 +16,13 @@ CAPABILITY_MAP = {
         "tools": ["fetch_date_events", "fetch_kline_context"],
         "入口": "financial_rag/tools/analysis/event_impact_tools.py (日期事件 / K线上下文)",
         "实现": "financial_rag/pick_news/rss_fetcher.py (新闻) + datasources/tushare_client.py (K线)",
-        "说明": "外部数据源。新闻源=AI/科技媒体 RSS（热门四选在 pick_news/hot_news.py）+ 门户检索兜底，K线=Tushare（新闻采集流水线 news_tools 已随数据管理下线 2026-12）",
+        "说明": "外部数据源。新闻源=AI/科技媒体 RSS（热门四选在 pick_news/hot_news/）+ 门户检索兜底，K线=Tushare（新闻采集流水线 news_tools 已随数据管理下线 2026-12）",
     },
     "热门新闻筛选（热门四条）": {
         "tools": ["(无 tool；GET /api/analyze/hot-quad)"],
         "入口": "financial_rag/api/analysis_router.py (hot-quad 端点)",
-        "实现": "financial_rag/pick_news/hot_news.py  ← 抓取→过滤→分类→聚类→2×2 选槽",
-        "说明": "筛选新闻主入口。市场表现噪声过滤看 hot_news._is_market_action_news；分类 prompt 在 prompts/hot_news.py HOT_NEWS_CLASSIFY_*；换源改 pick_news/rss_fetcher.py AI_FEEDS；词表兜底 shared/lexicon.py",
+        "实现": "financial_rag/pick_news/hot_news/（包）  ← 采集→聚类→LLM 分类→打分→2×2 选槽",
+        "说明": "筛选新闻主入口。盘面类语义过滤看 schema.py 字段 is_market_action（LLM 输出，过滤计数 market_action_llm_filtered）；字段/枚举/权重单一源在 hot_news/schema.py；分类 prompt 在 prompts/hot_news.py HOT_NEWS_CLASSIFY_*；换源改 pick_news/rss_fetcher.py AI_FEEDS；无 LLM 诚实空槽（无规则词典降级）",
     },
     "深度分析": {
         "tools": ["analyze_news_deep"],
@@ -137,7 +137,7 @@ CAPABILITY_MAP = {
         "tools": ["(无)"],
         "入口": "data/dictionaries/lexicon.json（语义词表，shared/lexicon.py 读）+ stocks_extended.json（review/verdict.py 读）+ data/dictionaries/*.json 的 jieba_words（retrievers/dictionary_registry.py 读）",
         "数据": "data/dictionaries/: lexicon.json · stocks_extended.json · star50_members.json",
-        "说明": "事件关键词/情绪词/热门兜底词改 lexicon.json；标的解析名→代码改 stocks_extended.json；加 jieba 领域词改 dictionaries.JIEBA_FINANCE_WORDS 或 JSON 的 jieba_words 键。重启生效",
+        "说明": "事件关键词/情绪词改 lexicon.json（热门四条已无词表兜底，语义全由 LLM 分类 schema 判断）；标的解析名→代码改 stocks_extended.json；加 jieba 领域词改 dictionaries.JIEBA_FINANCE_WORDS 或 JSON 的 jieba_words 键。重启生效",
     },
 }
 

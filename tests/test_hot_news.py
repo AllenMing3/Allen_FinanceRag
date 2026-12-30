@@ -1,34 +1,18 @@
-"""热门四条回归锁：兜底地域词典 + L1 边界感（confidence / 灰区出口 / golden 边界样本集）。
+"""热门四条回归锁：schema 单一源 + LLM 三采样聚合 + 灰区出口 + 五因子排序 + golden 边界样本集。
 
-2026-12-22 修复：国际投行/机构（巴克莱、高盛等）未收入 intl 词表，兜底时
-「巴克莱调查：…」被判成 domestic → 伪「国内·利空」占槽；现收入 intl_strong。
-2026-12-23 线 1 试点：LLM 分类加 confidence；neutral / low 置信进灰区不占 4 槽。
+- 语义判断全交 LLM 分类 schema 字段（is_ai / is_market_action / region / sentiment / confidence）；
+- neutral / low 置信进灰区不占 4 槽；无 LLM 或分类全失败 → 诚实空槽（无规则词典降级）；
+- 结构性过滤（UGC / 聚合页 / 时间 / 去重 / 聚类 / 事件归并）保留在确定性层。
 """
 import math
 
 import pytest
 
 from financial_rag.pick_news import hot_news
+from financial_rag.pick_news.hot_news import classify, collect, schema, score, service
+from financial_rag.pick_news.hot_news import text as hn_text
 
 pytestmark = pytest.mark.unit
-
-
-class TestRegionFallbackLexicon:
-    def _region(self, title: str) -> str:
-        return hot_news._classify_region(
-            hot_news._strip_short_quotes(hot_news._squash(title)))
-
-    def test_intl_institutions_not_domestic(self):
-        for title in (
-            "巴克莱调查：73% 投资者预计 AI 资本支出将在未来两年内见顶",
-            "高盛：AI 资本开支仍未见顶",
-            "摩根士丹利下调半导体板块评级",
-            "瑞银预计明年 AI 服务器出货增速放缓",
-        ):
-            assert self._region(title) == "international", title
-
-    def test_domestic_theme_still_domestic(self):
-        assert self._region("豆包工作接入 Kimi K3.2 Flash 模型，面向高频任务场景") == "domestic"
 
 
 class TestLLMClassifyConfidence:
@@ -40,7 +24,7 @@ class TestLLMClassifyConfidence:
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": items})
         batch = [{"id": i, "title": f"标题{i}", "summary": "", "sources": ["量子位"]}
                  for i in range(len(items))]
-        return hot_news._llm_classify_batch(object(), batch)
+        return classify.classify_batch(object(), batch)
 
     def test_confidence_parsed_and_defaulted(self, monkeypatch):
         out = self._run(monkeypatch, [
@@ -76,31 +60,31 @@ class TestGrayZoneSlotExit:
             "ASML 获台积电追加 20 台光刻机订单",
         ]
         raw = [{"title": t, "content": t + "。" + "补充说明：该事件影响产业链供需预期。" * 2,
-                "source": "量子位", "publish_time": now_str, "url": "https://example.com"}
-               for t in rows]
+                "source": "量子位", "publish_time": now_str, "url": f"https://example.com/{i}"}
+               for i, t in enumerate(rows)]
         items = [
             {"id": 0, "is_ai": True, "region": "domestic", "sentiment": "bullish",
              "strength": 4, "terms": ["工信部", "算力枢纽", "国产 AI 芯片"],
-             "reason": "国内算力政策利好", "confidence": "high"},
+             "reason": "国内算力政策利好", "confidence": "high", "categories": ["政策"]},
             {"id": 1, "is_ai": True, "region": "international", "sentiment": "bullish",
              "strength": 4, "terms": ["台积电", "超预期", "上调"],
-             "reason": "海外龙头业绩上修", "confidence": "high"},
+             "reason": "海外龙头业绩上修", "confidence": "high", "categories": ["营收"]},
             {"id": 2, "is_ai": True, "region": "international", "sentiment": "bearish",
              "strength": 3, "terms": ["巴克莱", "见顶"],
-             "reason": "投行调查看空开支", "confidence": "low"},
+             "reason": "投行调查看空开支", "confidence": "low", "categories": ["政策"]},
             {"id": 3, "is_ai": True, "region": "international", "sentiment": "neutral",
              "strength": 3, "terms": ["英伟达", "反垄断调查"],
-             "reason": "同一天多空消息对冲", "confidence": "high"},
+             "reason": "同一天多空消息对冲", "confidence": "high", "categories": ["芯片"]},
             {"id": 4, "is_ai": True, "region": "domestic", "sentiment": "bearish",
              "strength": 3, "terms": ["中芯国际", "下调", "代工报价"],
-             "reason": "代工报价下调", "confidence": "medium"},
+             "reason": "代工报价下调", "confidence": "medium", "categories": ["价格"]},
             {"id": 5, "is_ai": True, "region": "international", "sentiment": "bullish",
              "strength": 2, "terms": ["ASML"],
-             "reason": "设备订单增加", "confidence": "medium"},
+             "reason": "设备订单增加", "confidence": "medium", "categories": ["合作"]},
         ]
         monkeypatch.setattr(cfg_mod, "is_mock_enabled", lambda: False)
-        monkeypatch.setattr(hot_news, "_collect_live", lambda: raw)
-        monkeypatch.setattr(hot_news, "_CACHE", {"ts": 0.0, "data": None})
+        monkeypatch.setattr(collect, "collect_live", lambda: raw)
+        monkeypatch.setattr(service, "_CACHE", {"ts": 0.0, "data": None})
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": items})
 
         data = hot_news.fetch_hot_quad(refresh=True, llm=object())
@@ -126,13 +110,13 @@ class TestGrayZoneSlotExit:
         assert "neutral" in nvidia["gray_reason"]
         assert nvidia["sentiment"] == "neutral"
 
-        # 分类标签透出：槽位与灰区条目都带 categories（无 LLM categories 时规则兜底）
-        assert slots["dom_bull"]["item"]["categories"]
+        # 分类标签透出：槽位与灰区条目都带 categories（LLM schema 字段，无规则兜底）
+        assert slots["dom_bull"]["item"]["categories"] == ["政策"]
         assert all(isinstance(g.get("categories"), list) for g in data["gray"])
 
 
 class TestEventDedup:
-    """事件去重（2026-12-23）：LLM 给的 event 归并名相同 → 同一事件，最多占 1 槽。"""
+    """事件去重：LLM 给的 event 归并名相同 → 同一事件，最多占 1 槽。"""
 
     def test_event_parsed(self, monkeypatch):
         import financial_rag.llm.hook as hook
@@ -146,7 +130,7 @@ class TestEventDedup:
              "strength": 4, "terms": [], "reason": "", "event": 123},
         ]})
         batch = [{"id": i, "title": f"标题{i}", "summary": "", "sources": []} for i in range(3)]
-        out = hot_news._llm_classify_batch(object(), batch)
+        out = classify.classify_batch(object(), batch)
         assert out[0]["event"] == "美国芯片 出口管制法案"
         assert out[1]["event"] == ""
         assert out[2]["event"] == ""
@@ -181,8 +165,8 @@ class TestEventDedup:
              "strength": 4, "terms": [], "reason": "", "confidence": "high", "event": "台积电上调资本开支"},
         ]
         monkeypatch.setattr(cfg_mod, "is_mock_enabled", lambda: False)
-        monkeypatch.setattr(hot_news, "_collect_live", lambda: raw)
-        monkeypatch.setattr(hot_news, "_CACHE", {"ts": 0.0, "data": None})
+        monkeypatch.setattr(collect, "collect_live", lambda: raw)
+        monkeypatch.setattr(service, "_CACHE", {"ts": 0.0, "data": None})
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": items})
 
         data = hot_news.fetch_hot_quad(refresh=True, llm=object())
@@ -196,19 +180,13 @@ class TestEventDedup:
 
 
 class TestCategoryTags:
-    """内容分类标签（2026-12-23）：固定白名单 + LLM 优先/规则兜底，不参与方向与选槽。"""
-
-    def test_rule_fallback(self):
-        assert hot_news._classify_categories("台积电 Q1 营收超预期并上调全年资本开支指引")[0] == "营收"
-        cats = hot_news._classify_categories("工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片")
-        assert "算力" in cats and "芯片" in cats
-        assert hot_news._classify_categories("今天天气不错") == []
+    """内容分类标签：固定白名单（schema.CATEGORIES）+ LLM 输出归一，不参与方向与选槽。"""
 
     def test_normalize_whitelist(self):
-        assert hot_news._normalize_categories(["芯片", "模型", "芯片", "乱写", 3]) == ["芯片", "模型"]
-        assert hot_news._normalize_categories("政策") == ["政策"]
-        assert hot_news._normalize_categories(None) == []
-        assert len(hot_news._normalize_categories(list(hot_news.HOT_CATEGORIES))) == 3
+        assert schema.normalize_categories(["芯片", "模型", "芯片", "乱写", 3]) == ["芯片", "模型"]
+        assert schema.normalize_categories("政策") == ["政策"]
+        assert schema.normalize_categories(None) == []
+        assert len(schema.normalize_categories(list(schema.CATEGORIES))) == 3
 
     def test_llm_categories_whitelist(self, monkeypatch):
         import financial_rag.llm.hook as hook
@@ -220,7 +198,7 @@ class TestCategoryTags:
         ]})
         batch = [{"id": 0, "title": "t0", "summary": "", "sources": []},
                  {"id": 1, "title": "t1", "summary": "", "sources": []}]
-        out = hot_news._llm_classify_batch(object(), batch)
+        out = classify.classify_batch(object(), batch)
         assert out[0]["categories"] == ["芯片"]
         assert out[1]["categories"] == ["模型"]
 
@@ -259,9 +237,9 @@ class TestWebSearchCollect:
             {"title": "台积电上调全年资本开支指引并追加先进制程订单",
              "url": "https://www.example-news.cn/b/200.html", "site_name": "路透"},
         ]
-        monkeypatch.setattr(hot_news, "_fetch_web_page",
+        monkeypatch.setattr(collect, "fetch_web_page",
                             lambda url: ("台积电发布公告，上调全年资本开支指引，追加先进制程订单，供应链受益。", today_pub))
-        out = hot_news._collect_web(_FakeWebLLM(raw))
+        out = collect.collect_web(_FakeWebLLM(raw))
         assert [o["url"] for o in out] == [
             "https://www.example-news.cn/a/100.html",
             "https://www.example-news.cn/b/200.html",
@@ -275,9 +253,9 @@ class TestWebSearchCollect:
             def web_search(self, query, **kwargs):
                 raise RuntimeError("timeout")
 
-        assert hot_news._collect_web(_BoomLLM()) == []
-        assert hot_news._collect_web(None) == []
-        assert hot_news._collect_web(object()) == []  # 无 web_search 能力 → 回落 RSS
+        assert collect.collect_web(_BoomLLM()) == []
+        assert collect.collect_web(None) == []
+        assert collect.collect_web(object()) == []  # 无 web_search 能力 → 回落 RSS
 
     def test_hot_quad_joins_live_pool_and_verified_web(self, monkeypatch):
         """主池（直连快讯）优先 + 联网搜索仅补充 time_verified=True 的当天稿。"""
@@ -303,10 +281,10 @@ class TestWebSearchCollect:
             "https://www.example-news.cn/b/200.html": ("", ""),
         }
         monkeypatch.setattr(cfg_mod, "is_mock_enabled", lambda: False)
-        monkeypatch.setattr(hot_news, "_fetch_web_page", lambda url: pages[url])
+        monkeypatch.setattr(collect, "fetch_web_page", lambda url: pages[url])
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": cls_items})
-        monkeypatch.setattr(hot_news, "_collect_live", lambda: list(live))
-        monkeypatch.setattr(hot_news, "_CACHE", {"ts": 0.0, "data": None})
+        monkeypatch.setattr(collect, "collect_live", lambda: list(live))
+        monkeypatch.setattr(service, "_CACHE", {"ts": 0.0, "data": None})
         data = hot_news.fetch_hot_quad(refresh=True, llm=fake_llm)
         assert data["raw_count"] == 2  # 主池 1 条 + 联网补充 1 条已验证稿（未验证稿被排除）
         slots = {s["key"]: s for s in data["slots"]}
@@ -321,13 +299,25 @@ class TestWebSearchCollect:
         live = [{"title": "工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片",
                  "content": "", "source": "财联社", "publish_time": now_str,
                  "url": "https://www.cls.cn/detail/100"}]
+        called = {"web": False}
+
+        def _no_web(llm):
+            called["web"] = True
+            return []
+
         monkeypatch.setattr(cfg_mod, "is_mock_enabled", lambda: False)
-        monkeypatch.setattr(hot_news, "_collect_live", lambda: list(live))
-        monkeypatch.setattr(hot_news, "_collect_web", lambda llm: (_ for _ in ()).throw(
-            AssertionError("无 LLM 不应联网搜索")))
-        monkeypatch.setattr(hot_news, "_CACHE", {"ts": 0.0, "data": None})
+        monkeypatch.setattr(collect, "collect_live", lambda: list(live))
+        monkeypatch.setattr(collect, "collect_web", _no_web)
+        monkeypatch.setattr(service, "_CACHE", {"ts": 0.0, "data": None})
         data = hot_news.fetch_hot_quad(refresh=True, llm=None)
+        assert called["web"] is False
         assert data["raw_count"] == 1
+        # 无 LLM = 诚实空槽：不占槽、无规则降级
+        assert data["classifier"] == "none"
+        assert data["llm_classified"] == 0
+        assert data["ai_size"] == 0
+        assert all(s["item"] is None for s in data["slots"])
+        assert all("未配置 LLM" in s["reason"] for s in data["slots"])
 
     def test_deepseek_client_has_no_web_search_capability(self):
         """DeepSeek 无联网搜索能力：客户端无 web_search 方法 → 联网补充路自动跳过（回落主池）。"""
@@ -335,7 +325,7 @@ class TestWebSearchCollect:
 
         llm = DeepSeekLLM(api_key="test-key")
         assert not hasattr(llm, "web_search")
-        assert hot_news._collect_web(llm) == []
+        assert collect.collect_web(llm) == []
 
     def test_collect_web_time_verified_and_old_news_not_squeezed(self, monkeypatch):
         """压时间修复：拿不到时间/异常标 time_verified=False；>36h 旧文保留真实时间，不再冒充刚发布。"""
@@ -358,8 +348,8 @@ class TestWebSearchCollect:
             "https://www.example-news.cn/a/new.html": ("工信部发布通知，加快国家算力枢纽建设。" * 2, today_pub),
             "https://www.example-news.cn/a/notime.html": ("台积电发布公告上调资本开支。" * 2, ""),
         }
-        monkeypatch.setattr(hot_news, "_fetch_web_page", lambda url: pages[url])
-        out = {o["url"]: o for o in hot_news._collect_web(_FakeWebLLM(raw))}
+        monkeypatch.setattr(collect, "fetch_web_page", lambda url: pages[url])
+        out = {o["url"]: o for o in collect.collect_web(_FakeWebLLM(raw))}
         old = out["https://www.example-news.cn/a/old.html"]
         assert old["publish_time"].startswith(old_dt.strftime("%Y-%m-%d"))  # 不再压成 now
         assert old["time_verified"] is False
@@ -372,21 +362,21 @@ class TestWebSearchCollect:
     def test_parse_meta_tags(self):
         page = '<html><head><meta content="某新闻摘要描述，包含关键信息。" name="description">' \
                '<meta property="article:published_time" content="2026-12-23T10:00:00+08:00"></head></html>'
-        desc, pub = hot_news._parse_meta_tags(page)
+        desc, pub = collect.parse_meta_tags(page)
         assert desc == "某新闻摘要描述，包含关键信息。"
         assert pub == "2026-12-23T10:00:00+08:00"
-        assert hot_news._parse_meta_tags("<html><body>no meta</body></html>") == ("", "")
+        assert collect.parse_meta_tags("<html><body>no meta</body></html>") == ("", "")
 
     def test_clean_title_strips_site_suffix(self):
-        assert hot_news._clean_title("美国芯片出口管制法案获两院通过 _ 东方财富网", "东方财富网") \
+        assert collect.clean_title("美国芯片出口管制法案获两院通过 _ 东方财富网", "东方财富网") \
             == "美国芯片出口管制法案获两院通过"
-        assert hot_news._clean_title("李建杰：美国对华芯片打压加剧-虎嗅网", "虎嗅网") \
+        assert collect.clean_title("李建杰：美国对华芯片打压加剧-虎嗅网", "虎嗅网") \
             == "李建杰：美国对华芯片打压加剧"
-        assert hot_news._clean_title("台积电上调资本开支", "路透") == "台积电上调资本开支"
+        assert collect.clean_title("台积电上调资本开支", "路透") == "台积电上调资本开支"
 
 
 class TestUgcFilter:
-    """UGC/自媒体/聚合域名过滤（2026-12-24）：只按域名+路径判定。"""
+    """UGC/自媒体/聚合域名过滤：只按域名+路径判定。"""
 
     @pytest.mark.parametrize("url", [
         "https://www.sohu.com/a/123456_789",
@@ -400,7 +390,7 @@ class TestUgcFilter:
         "https://xueqiu.com/123456/789",
     ])
     def test_ugc_urls_detected(self, url):
-        assert hot_news._is_ugc_url(url) is True
+        assert collect.is_ugc_url(url) is True
 
     @pytest.mark.parametrize("url", [
         "https://www.cls.cn/detail/2572212",
@@ -414,12 +404,12 @@ class TestUgcFilter:
         "/relative/path",
     ])
     def test_non_ugc_urls_pass(self, url):
-        assert hot_news._is_ugc_url(url) is False
+        assert collect.is_ugc_url(url) is False
 
     def test_web_result_usable_rejects_ugc_matches(self):
-        assert hot_news._web_result_usable(
+        assert collect.web_result_usable(
             "https://www.sohu.com/a/123456_789.html", "国产 AI 芯片公司发布新一代算力产品") is False
-        assert hot_news._web_result_usable(
+        assert collect.web_result_usable(
             "https://www.cls.cn/detail/2572212", "国产 AI 芯片公司发布新一代算力产品") is True
 
 
@@ -483,7 +473,7 @@ class TestAuthoritativeFeeds:
 
 
 class TestRankScore:
-    """五因子综合排序分（2026-12-24）：符合度/影响度/实时性/权威度/二手扣分。
+    """五因子综合排序分：符合度/影响度/实时性/权威度/二手扣分（权重取 schema.py）。
 
     语义枚举（权威层级/内容性质/旧闻重炒）来自 LLM 分类，程序只做纯数学加权。
     """
@@ -495,7 +485,7 @@ class TestRankScore:
              "latest": now, "now": now, "time_verified": True, "conf": "high",
              "authority": "official", "content_type": "primary", "recycled": False}
         p.update(kw)
-        return hot_news._rank_candidate(**p)
+        return score.rank_candidate(**p)
 
     def test_full_score_components(self):
         rank, parts, why = self._rank()
@@ -566,7 +556,7 @@ class TestLLMClassifyRankFields:
         ]
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": items})
         batch = [{"id": i, "title": f"标题{i}", "summary": "", "sources": []} for i in range(3)]
-        out = hot_news._llm_classify_batch(object(), batch)
+        out = classify.classify_batch(object(), batch)
         assert out[0]["authority"] == "official"
         assert out[0]["content_type"] == "commentary"
         assert out[0]["recycled"] is True
@@ -579,7 +569,7 @@ class TestLLMClassifyRankFields:
 
 
 class TestTwoStageFilter:
-    """两阶段分类压耗时（2026-12-24）：一阶段极短输出粗筛 ids → 二阶段只对入选候选完整分类。"""
+    """两阶段分类压耗时：一阶段极短输出粗筛 ids → 二阶段只对入选候选完整分类（每批 3 次采样聚合）。"""
 
     def _clusters(self, n=41):
         from datetime import datetime
@@ -593,7 +583,7 @@ class TestTwoStageFilter:
         for i in range(n):
             title = titles.get(i, f"产业动态条目{i}：企业发布季度经营情况")
             out.append({
-                "norm": hot_news._norm(title), "big": hot_news._bigrams(hot_news._norm(title)),
+                "norm": hn_text.norm(title), "big": hn_text.bigrams(hn_text.norm(title)),
                 "title": title, "content": title, "sources": {"财联社"}, "latest": now,
                 "url": f"https://www.cls.cn/detail/{i}", "time_verified": True,
             })
@@ -609,9 +599,9 @@ class TestTwoStageFilter:
         live = [{"title": "占位", "content": "", "source": "财联社",
                  "publish_time": now_str, "url": "https://www.cls.cn/detail/0"}]
         monkeypatch.setattr(cfg_mod, "is_mock_enabled", lambda: False)
-        monkeypatch.setattr(hot_news, "_collect_live", lambda: list(live))
-        monkeypatch.setattr(hot_news, "_cluster", lambda pool: self._clusters(n))
-        monkeypatch.setattr(hot_news, "_CACHE", {"ts": 0.0, "data": None})
+        monkeypatch.setattr(collect, "collect_live", lambda: list(live))
+        monkeypatch.setattr(service, "cluster", lambda pool: self._clusters(n))
+        monkeypatch.setattr(service, "_CACHE", {"ts": 0.0, "data": None})
         monkeypatch.setattr(hook, "llm_json", fake_llm_json)
         return hot_news.fetch_hot_quad(refresh=True, llm=object())
 
@@ -619,14 +609,14 @@ class TestTwoStageFilter:
         import financial_rag.llm.hook as hook
         batch = [{"id": i, "title": f"t{i}"} for i in range(3)]
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"ids": [0, 2, 2, 99, "x", True, 1.5]})
-        assert hot_news._llm_filter_ids(object(), batch) == {0, 2}
+        assert classify.filter_ids(object(), batch) == {0, 2}
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: {"items": []})  # 缺 ids → 保留整批
-        assert hot_news._llm_filter_ids(object(), batch) is None
+        assert classify.filter_ids(object(), batch) is None
         monkeypatch.setattr(hook, "llm_json", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-        assert hot_news._llm_filter_ids(object(), batch) is None
+        assert classify.filter_ids(object(), batch) is None
 
-    def test_stage1_dropped_not_rule_fallback(self, monkeypatch):
-        """粗筛明确剔除的候选直接丢弃（不再回落规则词典）；只对入选 id 做完整分类。"""
+    def test_stage1_dropped_not_fallback(self, monkeypatch):
+        """粗筛明确剔除的候选直接丢弃；只对入选 id 做完整分类（每批 3 次独立采样）。"""
         calls = {"filter": 0, "classify_ids": []}
 
         def fake_llm_json(*a, **k):
@@ -651,28 +641,36 @@ class TestTwoStageFilter:
 
         data = self._run(monkeypatch, fake_llm_json)
         assert calls["filter"] >= 1
-        assert sorted(set(calls["classify_ids"])) == [0, 1]   # 仅入选 id 进入二阶段（每批 3 次独立采样）
-        assert data["ai_size"] == 2                       # 被粗筛剔除的 idx=2（含 AI 词典词）不回落规则兜底
+        assert sorted(set(calls["classify_ids"])) == [0, 1]   # 仅入选 id 进入二阶段
+        assert calls["classify_ids"].count(0) == 3            # 每批 3 次独立采样
+        assert data["ai_size"] == 2                           # 被粗筛剔除的 idx=2 不回落任何规则
         slots = {s["key"]: s for s in data["slots"]}
         assert slots["dom_bull"]["item"]["title"].startswith("台积电")
         assert slots["intl_bear"]["item"]["title"].startswith("巴克莱")
 
     def test_stage1_failure_keeps_all_candidates(self, monkeypatch):
-        """粗筛失败/输出非法 → 保留全部候选，不静默丢新闻（回落规则词典兜底仍有效）。"""
+        """粗筛失败/输出非法 → 保留全部候选进二阶段；二阶段全空 → 诚实空槽（无规则兜底）。"""
+        seen_ids = set()
 
         def fake_llm_json(*a, **k):
             if "初筛" in (k.get("system") or ""):
                 raise RuntimeError("timeout")
+            items_arg = (a[0] if a else "") or ""
+            import json as _json
+            payload = _json.loads(items_arg.split("\n", 1)[1] if "\n" in items_arg else items_arg)
+            seen_ids.update(p["id"] for p in payload)
             return {"items": []}
 
         data = self._run(monkeypatch, fake_llm_json)
-        slots = {s["key"]: s for s in data["slots"]}
-        assert slots["dom_bull"]["item"]["title"].startswith("工信部")  # idx=2 未被丢，规则兜底命中
-        assert data["ai_size"] == 3  # 41 条全部保留：idx 0/1/2 命中规则兜底 AI 词
+        assert seen_ids == set(range(41))  # 粗筛失败保留全部候选进入二阶段
+        assert data["llm_classified"] == 0
+        assert data["ai_size"] == 0
+        assert data["classifier"] == "none"
+        assert all(s["item"] is None for s in data["slots"])
 
 
 class TestGoldenBoundarySet:
-    """eval/golden 边界样本集：结构合法 + 过滤层与现行为对齐 + 评分函数定位准确。"""
+    """eval/golden 边界样本集：结构合法 + 评分函数定位准确。"""
 
     def test_golden_schema_and_coverage(self):
         from financial_rag.eval.hot_news_eval import load_golden
@@ -685,7 +683,7 @@ class TestGoldenBoundarySet:
                 "gray_zone", "scope_non_ai"} <= cats
         for c in cases:
             assert c["title"] and c["summary"]
-            assert c["prefilter"] in ("keep", "filter")
+            assert "prefilter" not in c
             assert isinstance(c["notes"], str) and c["notes"]
             exp = c["expected"]
             assert "is_ai" in exp
@@ -696,11 +694,6 @@ class TestGoldenBoundarySet:
                     vals = exp[key] if isinstance(exp[key], list) else [exp[key]]
                     assert vals and set(vals) <= valid, f"{c['id']} 非法 {key}"
             assert isinstance(exp.get("gray", False), bool)
-
-    def test_golden_prefilter_matches_current_behavior(self):
-        from financial_rag.eval.hot_news_eval import load_golden, score_prefilter
-        bad = [c["id"] for c in load_golden() if not score_prefilter(c)]
-        assert not bad, f"过滤层与 golden 期望不一致: {bad}"
 
     def test_scoring_gray_and_fields(self):
         from financial_rag.eval.hot_news_eval import is_gray_prediction, score_prediction

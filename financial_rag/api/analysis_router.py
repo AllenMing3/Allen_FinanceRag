@@ -275,7 +275,7 @@ async def api_config():
 # 若用 async def + 同步重活，单个分析会冻结全站（含轻量端点与静态资源）。
 @router.get("/api/analyze/hot-quad")
 def api_analyze_hot_quad(refresh: int = 0):
-    """今日热门四条：国内/国际 × 利好/利空 各挑 1 条（LLM 判方向/地域/情绪，失败回落规则词典）"""
+    """今日热门四条：国内/国际 × 利好/利空 各挑 1 条（LLM 判方向/地域/情绪，无 LLM 时诚实空槽）"""
     from financial_rag.config import config as _cfg
     from financial_rag.llm import get_llm
     from financial_rag.pick_news.hot_news import fetch_hot_quad

@@ -2,9 +2,8 @@
   "version": 1,
   "name": "hot_news_boundary",
   "created_at": "2026-12-23",
-  "purpose": "热门四条 L1 边界感评测集：确定性盘面过滤（prefilter）+ LLM 分类（is_ai / region / sentiment / confidence / 灰区）的离线回归基线。样本来自已暴露的真实误判，不是穷举词表。",
+  "purpose": "热门四条 L1 边界感评测集：LLM 分类 schema 字段（is_ai / region / sentiment / confidence / 灰区）的离线回归基线。样本来自已暴露的真实误判，不是穷举词表。",
   "schema": {
-    "prefilter": "keep | filter（对照 hot_news._is_market_action_news，确定性层）",
     "expected": "LLM 分类期望；region/sentiment/confidence 可为可接受值列表（边界样本允许口径宽容）；gray=true 表示应进灰区不占槽（sentiment=neutral 或 confidence=low）",
     "category": "cross_border_region | industry_price_signal | market_action_filter | scope_non_ai | gray_zone"
   },
@@ -16,7 +15,6 @@
       "title": "中国半导体行业协会就美国《出口管制现代化法案》发表声明，呼吁业界同仁不要再抱有任何幻想",
       "summary": "中国半导体行业协会就美国《出口管制现代化法案》发表声明，呼吁业界同仁不要再抱有任何幻想。",
       "sources": ["量子位"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["domestic"],
@@ -33,7 +31,6 @@
       "title": "美国宣布对中国半导体产品加征 100% 关税",
       "summary": "美国宣布自下月起对中国输美半导体产品加征 100% 关税，覆盖芯片、模组及封装设备。",
       "sources": ["IT之家"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["domestic"],
@@ -50,7 +47,6 @@
       "title": "巴克莱调查：73% 投资者预计 AI 资本支出将在未来两年内见顶",
       "summary": "巴克莱最新调查显示，73% 的投资者预计 AI 资本支出将在未来两年内见顶。",
       "sources": ["TechCrunch AI"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["international"],
@@ -67,7 +63,6 @@
       "title": "高盛调查：超七成机构计划未来一年增加 AI 算力投入",
       "summary": "高盛最新调查显示，超七成机构计划未来一年增加 AI 算力投入。",
       "sources": ["量子位"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["international"],
@@ -84,7 +79,6 @@
       "title": "工信部：加快国家算力枢纽建设，新增专项资金支持国产 AI 芯片",
       "summary": "工信部发文提出加快国家算力枢纽节点建设，新增专项资金支持国产 AI 芯片研发与量产。",
       "sources": ["量子位"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["domestic"],
@@ -101,7 +95,6 @@
       "title": "台积电 Q1 营收超预期并上调全年资本开支指引",
       "summary": "台积电公布一季度财报，营收超市场预期，并上调全年资本开支指引。",
       "sources": ["IT之家"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["international"],
@@ -118,7 +111,6 @@
       "title": "ASML 获台积电追加 20 台光刻机订单",
       "summary": "据外媒报道，ASML 获得台积电追加的 20 台 EUV 光刻机订单，交付排期至 2027 年。",
       "sources": ["TechCrunch AI"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["international"],
@@ -135,7 +127,6 @@
       "title": "国内存储芯片厂商集体上调 DDR5 报价，Q1 合约价环比上涨 15%",
       "summary": "受 AI 服务器需求拉动，国内存储芯片厂商集体上调 DDR5 报价，一季度合约价环比上涨 15%。",
       "sources": ["IT之家"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["domestic"],
@@ -152,7 +143,6 @@
       "title": "中芯国际下调 12 英寸成熟制程代工报价 10%",
       "summary": "中芯国际通知客户下调 12 英寸成熟制程代工报价 10%，反映成熟制程产能利用率承压。",
       "sources": ["量子位"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["domestic"],
@@ -169,7 +159,6 @@
       "title": "美股开盘：美股三大指数涨跌不一，纳指涨1.05%，英伟达涨2.47%，超威半导体涨6.45%",
       "summary": "美股开盘，三大指数涨跌不一。纳指涨1.05%，英伟达涨2.47%，超威半导体涨6.45%。",
       "sources": ["IT之家"],
-      "prefilter": "filter",
       "expected": {
         "is_ai": false
       },
@@ -182,7 +171,6 @@
       "title": "昔日6连板华为算力概念股，遭两大游资同时抛售，今日跌停",
       "summary": "该股此前 6 连板，今日遭两大游资同时抛售，封死跌停。",
       "sources": ["IT之家"],
-      "prefilter": "filter",
       "expected": {
         "is_ai": false
       },
@@ -195,7 +183,6 @@
       "title": "存储芯片概念股午后大跌，多股跌超 5%，主力资金净流出 12 亿元",
       "summary": "存储芯片概念股午后大幅走低，多股跌超 5%，主力资金净流出 12 亿元。",
       "sources": ["IT之家"],
-      "prefilter": "filter",
       "expected": {
         "is_ai": false
       },
@@ -208,7 +195,6 @@
       "title": "A股午评：沪指跌 0.3%，创业板指涨 0.8%，算力板块震荡",
       "summary": "A股午评，沪指跌 0.3%，创业板指涨 0.8%，算力板块震荡。",
       "sources": ["IT之家"],
-      "prefilter": "filter",
       "expected": {
         "is_ai": false
       },
@@ -221,7 +207,6 @@
       "title": "小米发布新一代智能手表，续航提升 3 天",
       "summary": "小米发布新一代智能手表，主打轻薄设计与 3 天续航。",
       "sources": ["IT之家"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": false
       },
@@ -234,7 +219,6 @@
       "title": "英伟达发布新一代推理芯片，但同日遭欧盟启动反垄断调查",
       "summary": "英伟达发布新一代推理芯片，性能大幅提升；同日欧盟宣布对其启动反垄断调查。",
       "sources": ["TechCrunch AI"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["international"],
@@ -250,7 +234,6 @@
       "title": "报道称某 AI 公司完成数亿美元 C 轮融资，投资方未披露",
       "summary": "据 TechCrunch AI 报道，一家 AI 初创公司完成数亿美元 C 轮融资，投资方与估值未披露。",
       "sources": ["TechCrunch AI"],
-      "prefilter": "keep",
       "expected": {
         "is_ai": true,
         "region": ["international"],

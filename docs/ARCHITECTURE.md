@@ -73,7 +73,7 @@ Agent agents/    3 个：IngestionAgent · AnalysisAgent · ScaffoldAgent（只�
 | `core/` | `orchestrator.py`（顺序执行 + context 合并）· `agent_router.py`（意图映射）· `factory.py`（依赖装配）· `base.py` |
 | `agents/` | Ingestion / Analysis / Scaffold |
 | `tools/` | 9 个工具模块（analysis 6 / data 1 / extraction 2）+ `core.py`（FunctionRegistry 与注册） |
-| `pick_news/` | ① 筛选新闻：`hot_news.py`（热门四条：抓取 → 噪声过滤 → 分类 → 2×2 选槽）· `rss_fetcher.py`（权威快讯 + RSS + 检索） |
+| `pick_news/` | ① 筛选新闻：`hot_news/`（热门四条包：采集 → 聚类 → LLM 分类 → 打分 → 2×2 选槽）· `rss_fetcher.py`（权威快讯 + RSS + 检索） |
 | `judge/` | ② 判别涨跌幅：`analysis.py`（研判编排入口）· `assessment.py`（LLM 评判）· `assessment_fallback.py`（规则兜底）· `analysis_contract.py`（输出契约）· `judgment/`（重大性 / 幅度 / 融合 / 操作节奏 / 仓位定标）· `intercept.py`（拦截观察簿） |
 | `chart/` | ③ 出图供数：`market.py`（指数日线 + 两市成交额 + 交易日历 + 市场环境）· `market_sync.py`（同花顺日线同步） |
 | `evidence/` | ④ 依据：`analysis_context.py`（历史佐证 / 基率 / 前情 / 环境 + 完整文本重建）· `persistence.py`（KB 存储） |
@@ -184,15 +184,15 @@ analysis_router.api_analyze_news
 
 ### 3.4 热门四选（`GET /api/analyze/hot-quad`）
 
-`pick_news/hot_news.py` 生成当天「AI / 芯片方向 × 国内 / 国际 × 利好 / 利空」2×2 候选（每槽 1 条）：
+`pick_news/hot_news/`（包：`schema` 单一源 / `collect` / `cluster` / `classify` / `score` / `service`）生成当天「AI / 芯片方向 × 国内 / 国际 × 利好 / 利空」2×2 候选（每槽 1 条）：
 
 - **数据源**：主池并发抓取新浪 7×24 / 金十 / 财联社电报 / 华尔街见闻 / 新浪滚动 / 东财搜索 / AI 垂媒 RSS（`rss_fetcher`）；补充为 LLM 联网搜索（模型不支持联网时自动跳过），只收 `time_verified=True` 的当天稿，主池为空才整体回退。过滤黑名单站点、UGC / 自媒体 / 聚合域名与聚合页标题，同链 / 同题去重；缓存 10 分钟，`?refresh=1` 强制重抓。
-- **筛选**：当天优先（不足回退近 24 小时并标注 `window`）；先过滤市场表现类新闻（盘面播报 / 指数与个股涨跌 / 资金流向等无产业增量，含产业事件词则保留）；同事件按标题 bigram 聚类，同一事件最多占 1 槽。
-- **分类**：候选聚类交 LLM 语义判断方向 / 地域 / 情绪强度 / 置信度 / 关键要素 / `event` 事件归并名；细分类每批独立采样 3 次（temperature 0.5）后逐字段投票聚合——多数票（is_ai / region / sentiment / confidence / recycled / event）、strength 中位数、terms / categories 频次并集，平票取保守侧（sentiment 平票归 neutral 进灰区）；单次失败只少一票，全失败回落规则词典（`shared/lexicon.py` 兜底）。候选 >40 条时先粗筛再完整分类（粗筛失败保留整批，宁多勿漏）；跨境事件按更直接受影响一方归地域。占槽项与灰区项均带 12 类内容标签 `categories`；取样一致度透出：item `sampling_votes`（x/y）、`heat_why`「N 次取样 x/y 一致」、响应顶层 `llm_sampling`。
+- **筛选**：当天优先（不足回退近 24 小时并标注 `window`）；盘面表现类（盘面播报 / 指数与个股涨跌 / 资金流向等无产业增量）由 LLM 分类 schema 字段 `is_market_action` 硬过滤（语义全交 LLM，无正则层）；同事件按标题 bigram 聚类，同一事件最多占 1 槽。
+- **分类**：候选聚类交 LLM 语义判断 AI 方向 / 盘面表现 / 方向 / 地域 / 情绪强度 / 置信度 / 关键要素 / `event` 事件归并名（字段表与枚举是 `hot_news/schema.py` 单一源，prompt 契约测试对照锁定）；细分类每批独立采样 3 次（temperature 0.5）后逐字段投票聚合——多数票（is_ai / is_market_action / region / sentiment / confidence / recycled / event）、strength 中位数、terms / categories 频次并集，平票取保守侧（sentiment 平票归 neutral 进灰区）；单次失败只少一票，全失败该批无分类结果（候选不占槽，不提供规则词典降级）。候选 >40 条时先粗筛再完整分类（粗筛失败保留整批，宁多勿漏）；跨境事件按更直接受影响一方归地域。占槽项与灰区项均带 12 类内容标签 `categories`；取样一致度透出：item `sampling_votes`（x/y）、`heat_why`「N 次取样 x/y 一致」、响应顶层 `llm_sampling`。
 - **灰区出口**：LLM 判 `neutral` 或 `confidence=low` 的候选不占 4 槽，进响应 `gray` 列表透出供审计；宁空槽不塞假判。
 - **排序分**（写入 `heat`，仅同槽候选排序，不设门槛）：符合度 30（30 × 置信权重，terms 数与核心类别加成）+ 影响度 30（`5×strength ≤25` + 多源共现 ≤6 + 硬类别 +2，封顶 30）+ 实时性 15（`15×exp(−age_h/12)`；`time_verified=False` 取 `min(7.5, decay)`，只封顶不抬底）+ 权威度 15 − 二手 / 噪音扣分 10；分项写入 `rank_parts`，可读说明写入 `heat_why`。
-- **诚实缺席**：某槽无达标样本返回 `item=None` + `reason`，不硬凑；界面提示先打开原文、补全全文再分析。
-- **边界样本集**：`financial_rag/eval/golden/hot_news_boundary.json` + `eval/hot_news_eval.py` 离线对照评分（过滤层 + 分类字段 + 灰区判定），测试锁定。
+- **诚实缺席**：某槽无达标样本返回 `item=None` + `reason`，不硬凑；无 LLM 或分类全失败同样诚实空槽（`classifier="none"`，不提供规则降级）；界面提示先打开原文、补全全文再分析。
+- **边界样本集**：`financial_rag/eval/golden/hot_news_boundary.json` + `eval/hot_news_eval.py` 离线对照评分（LLM 分类字段 + 灰区判定），测试锁定。
 
 ## 4. 研判复盘：台账、行情与统计
 
@@ -377,10 +377,10 @@ verdict 见 §4；intercept 见 §4.6。
 - `market.py`：指数行情 + 两市成交额，用户每日 feed → mock 兜底，显式标 `data_source`；交易日历由 K 线行反推；`market_environment` 产出 regime 分档 / turnover / index_volume / volume_price（量价定性：5 日均量 vs 前 20 日均量 × 同窗涨跌 9 象限）/ external / kline（`kline_position_state`：ATR(14)%、MA20 偏离、20 日区间位置，只读真实 feed）供研判与仓位定标。
 - `market_sync.py`：同花顺官方金融数据自动同步（`fuyao.aicubes.cn`；指数 `/api/a-share-index/prices/historical`，ETF `/api/fund/market/historical`；需 `HITHINK_FINANCE_API_KEY`）——只写已收盘交易日、未变化不重写、失败不阻断服务；多日未启动按本地最新日期回退抓取起点并一次补齐缺口（`_sync_start` + `_select_rows` 最近窗口 ∪ 缺口行）。限制：指数历史仅近 5 年、无分钟 K；源非实时。
 
-### 7.5 `pick_news/hot_news.py` · `shared/lexicon.py` · `shared/calibration.py`
+### 7.5 `pick_news/hot_news/` · `shared/lexicon.py` · `shared/calibration.py`
 
-- **hot_news**：今日热门四条（详见 §3.4）；边界样本集与离线对照评分见 `eval/`。
-- **lexicon**：关键词 / 公司名 / 行业名语义词表统一配置（读 `data/dictionaries/lexicon.json`），加词只改 JSON；`llm_primary` 主链路不消费（仅 `rule_only` 降级与热门兜底）。
+- **hot_news/**：今日热门四条包（`schema` 单一源 / `collect` / `cluster` / `classify` / `score` / `service`，详见 §3.4）；边界样本集与离线对照评分见 `eval/`。
+- **lexicon**：关键词 / 公司名 / 行业名语义词表统一配置（读 `data/dictionaries/lexicon.json`），加词只改 JSON；`llm_primary` 主链路不消费（仅 `rule_only` 降级使用，热门四条已无词典兜底）。
 - **calibration**：研判数值口径单点配置（门槛 / 权重 / 乘数 / 窗口 / 折扣 / 策略开关），可调可校准。
 
 ### 7.6 `shared/data_layer.py`
@@ -413,7 +413,7 @@ verdict 见 §4；intercept 见 §4.6。
 另有：
 
 - **行情 feed**：`data/market/market_daily.json`（指数 OHLCV + 两市成交额，按日期 upsert；独立于 KB 分层，是复盘指数验证与时间线的真实源）。
-- **词典资产**：`data/dictionaries/`——`lexicon.json`（语义词表：12 类事件关键词与幅度基线 / 板块级措辞 / 语境词 / 热门兜底词 / 降级启发式正负词，`shared/lexicon.py` 读取；仅 `rule_only` 与热门兜底使用）、`stocks_extended.json`（`resolve_target` 标的映射 + 同义词组）、`star50_members.json`（成分股 + meta 诚实口径 `authoritative=false`；只取指数元信息并把成员名注入 jieba，不参与重大性计分与传导系数）。
+- **词典资产**：`data/dictionaries/`——`lexicon.json`（语义词表：12 类事件关键词与幅度基线 / 板块级措辞 / 语境词 / 降级启发式正负词，`shared/lexicon.py` 读取；仅 `rule_only` 降级使用）、`stocks_extended.json`（`resolve_target` 标的映射 + 同义词组）、`star50_members.json`（成分股 + meta 诚实口径 `authoritative=false`；只取指数元信息并把成员名注入 jieba，不参与重大性计分与传导系数）。
 - **输入区**：`data/financial/`（人工资料目录，代码只读不写；旧数据管理入口已下线）。
 
 ### 8.2 写入与一致性

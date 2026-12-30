@@ -203,9 +203,14 @@ class TestHotNewsClassifyPrompt:
         assert "[]" in out
 
     def test_classify_fields_and_verbatim(self):
+        from financial_rag.pick_news.hot_news import schema
         tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
-        for field in ("is_ai", "region", "sentiment", "strength", "terms", "reason", "categories", "event"):
-            assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
+        for spec in schema.FIELDS:
+            assert spec.name in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {spec.name}"
+        for enum_group in (schema.REGIONS, schema.SENTIMENTS, schema.CONFIDENCES,
+                           schema.AUTHORITIES, schema.CONTENT_TYPES, schema.CATEGORIES):
+            for enum_v in enum_group:
+                assert enum_v in tpl, f"HOT_NEWS_CLASSIFY 缺枚举 {enum_v}"
         assert "逐字" in tpl
 
     def test_event_dedup_contract(self):
@@ -223,13 +228,15 @@ class TestHotNewsClassifyPrompt:
         assert "出口管制现代化法案" in tpl
 
     def test_rank_semantic_fields(self):
-        """排序语义字段契约：来源权威/内容性质/旧闻重炒由 LLM 语义判断，不靠关键词表。"""
+        """排序语义字段契约：字段与枚举由 schema 单一源驱动（prompt 漏写即红）。"""
+        from financial_rag.pick_news.hot_news import schema
         tpl = prompts.HOT_NEWS_CLASSIFY_SYSTEM
+        specs = {spec.name: spec for spec in schema.FIELDS}
         for field in ("authority", "content_type", "recycled"):
-            assert field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
-        for enum_v in ("official", "finance_media", "ai_tech_media", "portal", "unknown",
-                       "primary", "commentary", "rumor", "clickbait"):
-            assert enum_v in tpl, f"HOT_NEWS_CLASSIFY 缺枚举 {enum_v}"
+            assert field in specs and field in tpl, f"HOT_NEWS_CLASSIFY 缺字段 {field}"
+        for field in ("authority", "content_type"):
+            for enum_v in specs[field].values:
+                assert enum_v in tpl, f"HOT_NEWS_CLASSIFY 缺枚举 {enum_v}"
 
     def test_confidence_and_gray_zone(self):
         """线 1 边界感：confidence 三档 + 灰区合法出口（neutral/low 不占槽）+ 原则锚例。"""

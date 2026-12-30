@@ -1,9 +1,9 @@
-"""研判/筛选语义词表资产统一配置（关键词 / 公司名 / 行业名，单点可调）。
+"""研判语义词表资产统一配置（关键词 / 公司名 / 行业名，单点可调）。
 
 2026-12 用户拍板「不光是数字，关键词/公司名/行业名也要收」：
-原先写死在 judgment/assets.py、judgment/rules.py、hot_news.py、assessment_fallback.py
-里的事件关键词、行业级措辞、未落地/澄清/传闻语境、一手数据词、正负面情绪词、热门新闻的
-AI 方向词 / 国内外主体（公司名）/ 地域词 / 搜索关键词，全部收进 data/dictionaries/lexicon.json。
+原先写死在 judgment/assets.py、judgment/rules.py、assessment_fallback.py
+里的事件关键词、行业级措辞、未落地/澄清/传闻语境、一手数据词、正负面情绪词，
+全部收进 data/dictionaries/lexicon.json。
 
 分层原则（与 shared/calibration.py 数值口径对称）：
 - data/dictionaries/lexicon.json = 语义资产数据（关键词 / 公司名 / 行业名 / 幅度经验基线），
@@ -12,7 +12,7 @@ AI 方向词 / 国内外主体（公司名）/ 地域词 / 搜索关键词，全
 - 各原模块保留既有常量名（re-export 编译结果），旧 import 路径与引用零破坏。
 
 失败策略：文件缺失 / 解析失败 / 缺少必需段落 → 显式抛 RuntimeError（启动即暴露），
-不静默降级成空词表——空词表会让重大性判定与热门筛选全部失真，比启动失败更危险。
+不静默降级成空词表——空词表会让重大性判定失真，比启动失败更危险。
 """
 import json
 import logging
@@ -27,7 +27,7 @@ LEXICON_PATH = os.path.normpath(os.path.join(
 
 _REQUIRED_KEYS = (
     "event_types", "sector_level_events", "sector_wording", "moot",
-    "clarification", "hot_news", "fallback",
+    "clarification", "fallback",
 )
 
 
@@ -118,23 +118,6 @@ CLARIFICATION_PHRASES = list(_CLARIFICATION.get("phrases") or [])
 CLARIFICATION_EN_PATTERNS = list(_CLARIFICATION.get("en_patterns") or [])
 # 澄清/否认/传闻语境：事件未经证实，重大性应降级（"公司澄清被制裁传闻" ≠ 制裁落地）
 CLARIFICATION_RE = _with_en(CLARIFICATION_PHRASES, CLARIFICATION_EN_PATTERNS)
-
-
-# ---------------------------------------------------------------------------
-# 今日热门四条：AI 方向词 / 地域主体（公司名、机构）/ 情绪词 / 搜索关键词
-# ---------------------------------------------------------------------------
-
-_HOT = _RAW["hot_news"]
-HOT_INTL_STRONG = list(_HOT.get("intl_strong") or [])
-HOT_INTL_WEAK = list(_HOT.get("intl_weak") or [])
-HOT_DOM_STRONG = list(_HOT.get("dom_strong") or [])
-HOT_DOM_WEAK = list(_HOT.get("dom_weak") or [])
-HOT_BULL_STRONG = list(_HOT.get("bull_strong") or [])
-HOT_BULL_WEAK = list(_HOT.get("bull_weak") or [])
-HOT_BEAR_STRONG = list(_HOT.get("bear_strong") or [])
-HOT_BEAR_WEAK = list(_HOT.get("bear_weak") or [])
-HOT_AI_TERMS = list(_HOT.get("ai_terms") or [])
-HOT_REGION_SUPPRESS = list(_HOT.get("region_suppress") or [])
 
 
 # ---------------------------------------------------------------------------

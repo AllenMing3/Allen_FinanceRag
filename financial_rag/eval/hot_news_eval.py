@@ -1,8 +1,7 @@
 """热门四条边界样本集：加载 + 离线对照评分（L1 边界感 eval）。
 
 样本集：financial_rag/eval/golden/hot_news_boundary.json（来自已暴露的真实误判，不是穷举词表）。
-- prefilter 对照 `hot_news._is_market_action_news`（确定性过滤层）
-- expected 对照 LLM 分类输出（is_ai / region / sentiment / confidence / gray 灰区判定）
+- expected 对照 LLM 分类 schema 字段（is_ai / region / sentiment / confidence）与灰区判定
 
 灰区口径：sentiment==neutral 或 confidence==low → 不占热门四槽，进 gray 列表。
 本模块确定性、离线、零 LLM，可直接作为评测基线调用。
@@ -14,8 +13,6 @@ from pathlib import Path
 from typing import Dict, Iterable, List
 
 GOLDEN_PATH = Path(__file__).resolve().parent / "golden" / "hot_news_boundary.json"
-
-_VALID_PREFILTER = {"keep", "filter"}
 
 
 def load_golden(path: Path | str | None = None) -> List[Dict]:
@@ -45,16 +42,6 @@ def is_gray_prediction(pred: Dict) -> bool:
     return sent == "neutral" or conf == "low"
 
 
-def score_prefilter(case: Dict) -> bool:
-    """确定性过滤层对照：`_is_market_action_news` 是否与 golden 的 prefilter 期望一致。"""
-    from financial_rag.pick_news.hot_news import _is_market_action_news
-    want = str(case.get("prefilter") or "").strip().lower()
-    if want not in _VALID_PREFILTER:
-        return False
-    got = "filter" if _is_market_action_news(case.get("title", ""), case.get("summary", "")) else "keep"
-    return got == want
-
-
 def score_prediction(case: Dict, pred: Dict) -> List[str]:
     """单条 LLM 分类输出对照 golden，返回失败原因列表（空列表=通过）。"""
     exp = case.get("expected") or {}
@@ -80,20 +67,12 @@ def score_prediction(case: Dict, pred: Dict) -> List[str]:
 
 
 def summarize(cases: Iterable[Dict], preds: Dict[str, Dict]) -> Dict:
-    """汇总对照结果：preds 为 {case_id: LLM 分类输出}。
-
-    - prefilter 对所有样本对照确定性过滤层
-    - classified 只统计 prefilter=keep 的样本（被过滤的样本不会送 LLM 分类）
-    """
-    total = prefilter_ok = classified = passed = 0
+    """汇总对照结果：preds 为 {case_id: LLM 分类输出}。"""
+    total = classified = passed = 0
     failed: Dict[str, List[str]] = {}
     missing: List[str] = []
     for c in cases:
         total += 1
-        if score_prefilter(c):
-            prefilter_ok += 1
-        if (c.get("prefilter") or "keep") != "keep":
-            continue
         cid = str(c.get("id"))
         if cid not in preds:
             missing.append(cid)
@@ -106,7 +85,6 @@ def summarize(cases: Iterable[Dict], preds: Dict[str, Dict]) -> Dict:
             passed += 1
     return {
         "total": total,
-        "prefilter_pass": prefilter_ok,
         "classified": classified,
         "classified_pass": passed,
         "failed": failed,
