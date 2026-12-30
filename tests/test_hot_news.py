@@ -554,7 +554,10 @@ class TestTodayPaging:
 
 
 class TestHourQuota:
-    """时段配额：3h 一桶，单源单桶 ≤8 均匀抽样、多源轮转 ≤36，晚间高密度稿不能淹没上午/凌晨。"""
+    """时段配额：3h 一桶，桶内 ≤36 名额按源条数占比分配（每源保底 1），名额内时间均匀抽样。
+
+    白天只有新浪快讯独供（全天量）→ 拿满 36 条/桶，不被晚间多源密集稿淹没。
+    """
 
     def _item(self, hh, mm, src, i):
         return {"title": f"标题{src}{hh}:{mm}-{i}", "source": src,
@@ -564,6 +567,16 @@ class TestHourQuota:
     def test_even_sample_covers_span(self):
         s = service._even_sample(list(range(20)), 8)
         assert len(s) == 8 and s[0] == 0 and s[-1] == 19 and len(set(s)) == 8
+        assert service._even_sample([], 5) == []
+        assert service._even_sample(list(range(5)), 0) == []
+
+    def test_bucket_allocation_proportional(self):
+        alloc = service._bucket_allocation({"a": 200, "b": 5, "c": 5, "d": 5}, 36)
+        assert sum(alloc.values()) == 36
+        assert alloc["a"] == 33 and alloc["b"] == 1 and alloc["c"] == 1 and alloc["d"] == 1
+        assert service._bucket_allocation({"a": 3, "b": 2}, 36) == {"a": 3, "b": 2}  # 未超额全保留
+        many = service._bucket_allocation({f"s{i}": 1 for i in range(40)}, 36)
+        assert sum(many.values()) == 36  # 源数 > 名额：各 1 条截断
 
     def test_morning_not_flooded_by_evening_burst(self):
         from datetime import datetime
@@ -579,8 +592,20 @@ class TestHourQuota:
         assert window.startswith("今日")
         assert raw_count == len(rows)
         assert len([x for x in pool if x["_dt"].hour < 12]) == 6   # 上午稿全保留
-        assert len([x for x in pool if x["source"] == "新浪财经" and x["_dt"].hour >= 21]) == 8
-        assert len([x for x in pool if x["_dt"].hour >= 21]) <= 36
+        late_sina = [x for x in pool if x["source"] == "新浪财经" and x["_dt"].hour >= 21]
+        assert len(late_sina) == 33  # 晚间桶按条数占比：大头归高量源，不超桶名额
+        late_other = {x["source"] for x in pool if x["_dt"].hour >= 21 and x["source"] != "新浪财经"}
+        assert late_other == {"财联社", "华尔街见闻", "金十数据"}  # 小源保底 1 条
+        assert len([x for x in pool if x["_dt"].hour >= 21]) == 36
+
+    def test_single_source_bucket_fills_quota_span(self):
+        """白天单源独供：拿满每桶 36 名额（原固定单源 8 条上限已废除），且抽样覆盖桶首尾。"""
+        from datetime import datetime
+        rows = [self._item(9 + i // 100, i % 60, "新浪财经", i) for i in range(300)]
+        raw_count, pool, window = service._build_pool(rows, datetime(2026, 12, 30, 15, 0))
+        assert raw_count == 300 and len(pool) == 36
+        assert min(x["_dt"].hour for x in pool) == 9
+        assert max(x["_dt"].hour for x in pool) == 11
 
     def test_bucket_total_cap_round_robin(self):
         from datetime import datetime
@@ -593,7 +618,48 @@ class TestHourQuota:
         by_src = {}
         for x in pool:
             by_src[x["source"]] = by_src.get(x["source"], 0) + 1
-        assert len(by_src) == 6 and set(by_src.values()) == {6}  # 多源轮转公平
+        assert len(by_src) == 6 and set(by_src.values()) == {6}  # 多源均量时按占比均分
+
+    def _kw_item(self, hh, mm, i, hit):
+        kw = "AI 芯片算力" if hit else "原油库存"
+        return {"title": f"{kw}动态{hh}:{mm}-{i}", "source": "新浪财经",
+                "publish_time": f"2026-12-30 {hh:02d}:{mm:02d}:00",
+                "url": f"https://x.example.com/{hh}/{i}"}
+
+    def test_recall_prioritizes_ai_hits_within_bucket(self):
+        """白天桶 200 条泛稿 + 10 条 AI 命中稿：命中稿全部进候选（盲抽期望仅 ~1.8 条）。"""
+        from datetime import datetime
+        rows = [self._kw_item(9, i % 60, i, hit=(i % 20 == 0)) for i in range(200)]
+        raw_count, pool, window = service._build_pool(rows, datetime(2026, 12, 30, 15, 0))
+        assert len(pool) == 36
+        assert len([x for x in pool if "AI 芯片算力" in x["title"]]) == 10
+
+    def test_recall_ratio_caps_hit_priority(self):
+        from datetime import datetime
+        rows = [self._kw_item(14, i % 60, i, hit=(i < 100)) for i in range(150)]
+        raw_count, pool, window = service._build_pool(rows, datetime(2026, 12, 30, 15, 0))
+        hits = [x for x in pool if "AI 芯片算力" in x["title"]]
+        assert len(pool) == 36 and len(hits) == math.ceil(36 * 0.7)  # 26 条命中，余 10 条时间兜底
+
+    def test_agg_titles_filtered_narrowly(self):
+        """主池聚合 / 盘点标题进池前丢弃；「经济日报金观平」「交易日报8.5亿」等正常标题不误杀。"""
+        from datetime import datetime
+        assert collect.is_agg_title("12月30日东方财富财经晚报（附新闻联播）")
+        assert collect.is_agg_title("科创板晚报|奥来德拟2.48亿元收购")
+        assert collect.is_agg_title("12月30日增减持汇总")
+        assert collect.is_agg_title("12月30日隔夜要闻一览")
+        assert collect.is_agg_title("伊朗扩大海上管控范围| Plus日报")
+        assert collect.is_agg_title("今天《人民日报》头版的主要内容有：")
+        assert not collect.is_agg_title("经济日报金观平：做强先进制造业这个骨干")
+        assert not collect.is_agg_title("上个交易日报8.5亿美元，得标利率4.985%（11月25 日报4.708%）")
+        rows = [
+            {"title": "12月30日东方财富财经晚报（附新闻联播）", "source": "东方财富",
+             "publish_time": "2026-12-30 21:00:00", "url": "https://x.example.com/1"},
+            {"title": "工信部：加快国家算力枢纽建设", "source": "财联社",
+             "publish_time": "2026-12-30 10:00:00", "url": "https://x.example.com/2"},
+        ]
+        raw_count, pool, window = service._build_pool(rows, datetime(2026, 12, 30, 22, 30))
+        assert raw_count == 1 and [x["title"] for x in pool] == ["工信部：加快国家算力枢纽建设"]
 
 
 class TestRankScore:
