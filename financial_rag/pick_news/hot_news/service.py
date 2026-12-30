@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -29,26 +31,95 @@ _SLOT_META = [
 ]
 _NO_LLM_REASON = "未配置 LLM，热门四条只做 LLM 语义分类（不提供规则降级）；配置 LLM 后可点按钮重抓"
 _QUOTA_BUCKET_H = 3      # 时段桶宽：3 小时一桶（全天 8 桶）
-_QUOTA_PER_SOURCE = 8    # 单源单桶上限（桶内按时间均匀抽样）
-_QUOTA_PER_BUCKET = 36   # 单桶总上限（多源轮转取，保证源公平）
+_QUOTA_PER_BUCKET = 36   # 单桶总名额（桶内按源条数占比分配，每源保底 1 条）
+_RECALL_RATIO = 0.7      # 每源名额内最多 70% 优先给 AI/芯片召回词命中稿，余下按时间均匀兜底
+# 召回词只决定「哪些稿进 LLM 候选池」（召回阶段），语义判断仍全交 LLM 分类，不做规则降级
+_RECALL_KW = re.compile(
+    r"AI|人工智能|大模型|大语言|模型|芯片|半导体|晶圆|光刻|算力|智算|数据中心|"
+    r"GPU|英伟达|NVIDIA|台积电|寒武纪|昇腾|OpenAI|Anthropic|Gemini|Claude|GPT|"
+    r"机器人|智能体|自动驾驶|智驾|HBM|存储|服务器",
+    re.I,
+)
 
 
 def _even_sample(items: List[Dict], k: int) -> List[Dict]:
     """保持原顺序等距抽 k 条（覆盖该桶首尾时段）。"""
     n = len(items)
+    if k <= 0:
+        return []
     if n <= k:
         return list(items)
-    if k <= 1:
+    if k == 1:
         return [items[n // 2]]
     step = (n - 1) / (k - 1)
     return [items[int(round(i * step))] for i in range(k)]
 
 
-def _apply_hour_quota(items: List[Dict]) -> List[Dict]:
-    """时段配额：按 (日期, 3 小时) 分桶，桶内单源 ≤8（时间均匀抽样）+ 多源轮转取 ≤36。
+def _recall_hit(it: Dict) -> bool:
+    """标题 / 摘要前 120 字命中 AI/芯片/算力召回词"""
+    text = (it.get("title") or "") + " " + (it.get("content") or "")[:120]
+    return bool(_RECALL_KW.search(text))
 
-    防晚间高密度快讯（新浪 7x24 动辄小时级上百条）把上午 / 中午 / 凌晨稿挤出候选池，
-    同时把进 LLM 的候选总量压在 ~288 条以内（8 桶 × 36）。
+
+def _pick_source_items(items: List[Dict], k: int) -> List[Dict]:
+    """单源时段桶内选 k 条：召回词命中稿优先（最多 ceil(k×70%)，命中稿内时间均匀抽），
+    其余名额从非命中稿里时间均匀兜底（新事件仍有机会进 LLM），非命中稿不足才用剩余命中稿补满。"""
+    if k <= 0 or not items:
+        return []
+    ordered = sorted(items, key=lambda x: x["_dt"])
+    if len(ordered) <= k:
+        return ordered
+    hits = [x for x in ordered if _recall_hit(x)]
+    hit_ids = {id(x) for x in hits}
+    others = [x for x in ordered if id(x) not in hit_ids]
+    n_hit = min(len(hits), math.ceil(k * _RECALL_RATIO))
+    picked = _even_sample(hits, n_hit) if n_hit else []
+    need = k - len(picked)
+    if need > 0:
+        take_other = min(len(others), need)
+        picked.extend(_even_sample(others, take_other))
+        need -= take_other
+    if need > 0:  # 非命中稿不足：用剩余命中稿补满
+        picked_ids = {id(x) for x in picked}
+        picked.extend(_even_sample([x for x in hits if id(x) not in picked_ids], need))
+    return picked
+
+
+def _bucket_allocation(counts: Dict[str, int], quota: int) -> Dict[str, int]:
+    """桶内名额分配：总数 ≤ quota 全保留；否则按源条数占比最大余数法分配（每源保底 1）。"""
+    total = sum(counts.values())
+    if total <= quota:
+        return dict(counts)
+    if len(counts) >= quota:  # 源数 ≥ 名额：按条数降序各 1 条
+        top = sorted(counts, key=lambda s: (-counts[s], s))[:quota]
+        return {s: (1 if s in top else 0) for s in counts}
+    raw = {s: quota * n / total for s, n in counts.items()}
+    alloc = {s: min(counts[s], max(1, int(raw[s]))) for s in counts}
+    while sum(alloc.values()) > quota:  # 保底 1 导致超名额：从最大源削减
+        s_big = max(alloc, key=lambda s: (alloc[s], counts[s]))
+        alloc[s_big] -= 1
+    left = quota - sum(alloc.values())
+    order = sorted(counts, key=lambda s: (-(raw[s] - int(raw[s])), -counts[s], s))
+    while left > 0:
+        moved = False
+        for s in order:
+            if left <= 0:
+                break
+            if alloc[s] < counts[s]:
+                alloc[s] += 1
+                left -= 1
+                moved = True
+        if not moved:
+            break
+    return alloc
+
+
+def _apply_hour_quota(items: List[Dict]) -> List[Dict]:
+    """时段配额：按 (日期, 3 小时) 分桶，桶内名额（≤36）按源条数占比分配（每源保底 1），
+    各源名额内召回词命中稿优先召回（≤70% 名额），余下名额时间均匀抽样。
+
+    白天时段只有新浪快讯（全天量）独供，拿满 36 条/桶（与晚间多源同权占满桶名额），
+    防晚间多源高密度稿把上午 / 中午 / 凌晨稿挤出候选池；总量 ≤288（8 桶 × 36），LLM 预算可控。
     """
     buckets: Dict[Tuple, Dict[str, List[Dict]]] = {}
     for it in items:
@@ -58,18 +129,12 @@ def _apply_hour_quota(items: List[Dict]) -> List[Dict]:
         buckets.setdefault(key, {}).setdefault(src, []).append(it)
     out: List[Dict] = []
     for key in sorted(buckets):
-        queues = {
-            src: list(_even_sample(sorted(lst, key=lambda x: x["_dt"]), _QUOTA_PER_SOURCE))
-            for src, lst in buckets[key].items()
-        }
-        picked: List[Dict] = []
-        while len(picked) < _QUOTA_PER_BUCKET and any(queues.values()):
-            for src in sorted(queues):
-                if len(picked) >= _QUOTA_PER_BUCKET:
-                    break
-                if queues[src]:
-                    picked.append(queues[src].pop(0))
-        out.extend(picked)
+        bucket = buckets[key]
+        alloc = _bucket_allocation({s: len(v) for s, v in bucket.items()}, _QUOTA_PER_BUCKET)
+        for src, lst in bucket.items():
+            k = alloc.get(src, 0)
+            if k > 0:
+                out.extend(_pick_source_items(lst, k))
     # 只筛选不重排：保持输入顺序（主池在前、联网补充在后），下游聚类代表条不受源名排序影响
     pos = {id(it): i for i, it in enumerate(items)}
     out.sort(key=lambda x: pos[id(x)])
@@ -77,13 +142,14 @@ def _apply_hour_quota(items: List[Dict]) -> List[Dict]:
 
 
 def _build_pool(raw: List[Dict], now: datetime) -> Tuple[int, List[Dict], str]:
-    """时间解析 + UGC 结构性过滤 → 窗口选择 → 时段配额 → (raw_count, pool, window)。"""
+    """时间解析 + UGC/聚合标题结构性过滤 → 窗口选择 → 时段配额 → (raw_count, pool, window)。"""
     today = now.date()
     parsed: List[Dict] = []
     for it in raw:
         dt = parse_time(it.get("publish_time"))
         title = (it.get("title") or "").strip()
-        if not title or dt is None or collect.is_ugc_url(it.get("url") or ""):
+        if (not title or dt is None or collect.is_ugc_url(it.get("url") or "")
+                or collect.is_agg_title(title)):
             continue
         parsed.append({**it, "_dt": dt})
     today_items = [x for x in parsed if x["_dt"].date() == today]

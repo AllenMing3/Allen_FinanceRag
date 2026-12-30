@@ -60,6 +60,13 @@ _UGC_HOST_PATHS = (
 )
 # 聚合 / 滚动 / 早报类页面标题：不是单一事件，丢弃
 _AGG_TITLE_RE = re.compile(r"热点小时报|小时报|日报|早报|晚报|周报|汇总|一览|速递|播报|滚动|实时更新")
+# 主池快讯里的聚合 / 盘点标题（晚报 / 日报 / 汇总 / 一览 / 报纸头版）：上面的泛匹配会误杀
+# 「经济日报金观平：…」「交易日报8.5亿美元」等正常正文；主池用收紧版：日报类词只认标题
+# 结尾或括号 / 竖线前的聚合刊头
+_AGG_TITLE_RE_MAIN = re.compile(
+    r"热点小时报|Plus日报|汇总|一览|速递|头版"
+    r"|(?:早报|晚报|午报|日报|周报)(?:\s*[（(｜|]|\s*$)"
+)
 # 长串 0 的畸形链接（搜索结果里出现的伪造 / 占位 URL）
 _ZERO_RUN_RE = re.compile(r"0{8,}")
 _META_TAG_RE = re.compile(r"<meta\b[^>]*>", re.I)
@@ -106,6 +113,11 @@ def is_ugc_url(url: str) -> bool:
             if prefix == "/" or path.startswith(prefix):
                 return True
     return False
+
+
+def is_agg_title(title: str) -> bool:
+    """主池快讯标题是否聚合 / 盘点类（晚报、日报、汇总、一览、报纸头版等），不是单一事件"""
+    return bool(_AGG_TITLE_RE_MAIN.search(title or ""))
 
 
 def web_result_usable(url: str, title: str) -> bool:
