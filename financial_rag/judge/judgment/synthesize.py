@@ -14,7 +14,8 @@ import math
 import logging
 
 from financial_rag.shared.calibration import (
-    MAGNITUDE_SAMPLE_DISAGREE_U, MATERIALITY_CONF_SCORE, MATERIALITY_CONF_UNCERTAINTY,
+    MAGNITUDE_SAMPLE_DISAGREE_U, MARKET_TERM_OPPOSING_CAP_RATIO,
+    MATERIALITY_CONF_SCORE, MATERIALITY_CONF_UNCERTAINTY,
     SHORT_WINDOW_BASE_DAYS, TERMINAL_DEFAULT_DAYS, WINDOW_FACTOR_CAP,
     normalize_materiality_policy,
 )
@@ -168,6 +169,70 @@ def _view_elements_note(view: dict) -> str:
     if nums:
         parts.append("关键数字：" + "、".join(nums))
     return ("；" + "；".join(parts)) if parts else ""
+
+
+def _reference_impact(verdict: str, event_type: str, materiality: dict, uncertainty: float, *,
+                      grade: str = "", window_factor: float = 1.0, source_region: str = "",
+                      market_turnover: dict = None, sig_factor: float = 1.0):
+    """非重大但方向明确（bullish/bearish）→ 规则侧弱幅度参考（中间档，2026-12 用户拍板）。
+
+    与正式 star50_impact 的关系：复用同一套规则基线管线（强度×传导×grade×窗口系数 →
+    地域因子 → 低量折扣 → 信号折扣），不做 KB/LLM 融合、不叠市场项 g——口径是「事件项 α
+    的规则侧轻量参考」，仅供阅读（不建档、不入台账、不参与复盘统计）。
+    verdict 中性/缺失 → None（无方向承诺，不给区间）。
+    """
+    if verdict not in ("bullish", "bearish"):
+        return None
+    r = rule_magnitude(event_type, verdict, materiality, uncertainty,
+                       grade=grade, window_factor=window_factor)
+    rf = region_factor(source_region, verdict)
+    r = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, round(v * rf, 2))) for v in r]
+    if r[0] > r[1]:
+        r = [r[1], r[0]]
+    tf = turnover_factor(market_turnover)
+    if tf != 1.0:
+        r = [round(v * tf, 2) for v in r]
+        if r[0] > r[1]:
+            r = [r[1], r[0]]
+    if sig_factor != 1.0:
+        r = [round(v * sig_factor, 2) for v in r]
+        if r[0] > r[1]:
+            r = [r[1], r[0]]
+    return {
+        "direction": verdict,
+        "grade": grade or "",
+        "magnitude_pct": r,
+        "label": "非重大 · 弱幅度参考",
+        "note": ("非重大信息，不建档、不入台账、不参与复盘统计，仅供参考；"
+                 "规则侧轻量估算（强度×传导×grade×窗口系数×地域/低量/信号折扣），"
+                 "未做 LLM 融合、未叠市场项 g，非正式预测"),
+    }
+
+
+def _cap_opposing_market_term(g: float, verdict: str, alpha_range: list) -> tuple:
+    """方向保护（2026-12）：反向市场项封顶——反向 g 最多吃掉事件项近端（方向承诺侧）的
+    MARKET_TERM_OPPOSING_CAP_RATIO，保证总区间不翻向（bullish 下限恒正 / bearish 上限恒负）。
+
+    同向（g 与 verdict 同号）/ 中性 / g=0 / 区间非法 → 原样返回 (g, False) 不封顶；
+    近端取 alpha 的近零端（bullish=下限 / bearish=上限），封顶值向下截断（宁少不多，
+    避免四舍五入把近端吃穿）。返回 (applied_g, capped_bool)。
+    """
+    s = 1 if verdict == "bullish" else (-1 if verdict == "bearish" else 0)
+    if not s or not g or g * s >= 0:
+        return g, False
+    if not isinstance(alpha_range, (list, tuple)) or len(alpha_range) != 2:
+        return g, False
+    try:
+        near = abs(float(alpha_range[0] if s > 0 else alpha_range[1]))
+    except (TypeError, ValueError):
+        return g, False
+    if near <= 0:
+        return g, False
+    cap_abs = math.floor(near * MARKET_TERM_OPPOSING_CAP_RATIO * 100) / 100.0
+    if abs(g) <= cap_abs:
+        return g, False
+    return round(math.copysign(cap_abs, g), 2), True
+
 
 # ---------------------------------------------------------------------------
 # 总装：重大性 → 温度 → 置信度融合
@@ -412,16 +477,6 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "signal_discount_parts": [{"label": lb, "factor": k} for lb, k in sig_parts],
     }
 
-    if not materiality["is_material"]:
-        trace["magnitude"] = {
-            "skipped": True,
-            "reason": ("未达重大性硬门槛，不做幅度预测" if policy == "rule_only"
-                       else "LLM 未放行重大性（无独立视图或判未达重大），不做幅度预测"),
-        }
-        return {"materiality": materiality,
-                "star50_impact": None, "judgment_trace": trace,
-                "confidence_fused": confidence_label(conf_score)}
-
     # 不确定度（0~1）：重大性置信度低 + 无硬数据 + LLM 缺幅度或自评低置信 → 区间诚实放宽
     # KB 佐证弱由 kb_magnitude 单独校准，不在此重复计入
     if policy == "rule_only":
@@ -449,6 +504,28 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     terminal_days = max(1, terminal_days)
     window_factor = round(
         min(_WINDOW_FACTOR_CAP, math.sqrt(terminal_days / _SHORT_WINDOW_BASE_DAYS)), 3)
+
+    if not materiality["is_material"]:
+        # 中间档弱参考（2026-12 用户拍板）：非重大但方向明确 → 仍给规则侧弱幅度参考，
+        # 不整卡空白；口径「非重大·不建档不入台账·仅供参考」。star50_impact 仍为 None、
+        # skipped 仍为 True（正式幅度契约不变，不入台账）。
+        reference_impact = _reference_impact(
+            verdict, event_type, materiality, uncertainty,
+            grade=grade, window_factor=window_factor,
+            source_region=source_region, market_turnover=market_turnover,
+            sig_factor=sig_factor)
+        trace["magnitude"] = {
+            "skipped": True,
+            "reason": ("未达重大性硬门槛，不做幅度预测" if policy == "rule_only"
+                       else "LLM 未放行重大性（无独立视图或判未达重大），不做幅度预测"),
+        }
+        if reference_impact is not None:
+            trace["magnitude"]["reference"] = reference_impact
+        return {"materiality": materiality,
+                "star50_impact": None, "judgment_trace": trace,
+                "reference_impact": reference_impact,
+                "confidence_fused": confidence_label(conf_score)}
+
     r_range = rule_magnitude(event_type, verdict, materiality, uncertainty, grade=grade,
                              window_factor=window_factor)
     k_range = kb_magnitude(r_range, kb_support)
@@ -481,21 +558,33 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     # 幅度可归因分解（2026-12）：事件项 α（上面融合结果）+ 市场项 g（建档时行情档位），
     # 加法而非乘法：不同来源各占一项，残差可观测、系数可被台账分桶校准；
     # 与超额裁决口径对齐——裁决侧超额取事件项 α 对照，总幅度含市场项 g。
-    # 缺省/行情不足（mock/unknown）→ g=0，旧行为逐字节不变。
+    # 方向保护（2026-12）：g 与 verdict 相反时封顶（见 _cap_opposing_market_term）——
+    # bullish 下限恒正 / bearish 上限恒负，总区间不翻向（跌市里利好不再被拉成负幅度）；
+    # 同向 / 中性不封顶，缺省/行情不足（mock/unknown）→ g=0，旧行为逐字节不变。
     alpha_range = list(fused)
     mkt = market_term(market_regime)
     g = mkt["pct"]
-    if g:
-        fused = [round(v + g, 2) for v in fused]
+    g_applied, g_capped = _cap_opposing_market_term(g, verdict, alpha_range)
+    if g_applied:
+        fused = [round(v + g_applied, 2) for v in fused]
         fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
         if fused[0] > fused[1]:
             fused = [fused[1], fused[0]]
     if mkt["available"]:
-        mkt_note = (
-            f"可归因分解：事件项 α {alpha_range} + 市场项 g {g:+.2f}%"
-            f"（行情档位 {mkt['regime']}，近 20 交易日 {mkt['change_pct']:+.2f}%"
-            f" × 系数 {mkt['coefficient']:g} 截 ±{mkt['cap_pct']:g}%）= 合计 {fused}；"
-            "加法分解（非乘法），经验初值、非实测，待台账 by_regime 分桶战绩校准；")
+        if g_capped:
+            mkt_note = (
+                f"可归因分解：事件项 α {alpha_range} + 市场项 g {g:+.2f}%"
+                f"（与研判方向相反 → 方向保护封顶为 {g_applied:+.2f}%：反向 g 最多吃掉事件项"
+                f"近端方向承诺的 {MARKET_TERM_OPPOSING_CAP_RATIO:.0%}，总区间不翻向；"
+                f"行情档位 {mkt['regime']}，近 20 交易日 {mkt['change_pct']:+.2f}%"
+                f" × 系数 {mkt['coefficient']:g} 截 ±{mkt['cap_pct']:g}%）= 合计 {fused}；"
+                "加法分解（非乘法），经验初值、非实测，待台账 by_regime 分桶战绩校准；")
+        else:
+            mkt_note = (
+                f"可归因分解：事件项 α {alpha_range} + 市场项 g {g:+.2f}%"
+                f"（行情档位 {mkt['regime']}，近 20 交易日 {mkt['change_pct']:+.2f}%"
+                f" × 系数 {mkt['coefficient']:g} 截 ±{mkt['cap_pct']:g}%）= 合计 {fused}；"
+                "加法分解（非乘法），经验初值、非实测，待台账 by_regime 分桶战绩校准；")
     elif market_regime is not None:
         mkt_note = "市场项 g 缺席（行情分档不可用或数据不足）→ 幅度仅事件项 α；"
     else:
@@ -533,7 +622,11 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
                       if sig_factor > round(prod, 3) else "")
         fuse_parts.append(
             f"乘信号折扣 {sig_factor:g}（{'×'.join(f'{label} {k:g}' for label, k in sig_parts)}{floor_note}）")
-    if g:
+    if g_capped:
+        fuse_parts.append(
+            f"市场项 g 原 {g:+.2f}% 与研判方向相反 → 方向保护封顶为 {g_applied:+.2f}%"
+            f"（反向 g 最多吃掉事件项近端方向承诺的 {MARKET_TERM_OPPOSING_CAP_RATIO:.0%}，总区间不翻向）")
+    elif g:
         fuse_parts.append(f"叠加市场项 g {g:+.2f}%")
     fuse_head = f"系统最终定档 {fused[0]:g}%~{fused[1]:g}%：" + "，".join(fuse_parts)
     basis = f"{fuse_head}。" + (f"LLM 依据：{llm_basis}" if llm_basis else "LLM 未给幅度依据")
@@ -555,7 +648,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "magnitude_pct": fused,
         "decomposition": {
             "event_pct": alpha_range,
-            "market_pct": g,
+            "market_pct": g_applied,
+            "market_raw_pct": g,
+            "market_capped": g_capped,
             "total_pct": fused,
             "regime": mkt["regime"],
             "regime_change_pct": mkt["change_pct"],
@@ -603,7 +698,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "skipped": False, "rule_range": r_range, "kb_range": k_range,
         "llm_range": l_range, "self_range": self_range, "fused_range": fused,
         "alpha_range": alpha_range,
-        "market_term": g,
+        "market_term": g_applied,
+        "market_term_raw": g,
+        "market_term_capped": g_capped,
         "market_regime": mkt["regime"],
         "market_change_pct": mkt["change_pct"],
         "market_available": mkt["available"],

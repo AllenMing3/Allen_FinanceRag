@@ -21,7 +21,7 @@ FinRAG 是面向中国 AI / 科技板块的金融研判工作台，围绕一条�
 - **终局结算窗** `fermentation`：固定 30 自然日（缺失补默认 30）。
 - **过程观察窗** `verification`：trading 3–10 交易日，只看即时定价，**不计对错、不做幅度对照**。
 - **幅度**：经验基线 × 强度 × 影响面传导 × grade 乘数 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`；经验设定、非实测，明示在 `magnitude_basis`。LLM 幅度区间多次取样（2026-12）：主样本 + `MAGNITUDE_SAMPLE_EXTRA=2` 次轻量复核（temperature 0.5），`aggregate_magnitude_samples` 中位数聚合（主样本非法时复核样本作 retry 补位）；高分歧（`spread ≥ 0.6`）→ 远端不确定度上调至 `MAGNITUDE_SAMPLE_DISAGREE_U=0.6`（近端不动）；取样明细落 `star50_impact.magnitude_sampling` 与 `assessment_stats.magnitude_sampling`。
-- **可归因分解**：事件项 α（上面融合结果）+ 市场项 g（`clip(0.3 × 近20交易日涨跌%, ±4%)`，缺省 / 行情不足为 0，加法非乘法），落 `star50_impact.decomposition` 与 `judgment_trace.magnitude`。
+- **可归因分解**：事件项 α（上面融合结果）+ 市场项 g（`clip(0.3 × 近20交易日涨跌%, ±4%)`，缺省 / 行情不足为 0，加法非乘法），落 `star50_impact.decomposition` 与 `judgment_trace.magnitude`。**方向保护（2026-12）**：g 与研判方向相反时封顶——反向 g 最多吃掉事件项近端（方向承诺侧，bullish=下限 / bearish=上限）的 70%（`MARKET_TERM_OPPOSING_CAP_RATIO=0.7`，向下截断），总区间不翻向；同向 / 中性不封顶。`decomposition.market_pct` 与 `judgment_trace.magnitude.market_term` 是生效（封顶后）g，原始 g 与是否封顶落 `market_raw_pct` / `market_capped`（trace 同步 `market_term_raw` / `market_term_capped`）。
 - **信号折扣**（`news_meta`）：旧闻重炒 ×0.6、传闻 ×0.5、匿名信源 ×0.6、对冲式投放 mild ×0.85 / strong ×0.6（下底 0.3），只作用于事件项 α 与置信度，不翻转方向；同事件旧闻重炒沿用最早起窗日。
 - **地域 / 量能因子**：内地新闻整体折价（`domestic 0.8`，利好再 ×0.65）、国际 1.1；长期低量环境（近 5 交易日两市成交额均额较此前 20 日基线低于 −10%）×0.85，并在操作节奏卡 / 结论卡 / prompt 背景给出「交易价值偏低，持仓保持谨慎」警示（mock / 缺席不触发）；均为经验初值、待分桶校准。
 - **建议仓位（单点规则 `judge/judgment/position.py`）**：止损 `max(5%, 1.5×ATR(14)%)`（封顶 15%，真实 feed high/low/close；不足缺省固定 5%）；基础仓位 = 单笔风险预算 3.5% ÷ 止损幅度（止损 5% 时恰为 70% 全仓上限），再受 `70% × 强度 × 置信度` 软上限约束；修正：长期低量 ×0.7、量价定性谨慎标签（缩量反弹 / 放量滞涨 / 放量杀跌）×0.8、利好追高位（距 MA20 ≥ +8%，或 20 日区间位置 ≥ 90% 且距 MA20 ≥ +3%）×0.8；硬封顶单边下跌 25%；取整 5%、下限 10%。mock / 数据缺席诚实降级回退固定 5% 止损与强度 × 置信度口径。结果随研判返回 `position_plan` 并建档落台账快照，前端直接消费（旧条目回退旧公式）。
@@ -175,7 +175,7 @@ analysis_router.api_analyze_news
 |------|------|
 | `verdict` / `verdict_grade` | 方向（bullish / bearish / neutral）与强度（major / moderate / minor） |
 | `materiality_view` | LLM 独立重大性语义视图：`is_material` / `confidence` / `impact_scope` / `basis` / `key_terms` / `key_numbers` |
-| `star50_impact` | `magnitude_pct`（总幅度 α+g）/ `decomposition`（event_pct / market_pct / total_pct）/ `basis` / `transmission` / `horizon_days` / `horizon_type` / `magnitude_sampling`（多次取样：n / samples / spread / high_disagreement） |
+| `star50_impact` | `magnitude_pct`（总幅度 α+g）/ `decomposition`（event_pct / market_pct（生效 g）/ market_raw_pct / market_capped / total_pct）/ `basis` / `transmission` / `horizon_days` / `horizon_type` / `magnitude_sampling`（多次取样：n / samples / spread / high_disagreement） |
 | `verification` / `fermentation` | 过程观察窗 / 终局结算窗（horizon_days / horizon_type / criteria / source） |
 | `next_node` | `dimension` / `in_days` / `horizon_type` / `event` / `criteria` / `basis` / `evidence`，或 `null` |
 | `key_signals` / `impact` / `risks` / `watch_next` | 关键信号 / 四维影响（industry / company / tech / market）/ 风险 / 观察点 |
@@ -186,7 +186,7 @@ analysis_router.api_analyze_news
 
 `pick_news/hot_news/`（包：`schema` 单一源 / `collect` / `cluster` / `classify` / `score` / `service`）生成当天「AI / 芯片方向 × 国内 / 国际 × 利好 / 利空」2×2 候选（每槽 1 条）：
 
-- **数据源**：主池并发抓取新浪 7×24 / 金十 / 财联社电报 / 华尔街见闻 / 新浪滚动 / 东财搜索 / AI 垂媒 RSS（`rss_fetcher`）；其中新浪 7×24 与新浪滚动波次并发翻页到今日 0 点（覆盖凌晨 / 上午 / 中午稿），建池时按 3 小时时段配额（全天 8 桶；单源单桶 ≤8 条时间均匀抽样，桶内多源轮转取 ≤36，总量 ≤288 条），防晚间高密度快讯挤掉白天稿；补充为 LLM 联网搜索（模型不支持联网时自动跳过），只收 `time_verified=True` 的当天稿，主池为空才整体回退。过滤黑名单站点、UGC / 自媒体 / 聚合域名与聚合页标题，同链 / 同题去重；缓存 10 分钟，`?refresh=1` 强制重抓。
+- **数据源**：主池并发抓取新浪 7×24 / 金十 / 财联社电报 / 华尔街见闻 / 新浪滚动 / 东财搜索 / AI 垂媒 RSS（`rss_fetcher`）；其中新浪 7×24 与新浪滚动波次并发翻页到今日 0 点（覆盖凌晨 / 上午 / 中午稿），建池时按 3 小时时段配额（全天 8 桶；每桶 ≤36 名额按源条数占比分配、每源保底 1；源名额内 AI/芯片召回词命中稿优先占 ≤70%（召回词只决定哪些稿进 LLM 候选，不做语义判断），余下名额时间均匀兜底；总量 ≤288 条；白天只有新浪快讯独供时独得整桶 36 条），防晚间多源高密度快讯挤掉白天稿；主池与联网搜索都过滤黑名单站点、UGC / 自媒体 / 聚合域名与聚合 / 盘点标题（晚报 / 日报 / 汇总 / 一览 / 报纸头版等非单一事件标题），同链 / 同题去重；补充为 LLM 联网搜索（模型不支持联网时自动跳过），只收 `time_verified=True` 的当天稿，主池为空才整体回退；缓存 10 分钟，`?refresh=1` 强制重抓。
 - **筛选**：当天优先（不足回退近 24 小时并标注 `window`）；盘面表现类（盘面播报 / 指数与个股涨跌 / 资金流向等无产业增量）由 LLM 分类 schema 字段 `is_market_action` 硬过滤（语义全交 LLM，无正则层）；同事件按标题 bigram 聚类，同一事件最多占 1 槽。
 - **分类**：候选聚类交 LLM 语义判断 AI 方向 / 盘面表现 / 方向 / 地域 / 情绪强度 / 置信度 / 关键要素 / `event` 事件归并名（字段表与枚举是 `hot_news/schema.py` 单一源，prompt 契约测试对照锁定）；细分类每批独立采样 3 次（temperature 0.5）后逐字段投票聚合——多数票（is_ai / is_market_action / region / sentiment / confidence / recycled / event）、strength 中位数、terms / categories 频次并集，平票取保守侧（sentiment 平票归 neutral 进灰区）；单次失败只少一票，全失败该批无分类结果（候选不占槽，不提供规则词典降级）。候选 >40 条时先粗筛再完整分类（粗筛失败保留整批，宁多勿漏）；跨境事件按更直接受影响一方归地域。占槽项与灰区项均带 12 类内容标签 `categories`；取样一致度透出：item `sampling_votes`（x/y）、`heat_why`「N 次取样 x/y 一致」、响应顶层 `llm_sampling`。
 - **灰区出口**：LLM 判 `neutral` 或 `confidence=low` 的候选不占 4 槽，进响应 `gray` 列表透出供审计；宁空槽不塞假判。

@@ -319,6 +319,8 @@ def analyze_news_text(
         # 建档时行情分档（2026-12-14）：随台账落盘，供下跌仓位封顶与分行情战绩统计
         "market_regime": regime_state.get("regime", "unknown"),
         "star50_impact": judged["star50_impact"],
+        # 非重大弱参考（2026-12）：非重大但方向明确时的规则侧弱幅度参考（不建档不入台账，仅供参考）
+        "reference_impact": judged.get("reference_impact"),
         "judgment_trace": judged["judgment_trace"],
         "next_node": structured.get("next_node"),
         # 概率输出层（2026-12 P0）：p_hit/p_big_move，随台账落盘做 Brier 与可靠性分箱

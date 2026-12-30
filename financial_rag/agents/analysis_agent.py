@@ -240,6 +240,8 @@ class AnalysisAgent(BaseAgent):
                 # 自研评判机制：重大性 / 科创50 温度 / 融合明细 / 下一个节点
                 "materiality": result.get("materiality"),
                 "star50_impact": result.get("star50_impact"),
+                # 非重大弱参考（2026-12）：与直调路径同形透传（非重大但方向明确时给弱幅度参考）
+                "reference_impact": result.get("reference_impact"),
                 "judgment_trace": result.get("judgment_trace"),
                 "next_node": result.get("next_node"),
                 # 同类基率（台账实证统计）：结果页「同类事件胜率」卡展示，样本不足时如实标注

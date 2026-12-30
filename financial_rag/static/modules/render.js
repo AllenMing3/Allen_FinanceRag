@@ -69,10 +69,14 @@ export function star50Decomposition(imp) {
   const chg = d.regime_change_pct == null ? NaN : Number(d.regime_change_pct);
   const tot = Array.isArray(d.total_pct) && d.total_pct.length === 2
     ? d.total_pct.map(Number) : null;
+  // 方向保护封顶（2026-12）：g 与研判方向相反被封顶时 market_pct 是生效值，原值在 market_raw_pct；
+  // 旧条目无 market_capped → 视为未封顶，行为不变。
+  const raw = d.market_raw_pct == null ? NaN : Number(d.market_raw_pct);
+  const capped = d.market_capped === true && Number.isFinite(raw);
   return {
     eventText: `${e0.toFixed(2)}% ~ ${e1.toFixed(2)}%`,
     marketPct: g,
-    marketText: signed(g) + '%',
+    marketText: capped ? `${signed(raw)}%（方向保护封顶为 ${signed(g)}%）` : signed(g) + '%',
     regime: d.regime || 'unknown',
     regimeText: DECOMP_REGIME_LABELS[d.regime] || d.regime || '未知',
     changeText: Number.isFinite(chg) ? signed(chg) + '%' : '',

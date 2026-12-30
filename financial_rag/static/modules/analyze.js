@@ -772,15 +772,20 @@ export const AnalyzePanel = {
     <!-- ══ 新闻解读结果 ══ -->
     <div v-if="newsResult" id="az-result-anchor" class="az-result">
 
-      <!-- 非重大信息（拦截侧）：不参与结论卡片渲染，只告知拦截原因 -->
+      <!-- 非重大信息（拦截侧）：不渲染正式结论卡；方向明确时给弱幅度参考；拦截原因保留 -->
       <div v-if="isMinor(newsResult)" class="az-hero az-hero-single" style="border-color:var(--border);background:var(--surface)">
         <div class="az-hero-main">
           <div class="az-verdict-row">
             <span class="az-chip" style="color:var(--text3)">非重大信息</span>
+            <verdict-badge v-if="newsResult.reference_impact" class="az-ref-badge" :value="newsResult.reference_impact.direction" :grade="newsResult.reference_impact.grade || ''"></verdict-badge>
             <span v-if="newsResult.materiality.event_label" class="az-chip" style="color:var(--accent)">{{ newsResult.materiality.event_label }}</span>
             <span class="az-chip" style="color:var(--text3)"><template v-if="newsResult.materiality.score != null">影响力 {{ newsResult.materiality.score }}/{{ newsResult.materiality.threshold }}</template><template v-else>重大性置信 {{ newsResult.materiality.confidence || '—' }}<template v-if="newsResult.materiality.impact_scope"> · {{ MAT_SCOPE_LABELS[newsResult.materiality.impact_scope] || newsResult.materiality.impact_scope }}</template></template></span>
           </div>
-          <div class="az-minor-note">影响力未达重大门槛 → 不参与结论卡片与幅度预测（小新闻不进复盘台账，不消耗研判与复盘统计）；已记入底部「拦截观察」，到期用科创50真实行情检验是否误杀</div>
+          <template v-if="newsResult.reference_impact">
+            <div class="az-ref-mag" :style="{ color: dirColor(newsResult.reference_impact.direction) }">弱幅度参考 {{ fmtRange(newsResult.reference_impact.magnitude_pct) }}<span class="az-chip" style="color:var(--text3);margin-left:10px;vertical-align:middle">非重大 · 不建档不入台账 · 仅供参考</span></div>
+            <div class="az-mag-sub">规则侧轻量估算（强度×传导×grade×窗口系数 × 地域/低量/信号折扣），未做 LLM 融合、未叠市场项 g，非正式预测</div>
+          </template>
+          <div class="az-minor-note"><template v-if="newsResult.reference_impact">影响力未达重大门槛 → 不进入正式结论卡与建档（小新闻不进复盘台账，不消耗研判与复盘统计），上方仅为方向性弱参考；已记入底部「拦截观察」，到期用科创50真实行情检验是否误杀</template><template v-else>影响力未达重大门槛 → 不参与结论卡片与幅度预测（小新闻不进复盘台账，不消耗研判与复盘统计）；已记入底部「拦截观察」，到期用科创50真实行情检验是否误杀</template></div>
           <div v-if="((newsResult.materiality || {}).reasons || []).length" class="az-block" style="margin-bottom:0">
             <div class="az-block-title">🚦 拦截原因</div>
             <div v-for="(r, i) in newsResult.materiality.reasons" :key="i" class="az-watch-item">• {{ r }}</div>

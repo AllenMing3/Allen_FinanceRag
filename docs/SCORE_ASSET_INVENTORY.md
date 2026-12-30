@@ -1,3 +1,4 @@
+-
 # 评分资产归属盘点（Score Asset Inventory）
 
 > 目的：把现有的「分数 / 评分标准 / 置信信号 / 口径数字 / 台账统计」逐项归位，作为
@@ -98,7 +99,7 @@ L1 输入也会进 L2 的对账样本（如 probability → Brier）。
 | 幅度融合 | `MAGNITUDE_CAP=20.0`、`W_KB=0.2`、`W_SELF=0.8`、`W_RULE_IN_SELF=0.5`、`LOW_CONF_RULE_IN_SELF=0.7`、`LOW_CONF_LLM_U=0.6` | L2 | 经验值；`by_means.confidence` 样本后校准 |
 | 强度 / 地域 / 低量 / 信号乘数 | `GRADE_MAG_FACTOR={major:2.0, moderate:1.0, minor:0.55}`、`REGION_MAG_FACTOR={domestic:0.8, international:1.1}`、`DOMESTIC_BULLISH_FACTOR=0.65`、`LOW_TURNOVER_FACTOR=0.85`（长期低量判定：`TURNOVER_SUSTAINED_DAYS=5`、`TURNOVER_BASELINE_DAYS=20`、`TURNOVER_BASELINE_MIN_DAYS=10`，较基线低 `-TURNOVER_TREND_THRESHOLD_PCT`%，利好利空对称） | L2 | 经验值；`by_region` / 低量分桶样本后校准 |
 | 窗口 | `SHORT_WINDOW_BASE_DAYS=7.0`、`WINDOW_FACTOR_CAP=3.0`、`TERMINAL_DEFAULT_DAYS=30` | L2 | 30 天已由用户拍板；窗口系数经验值 |
-| 市场项 g(y) | `MARKET_TERM_COEF=0.3`、`MARKET_TERM_CAP_PCT=4.0` | L2 | 经验值；`by_regime` 样本后校准 |
+| 市场项 g(y) | `MARKET_TERM_COEF=0.3`、`MARKET_TERM_CAP_PCT=4.0`、`MARKET_TERM_OPPOSING_CAP_RATIO=0.7`（方向保护：反向 g 封顶为吃掉事件项近端≤70%，总区间不翻向） | L2 | 经验值；`by_regime` 样本后校准 |
 
 #### 3.3.2 尚未收拢到 calibration 的散落口径（同为 L2，待登记）
 

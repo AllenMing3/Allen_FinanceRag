@@ -498,8 +498,11 @@ def _fetch_index_ref(entry: dict, index_code: str = "000688.SH", phase: str = "r
                      f"（{benchmark['change_pct']:+.2f}%），与原始口径分列不混算")
             dec = (entry.get("star50_impact") or {}).get("decomposition")
             if isinstance(dec, dict) and dec.get("market_pct") is not None:
+                g_txt = f"{float(dec.get('market_pct')):+.2f}%"
+                if dec.get("market_capped") and dec.get("market_raw_pct") is not None:
+                    g_txt += f"（方向保护封顶，原 {float(dec.get('market_raw_pct')):+.2f}%）"
                 note += (f"；超额对照取事件项 α {dec.get('event_pct')}，"
-                         f"市场项 g {float(dec.get('market_pct')):+.2f}% 单列不混算")
+                         f"市场项 g {g_txt} 单列不混算")
         else:
             note += "；基准行情未覆盖该窗，超额口径缺席（只看原始口径，不给假超额）"
     if source == "mock":

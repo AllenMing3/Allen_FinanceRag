@@ -266,11 +266,19 @@
   margin-bottom: 12px;
 }
 .az-hero .verdict-badge { font-size: var(--fs-5); padding: 7px 26px; }
+.az-hero .verdict-badge.az-ref-badge { font-size: var(--fs-3); padding: 4px 16px; }
 .az-mag {
   font-size: 34px;
   font-weight: 800;
   letter-spacing: -.6px;
   line-height: 1.2;
+}
+.az-ref-mag {
+  font-size: var(--fs-5);
+  font-weight: 700;
+  letter-spacing: -.2px;
+  line-height: 1.4;
+  margin-bottom: 4px;
 }
 .az-mag-sub { font-size: var(--fs-2); color: var(--text2); margin-top: 6px; }
 .az-mag-sub code { color: var(--text3); }

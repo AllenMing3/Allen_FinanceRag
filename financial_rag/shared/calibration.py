@@ -111,6 +111,10 @@ MAGNITUDE_SAMPLE_DISAGREE_U = 0.6
 # 经验初值、非实测；后续用台账 by_regime 分桶战绩校准。
 MARKET_TERM_COEF = 0.3
 MARKET_TERM_CAP_PCT = 4.0
+# 方向保护（2026-12）：g 与研判方向相反时封顶——反向 g 最多吃掉事件项近端（方向承诺侧，
+# bullish=下限 / bearish=上限）的比例；总区间不翻向（避免 bullish 研判在跌市被 g 拉成负幅度）。
+# 同向 / 中性不封顶；封顶值向下截断（宁少不多）；经验初值、待台账校准。
+MARKET_TERM_OPPOSING_CAP_RATIO = 0.7
 
 # ---- 重大性判决策略 ----
 # llm_primary(默认): LLM 独立重大性视图主导（2026-12 用户拍板「堵不如疏」彻底拆墙：分类/语境/

@@ -210,6 +210,8 @@ def _run_analysis_via_agent_chain(intent: str, raw_input: str, metadata: dict, p
         # 自研评判机制（新闻通路）：重大性 / 科创50 温度 / 50-50 融合明细 / 下一个节点
         "materiality": data.get("materiality"),
         "star50_impact": data.get("star50_impact"),
+        # 非重大弱参考（2026-12）：非重大但方向明确时的规则侧弱幅度参考
+        "reference_impact": data.get("reference_impact"),
         "judgment_trace": data.get("judgment_trace"),
         "next_node": data.get("next_node"),
         # 同类基率（台账实证全量统计）：结果页「同类事件胜率」卡展示（此前 agent 链丢字段）
