@@ -14,7 +14,7 @@ import math
 import logging
 
 from financial_rag.shared.calibration import (
-    MATERIALITY_CONF_SCORE, MATERIALITY_CONF_UNCERTAINTY,
+    MAGNITUDE_SAMPLE_DISAGREE_U, MATERIALITY_CONF_SCORE, MATERIALITY_CONF_UNCERTAINTY,
     SHORT_WINDOW_BASE_DAYS, TERMINAL_DEFAULT_DAYS, WINDOW_FACTOR_CAP,
     normalize_materiality_policy,
 )
@@ -357,6 +357,12 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     raw_llm = (structured.get("star50_impact") or {}).get("magnitude_pct") \
         if isinstance(structured.get("star50_impact"), dict) else None
     l_range, mag_warns = normalize_llm_magnitude(raw_llm, verdict)
+    # 多次取样聚合 meta（2026-12）：n≥2 → 幅度为多样本中位数；分歧大 → 远端不确定度上调
+    sampling = (structured.get("star50_impact") or {}).get("magnitude_sampling") \
+        if isinstance(structured.get("star50_impact"), dict) else None
+    if not isinstance(sampling, dict):
+        sampling = None
+    high_disagreement = bool(sampling and sampling.get("high_disagreement"))
     # 信息时效/来源信号折扣（2026-12）：旧闻重炒/传闻/匿名信源 → 事件项幅度与置信度打折；
     # 缺 news_meta → 1.0 旧行为不变
     news_meta = structured.get("news_meta") if isinstance(structured.get("news_meta"), dict) else None
@@ -427,6 +433,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         margin_u = MATERIALITY_CONF_UNCERTAINTY.get(materiality.get("confidence"), 0.5)
         quant_u = 0.0 if materiality.get("key_numbers") else 1.0
     llm_u = 1.0 if l_range is None else (LOW_CONF_LLM_U if low_conf else 0.0)
+    # 多次取样分歧大（2026-12）：与低置信同机制远端放宽（近端 0.65c 不动）
+    if high_disagreement and l_range is not None:
+        llm_u = max(llm_u, MAGNITUDE_SAMPLE_DISAGREE_U)
     uncertainty = round(0.5 * margin_u + 0.2 * quant_u + 0.3 * llm_u, 3)
 
     grade = structured.get("verdict_grade") or ""
@@ -500,13 +509,18 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     # 最终依据与最终数字对齐（2026-12）：LLM basis 解释的是它自己那档区间，融合/地域/市场项
     # 改写后的终局数字必须在 basis 里显式定档，否则用户看到“数字是 A、依据解释的是 B”两张皮；
     # LLM 原文依据完整保留在 llm_basis 字段与下面的 basis 后半句。
+    sampling_note = ""
+    if sampling and (sampling.get("n") or 0) >= 2:
+        sampling_note = f"，{sampling['n']} 次独立取样中位数（spread={(sampling.get('spread') or 0):g}）"
     fuse_parts = []
     if l_range is not None:
         fuse_parts.append(
-            f"LLM 原始估计 {l_range[0]:g}%~{l_range[1]:g}% 与规则侧 {r_range[0]:g}%~{r_range[1]:g}% "
+            f"LLM 原始估计 {l_range[0]:g}%~{l_range[1]:g}%{sampling_note} 与规则侧 {r_range[0]:g}%~{r_range[1]:g}% "
             f"按 LLM/规则 {1 - w_rule_self:.0%}/{w_rule_self:.0%} 融合")
     else:
         fuse_parts.append(f"LLM 未给幅度区间，按规则侧 {r_range[0]:g}%~{r_range[1]:g}% 兜底")
+    if high_disagreement and l_range is not None:
+        fuse_parts.append("多次取样分歧大 → 远端不确定度上调")
     if rf != 1.0:
         fuse_parts.append(f"乘地域因子 {rf:g}")
     if tf != 1.0:
@@ -560,7 +574,11 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
             f"经验基线×强度×影响面分档×grade乘数({grade_factor})（规则侧 {r_range}）经 KB 佐证校准（{k_range}），"
             f"与 LLM 预期（{l_range if l_range else '缺失，仅用规则侧'}）按 {w_kb:.0%}/{w_self:.0%} 融合"
             + ("（KB 零命中弃权：不校准、不占权重）" if kb_abstain else "")
-            + (f"（LLM 自评低置信：侧内权重降至 {1 - w_rule_self:.0%}，没把握少占话语权）" if low_conf else "") + "；"
+            + (f"（LLM 自评低置信：侧内权重降至 {1 - w_rule_self:.0%}，没把握少占话语权）" if low_conf else "")
+            + (f"（LLM 幅度为 {sampling['n']} 次独立取样中位数，spread={(sampling.get('spread') or 0):g}）"
+               if sampling and (sampling.get("n") or 0) >= 2 else "")
+            + ("（多次取样分歧大 → 远端不确定度上调）"
+               if high_disagreement and l_range is not None else "") + "；"
             f"方向性区间非对称：下限承诺方向、上限随不确定度放宽（u={uncertainty}：重大性裕度/硬数据/LLM 幅度缺失或低置信）；"
             f"终局累计口径：短期规则基线 × 窗口系数 {window_factor}"
             f"（sqrt(终局 {terminal_days} 自然日/{_SHORT_WINDOW_BASE_DAYS:g})，封顶 {_WINDOW_FACTOR_CAP:g}；经验设定、非实测）；"
@@ -578,6 +596,9 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         ),
         "warnings": mag_warns,
     }
+    # 多次取样明细随 impact 透出（2026-12 开诚布公：三次取样各自区间 + 中位数综合结果）
+    if sampling is not None:
+        impact["magnitude_sampling"] = sampling
     trace["magnitude"] = {
         "skipped": False, "rule_range": r_range, "kb_range": k_range,
         "llm_range": l_range, "self_range": self_range, "fused_range": fused,
@@ -603,6 +624,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "kb_factor": round(0.6 + 0.6 * (kb_support["score"] / 100.0), 4),
         "uncertainty": uncertainty,
         "low_conf_adjusted": low_conf,
+        "llm_range_sampling": sampling,
+        "high_disagreement_adjusted": bool(high_disagreement and l_range is not None),
         "news_meta": news_meta,
         "signal_discount": sig_factor,
         "degraded": degraded, "warnings": mag_warns,

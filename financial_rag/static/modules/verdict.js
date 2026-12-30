@@ -12,7 +12,7 @@
 // 🗑 废弃写入台账 deprecated 标记（保留原记录，不计入任何统计、不自动裁断、不注入分析，「已废弃」里可恢复）。
 import { api, apiGet, apiDelete } from './api.js';
 import { store, toast } from './store.js';
-import { star50Magnitude, star50Decomposition } from './render.js';
+import { star50Magnitude, star50Decomposition, star50Sampling } from './render.js';
 
 const { ref, reactive, computed, watch, onActivated, nextTick } = Vue;
 
@@ -497,6 +497,8 @@ export const VerdictPanel = {
     const fmtRange = (r) => Array.isArray(r) && r.length === 2 ? r[0] + '% ~ ' + r[1] + '%' : '缺失';
     // 幅度可归因分解（2026-12）：事件项 α + 市场项 g；旧条目无 decomposition 返回 null（不补造）
     const decompOf = (e) => star50Decomposition(e && e.star50_impact);
+    // 多次取样明细（2026-12 开诚布公）：各次独立取样区间 + 中位数综合结果；旧条目无字段返回 null
+    const samplingOf = (e) => star50Sampling(e && e.star50_impact);
 
     // ── 列表瘦身：卡片默认只显一行摘要，点开才看详情 ──
     const cardOpen = reactive({});
@@ -629,7 +631,7 @@ export const VerdictPanel = {
       isIndexRef, winComplete, fmtPct, unlinkedCount, showChainHint, linkedIds,
       statGroups, termStat, legacyStat, hitRateOf, rateSubOf,
       magStatOf, calibOf, hasMagOf, hasCalibOf, fmt2, pct, brierHint, biasText,
-      MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange, decompOf,
+      MEANS_DIMS, meansRows, bucketLabel, milestoneRows, traceOf, traceWeights, fmtRange, decompOf, samplingOf,
       regionRows, regionLabel, regimeRows, regimeLabel, volumeRows, volumeLabel,
       positionRows, positionLabel, TREND_VIEW_LABELS,
       FILTERS, STATUS_MAP, MARKET_MAP, MAT_SCOPE_MAP, CHAIN_MAP,
@@ -1166,6 +1168,9 @@ export const VerdictPanel = {
           </div>
           <div v-if="decompOf(e)" class="vd-price-detail">
             幅度可归因分解：事件项 α {{ decompOf(e).eventText }} ＋ 市场项 g {{ decompOf(e).marketText }}（{{ decompOf(e).regimeText }}<template v-if="decompOf(e).changeText"> · 近20日 {{ decompOf(e).changeText }}</template>）→ <strong>合计 {{ decompOf(e).totalText }}</strong>
+          </div>
+          <div v-if="samplingOf(e)" class="vd-price-detail" :style="samplingOf(e).high ? { color: 'var(--warn)' } : null">
+            🧪 {{ samplingOf(e).head }}：{{ samplingOf(e).samplesText }} → 综合取中位数 {{ samplingOf(e).medianText }}（分歧度 {{ samplingOf(e).spreadText }}<template v-if="samplingOf(e).high"> · 分歧大 → 区间远端放宽</template>）
           </div>
           <div class="vd-chip-sub" style="margin-top:2px">
             事件分类：{{ (traceOf(e).event || {}).label || '—' }}（{{ (traceOf(e).event || {}).source === 'llm' ? 'LLM 判定' : '规则兜底' }}）

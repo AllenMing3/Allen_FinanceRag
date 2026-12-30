@@ -21,6 +21,8 @@ UGC/自媒体/聚合域名过滤（搜狐号/百家号/东财财富号/网易号
 - 当日优先：只收当天发布的新闻；当天池太小回退近 24 小时并标注 window
 - 热度：五因子综合排序分 rank（符合度 30 + 影响度 30 + 实时性 15 + 权威度 15 − 二手/噪音扣分 10）；
   来源权威、一手/评论/传闻/标题党、旧闻重炒均由 LLM 分类语义判断（不堆关键词表），程序只做数学加权
+- 多次取样（2026-12-30）：细分类 LLM 每批独立采样 3 次（temperature 0.5），逐条逐字段投票聚合
+  （多数票 / 强度中位数 / 要素频次并集；平票取保守侧），再按 heat 排序取各槽 top1——单次 top1 不可靠
 - 同事件按标题 bigram 包含度聚类；选 4 槽时同一事件（bigram 相似或 LLM 给的 event 归并名相同）最多占 1 槽
 - 诚实缺席：某槽无达标样本返回 item=None + reason，不硬凑
 """
@@ -385,9 +387,11 @@ def _classify_categories(title: str, content: str = "") -> List[str]:
 # 语义判断（source 权威层级、一手/评论/传闻/标题党、旧闻重炒）一律由 LLM 分类输出枚举，
 # 下面只是枚举→权重映射与纯数学加权，不做关键词表匹配（符合 2026-12 去词典化方针）。
 # - 符合度 R：LLM 置信度权重 × (0.6 基础 + 0.1×逐字关键要素数[≤3] + 0.1 核心类目录命中)
-# - 影响度 I：6×情绪强度(1~5) + 2×(独特源数−1)[≤6] + 2 硬事件类别（政策/价格/产能/营收/融资）
-# - 实时性 T：15×exp(−age_h/12)；时间未验证（拿不到发布时间/异常）固定半档 7.5，不按 now 满分；
+# - 影响度 I：5×情绪强度(1~5)[≤25] + 2×(独特源数−1)[≤6] + 2 硬事件类别（政策/价格/产能/营收/融资）→ 封顶 30
+#   （2026-12-30 修复：原 6×强度在 strength=5 时直接顶满 30，多源共现/硬类别加分完全失效）
+# - 实时性 T：15×exp(−age_h/12)；时间未验证（拿不到发布时间/异常）封顶半档 7.5、但仍随时间衰减；
 #   LLM 判旧闻重炒（recycled）再 ×0.6
+#   （2026-12-30 修复：原未验证恒 7.5，3 天前旧闻反超 24h 内真新闻 ≈2.0，与「实时性」因子相悖）
 # - 权威度 A：15×权威权重（official 1.0 / finance_media 0.85 / ai_tech_media 0.7 / portal 0.5 / unknown 0.3）
 # - 二手扣分 H：commentary/rumor 扣 6，clickbait 扣 4，primary 不扣
 _CONF_WEIGHT = {"high": 1.0, "medium": 0.75, "low": 0.45}
@@ -416,10 +420,11 @@ def _rank_candidate(strength, terms_n: int, categories, sources, latest: datetim
     r = 30.0 * cw * min(1.0, 0.6 + 0.1 * min(3, max(0, int(terms_n))) + (0.1 if core else 0.0))
     raw_sources = {s.split("财经")[0].strip() or s for s in (sources or [])}
     hard = any(c in _HARD_CATEGORIES for c in cats)
-    i = min(30.0, 6.0 * max(1, min(5, int(strength)))
+    i = min(30.0, 5.0 * max(1, min(5, int(strength)))
             + min(6.0, 2.0 * max(0, len(raw_sources) - 1)) + (2.0 if hard else 0.0))
     age_h = max(0.0, (now - latest).total_seconds() / 3600.0)
-    t = 15.0 * math.exp(-age_h / _RECENCY_TAU_H) if time_verified else _UNVERIFIED_RECENCY
+    decay = 15.0 * math.exp(-age_h / _RECENCY_TAU_H)
+    t = decay if time_verified else min(_UNVERIFIED_RECENCY, decay)
     if recycled:
         t *= _RECYCLED_FACTOR  # LLM 判旧闻重炒/盘点回顾：压时间旧闻再降一档
     auth = str(authority or _AUTHORITY_DEFAULT).lower()
@@ -452,8 +457,10 @@ def _rank_candidate(strength, terms_n: int, categories, sources, latest: datetim
 _LLM_BATCH_SIZE = 10
 _LLM_MAX_WORKERS = 10       # 细分类并发：实测入选约 80 条→9 批一波跑完（不拖第二波）
 _LLM_JSON_RETRIES = 1        # JSON 解析失败最多重试 1 次（内部 API 重试另计）
-_LLM_TOTAL_TIMEOUT = 25.0    # 细分类全部批次总等待上限（秒）：超时批次回落规则词典，不无限阻塞请求
+_LLM_TOTAL_TIMEOUT = 40.0    # 细分类全部批次总等待上限（秒）：三次取样 ×3 调用量，放宽到 40s；超时批次回落规则词典
 _LLM_MAX_TOKENS = 3000       # 10 条/批实测 ~1600 tokens，留充足余量防截断
+_LLM_SAMPLE_COUNT = 3        # 细分类独立采样次数（2026-12-30：单次 top1 不可靠，三次取样投票取排序靠前）
+_LLM_SAMPLE_TEMPERATURE = 0.5  # 三次独立取样必须非零温度（原 0.0 确定性输出，重复采样毫无意义）
 _FILTER_BATCH_SIZE = 60
 _FILTER_MAX_WORKERS = 4
 _FILTER_TOTAL_TIMEOUT = 8.0  # 粗筛总等待上限（秒）：超时批保留全部候选
@@ -478,37 +485,17 @@ def _verbatim_terms(terms, text: str) -> List[str]:
     return out
 
 
-def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
-    """LLM 批量分类候选聚类：AI 方向 / 地域 / 情绪与强度 / 置信度 / 关键要素。
+def _parse_classify_items(data, valid_ids) -> Dict[int, Dict]:
+    """解析单次 LLM 分类输出（items 数组）→ {id: 分类结果}；非法条目丢弃。
 
-    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence, categories, event,
-    authority, content_type, recycled}}；
-    调用失败或输出非法返回空 dict（调用方逐条回落规则词典，不静默丢新闻）。
     confidence 缺失/非法回落 medium（不凭空制造灰区，也不冒充高置信）；
     categories 按固定标签白名单校验（缺失/非法 → 空列表，调用方回落规则词典兜底）；
-    event 为 LLM 给出的事件归并名（同一事件多条报道用同一字符串，选槽时同事件只占 1 槽；缺失/非法 → 空串）；
+    event 为 LLM 给出的事件归并名（缺失/非法 → 空串）；
     authority / content_type 为排序用语义枚举（白名单校验，缺失/非法 → unknown / primary）；
     recycled 为是否旧闻重炒（仅收 bool，缺失/非法 → False）。
     """
-    if not llm or not batch:
-        return {}
-    try:
-        from financial_rag.llm.hook import llm_json
-        from financial_rag.prompts import HOT_NEWS_CLASSIFY_SYSTEM, HOT_NEWS_CLASSIFY_USER
-        data = llm_json(
-            HOT_NEWS_CLASSIFY_USER.format(items=json.dumps(batch, ensure_ascii=False)),
-            llm=llm,
-            system=HOT_NEWS_CLASSIFY_SYSTEM,
-            temperature=0.0, max_tokens=_LLM_MAX_TOKENS, use_cache=False,
-            max_json_retries=_LLM_JSON_RETRIES,
-        )
-    except Exception as e:
-        logger.warning(f"[hot-news] LLM 分类调用失败，回落规则词典: {e}")
-        return {}
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-        logger.warning("[hot-news] LLM 分类输出非法（缺少 items 数组），回落规则词典")
         return {}
-    valid_ids = {b.get("id") for b in batch if isinstance(b, dict)}
     out: Dict[int, Dict] = {}
     for it in data["items"]:
         if not isinstance(it, dict):
@@ -571,6 +558,150 @@ def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
                     "confidence": conf, "categories": cats, "event": ev,
                     "authority": auth, "content_type": ctype, "recycled": recycled}
     return out
+
+
+# ===== 多次取样投票聚合（2026-12-30） =====
+
+_CONF_RANK = {"low": 0, "medium": 1, "high": 2}
+
+
+def _vote_majority(values, tie_default=None, tie_pick=None):
+    """多数票聚合（多次取样投票用）。values: 每次采样对同一字段的取值列表。
+
+    唯一最高票 → 该值；平票（含全异）→ tie_pick(并列值列表) 或 tie_default。
+    返回 (值, 多数票数, 有效票数)。幂等：全部一致（含单票）→ 原值。
+    """
+    vals = list(values or [])
+    total = len(vals)
+    if not total:
+        return tie_default, 0, 0
+    counts: Dict = {}
+    for v in vals:
+        counts[v] = counts.get(v, 0) + 1
+    top = max(counts.values())
+    winners = [k for k, c in counts.items() if c == top]
+    if len(winners) == 1:
+        return winners[0], top, total
+    if tie_pick is not None:
+        return tie_pick(winners), top, total
+    return tie_default, top, total
+
+
+def _vote_union(per_vote_lists, limit: int) -> List[str]:
+    """多次取样的列表字段聚合：字符串按出现票数降序（同票按首次出现顺序）取前 limit 个。"""
+    counts: Dict[str, int] = {}
+    order: List[str] = []
+    for lst in per_vote_lists:
+        for t in (lst or []):
+            if not isinstance(t, str):
+                continue
+            if t not in counts:
+                counts[t] = 0
+                order.append(t)
+            counts[t] += 1
+    return sorted(order, key=lambda t: -counts[t])[:limit]
+
+
+def _aggregate_classify_samples(maps: List[Dict[int, Dict]]) -> Dict[int, Dict]:
+    """多次独立采样的分类结果 → 逐条逐字段投票聚合（2026-12-30）。
+
+    幂等：所有样本一致（或仅 1 票）时输出与原字段完全相同。
+    聚合规则：is_ai/region/sentiment/confidence/recycled/event 多数票；strength 中位数；
+    terms/categories 按出现票数降序取前 N；reason 多数票（无则取首个非空）。
+    平票取保守侧：sentiment→neutral（进灰区）、confidence→已出现里的低档、
+    authority→低权重档、content_type→高扣分档、recycled→True、is_ai→True（不静默丢）、
+    region→international（与 prompt 口径一致）、event→空串（归并不稳定，不参与同事件去重）。
+    每条附加 votes_agree/votes_total（sentiment 多数票一致度），供 heat_why 透明度展示。
+    """
+    order: List[int] = []
+    seen = set()
+    for m in maps:
+        for idx in m:
+            if idx not in seen:
+                seen.add(idx)
+                order.append(idx)
+    out: Dict[int, Dict] = {}
+    for idx in order:
+        votes = [m[idx] for m in maps if idx in m]
+        if len(votes) == 1:
+            rec = dict(votes[0])
+            rec["votes_agree"], rec["votes_total"] = 1, 1
+            out[idx] = rec
+            continue
+        is_ai, _, _ = _vote_majority([bool(v.get("is_ai")) for v in votes], tie_default=True)
+        region, _, _ = _vote_majority([v.get("region") for v in votes],
+                                      tie_default="international")
+        sent, s_top, s_total = _vote_majority([v.get("sentiment") for v in votes],
+                                              tie_default="neutral")
+        conf, _, _ = _vote_majority(
+            [v.get("confidence") for v in votes],
+            tie_pick=lambda ws: min(ws, key=lambda x: _CONF_RANK.get(x, 1)))
+        auth, _, _ = _vote_majority(
+            [v.get("authority") for v in votes],
+            tie_pick=lambda ws: min(ws, key=lambda x: _AUTHORITY_WEIGHT.get(x, 0.3)))
+        ctype, _, _ = _vote_majority(
+            [v.get("content_type") for v in votes],
+            tie_pick=lambda ws: max(ws, key=lambda x: _CONTENT_TYPE_PENALTY.get(x, 0.0)))
+        recycled, _, _ = _vote_majority([bool(v.get("recycled")) for v in votes],
+                                        tie_default=True)
+        ev, _, _ = _vote_majority([v.get("event") or "" for v in votes], tie_default="")
+        sv = sorted(max(1, min(5, int(v.get("strength") or 3))) for v in votes)
+        mid = sv[len(sv) // 2] if len(sv) % 2 else int(round(
+            (sv[len(sv) // 2 - 1] + sv[len(sv) // 2]) / 2.0))
+        reason, _, _ = _vote_majority([v.get("reason") or "" for v in votes], tie_default="")
+        if not reason:
+            reason = next((v.get("reason") for v in votes if v.get("reason")), "")
+        out[idx] = {
+            "is_ai": is_ai, "region": region, "sentiment": sent, "strength": mid,
+            "terms": _vote_union([v.get("terms") for v in votes], 3),
+            "reason": reason, "confidence": conf,
+            "categories": _vote_union([v.get("categories") for v in votes], 3),
+            "event": ev, "authority": auth, "content_type": ctype, "recycled": recycled,
+            "votes_agree": s_top, "votes_total": s_total,
+        }
+    return out
+
+
+def _llm_classify_batch(llm, batch: List[Dict]) -> Dict[int, Dict]:
+    """LLM 批量分类候选聚类：每批独立采样 _LLM_SAMPLE_COUNT 次 + 逐字段投票聚合（2026-12-30）。
+
+    返回 {id: {is_ai, region, sentiment, strength, terms, reason, confidence, categories, event,
+    authority, content_type, recycled, votes_agree, votes_total}}；
+    单次采样失败只是少一票（不足 3 票仍按可用票聚合）；全部失败返回空 dict
+    （调用方逐条回落规则词典，不静默丢新闻）。单次采样语义/白名单见 _parse_classify_items，
+    聚合与平票保守侧规则见 _aggregate_classify_samples。
+    """
+    if not llm or not batch:
+        return {}
+    try:
+        from financial_rag.llm.hook import llm_json
+        from financial_rag.prompts import HOT_NEWS_CLASSIFY_SYSTEM, HOT_NEWS_CLASSIFY_USER
+    except Exception as e:
+        logger.warning(f"[hot-news] LLM 分类依赖导入失败，回落规则词典: {e}")
+        return {}
+    valid_ids = {b.get("id") for b in batch if isinstance(b, dict)}
+    user_msg = HOT_NEWS_CLASSIFY_USER.format(items=json.dumps(batch, ensure_ascii=False))
+    maps: List[Dict[int, Dict]] = []
+    for i in range(_LLM_SAMPLE_COUNT):
+        try:
+            data = llm_json(
+                user_msg, llm=llm, system=HOT_NEWS_CLASSIFY_SYSTEM,
+                temperature=_LLM_SAMPLE_TEMPERATURE, max_tokens=_LLM_MAX_TOKENS,
+                use_cache=False, max_json_retries=_LLM_JSON_RETRIES,
+            )
+        except Exception as e:
+            logger.warning(f"[hot-news] LLM 分类采样 {i + 1}/{_LLM_SAMPLE_COUNT} 调用失败（跳过该票）: {e}")
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            logger.warning(f"[hot-news] LLM 分类采样 {i + 1}/{_LLM_SAMPLE_COUNT} 输出非法（缺少 items 数组），跳过该票")
+            continue
+        parsed = _parse_classify_items(data, valid_ids)
+        if parsed:
+            maps.append(parsed)
+    if not maps:
+        logger.warning("[hot-news] LLM 分类全部采样失败，回落规则词典")
+        return {}
+    return _aggregate_classify_samples(maps)
 
 
 def _llm_filter_ids(llm, batch: List[Dict]):
@@ -1151,6 +1282,8 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         if len(raw_sources) > 1:
             why.append(f"{len(raw_sources)} 源共现")
         if classifier == "llm":
+            if cls.get("votes_total", 0) >= 2:
+                why.append(f"{cls['votes_total']} 次取样 {cls['votes_agree']}/{cls['votes_total']} 一致")
             if matched:
                 why.append("关键要素 " + "/".join(matched[:2]))
             if cls.get("reason"):
@@ -1168,6 +1301,8 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
             "confidence": conf if classifier == "llm" else "",
             "categories": cats,
             "event": event,
+            "sampling_votes": (f"{cls.get('votes_agree')}/{cls.get('votes_total')}"
+                               if classifier == "llm" and cls.get("votes_total") else ""),
         })
         buckets.setdefault((region, sent), []).append(c)
 
@@ -1208,6 +1343,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
                     "classifier": chosen.get("classifier", "rule"),
                     "confidence": chosen.get("confidence", ""),
                     "categories": chosen.get("categories") or [],
+                    "sampling_votes": chosen.get("sampling_votes", ""),
                 },
             })
         else:
@@ -1228,6 +1364,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
         "source": "mock" if mock else "live",
         "classifier": "llm" if llm_map else "rule",
         "llm_classified": len(llm_map),
+        "llm_sampling": {"samples": _LLM_SAMPLE_COUNT, "temperature": _LLM_SAMPLE_TEMPERATURE},
         "gray": gray,
         "cached": False,
         "slots": slots,

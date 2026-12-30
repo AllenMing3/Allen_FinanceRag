@@ -7,7 +7,7 @@
 // 内部机制（思考计划/融合系数/校验警告/抽取统计）全部收进技术明细，不占正文。
 import { api, apiGet } from './api.js';
 import { store, toast, gotoPanel } from './store.js';
-import { star50Magnitude, star50Decomposition } from './render.js';
+import { star50Magnitude, star50Decomposition, star50Sampling } from './render.js';
 import { AzTrendChart } from './az_trend.js';
 
 const { ref, reactive, computed, watch, onMounted, onActivated, onUnmounted, nextTick } = Vue;
@@ -282,6 +282,13 @@ export const AnalyzePanel = {
     const sOf = (d) => (d && d.structured) || {};
     const magOf = (d) => star50Magnitude(d && d.star50_impact);
     const decompOf = (d) => star50Decomposition(d && d.star50_impact);
+    // 多次取样明细（2026-12 开诚布公：三次取样各自区间 + 中位数综合结果）
+    const sampleOf = (d) => star50Sampling(d && d.star50_impact);
+    const statsSampleOf = (d) => {
+      const s = ((d.assessment_stats || {}).magnitude_sampling) || null;
+      if (!s) return '';
+      return `${s.n || 0} 个有效样本 · 额外调用 ${s.extra_calls || 0} 次 · ${(s.tokens || {}).total_tokens || 0} tokens`;
+    };
     const nextNodeOf = (d) => (d && d.next_node) || sOf(d).next_node;
     // 节点依据维度：原文明示（强）/ 类型惯例推演（弱）/ 在途事件链 / 系统兜底
     const NODE_DIM = {
@@ -652,7 +659,7 @@ export const AnalyzePanel = {
       history, historyError, loadHistory, market, board, eventSteps, nextNodeDate,
       IMPACT_DIMS, REGIME_LABELS, TREND_VIEW_LABELS, MAT_SCOPE_LABELS,
       FRESHNESS_META, SOURCE_META, CLAIM_META, HEDGE_META, HEDGE_TYPE_META, metaOf,
-      sOf, magOf, decompOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
+      sOf, magOf, decompOf, sampleOf, statsSampleOf, nextNodeOf, nodeDimMeta, fmtRange, histCase, entName, signalColor, signalArrow,
       chainRelOf, chainMeta, chainPrior,
       icMeta, icObs, dirLabel, secs, gotoPanel, heroStyle, hasAction, isMinor, dirColor,
       openSec, allOpen, techOpen, isOpen, toggleSec, jumpSec, openTech, backToTop,
@@ -707,7 +714,7 @@ export const AnalyzePanel = {
                   <span v-for="(c, ci) in s.item.categories" :key="'hc-' + ci" class="az-hot-cat">{{ c }}</span>
                 </span>
                 <span class="az-hot-foot">
-                  <span class="az-hot-sub">{{ s.item.source }} · {{ (s.item.publish_time || '').slice(5, 16) }}</span>
+                  <span class="az-hot-sub">{{ s.item.source }} · {{ (s.item.publish_time || '').slice(5, 16) }}<template v-if="s.item.sampling_votes"> · 取样 {{ s.item.sampling_votes }}</template></span>
                   <a v-if="s.item.url" class="az-hot-origin" :href="s.item.url" target="_blank" rel="noopener noreferrer" title="打开原报道看全文" @click.stop>原文 ↗</a>
                 </span>
               </template>
@@ -803,6 +810,7 @@ export const AnalyzePanel = {
             <div class="az-mag" :style="{ color: magOf(newsResult).color }">{{ magOf(newsResult).text }}</div>
             <div class="az-mag-sub">终局结算窗 · {{ newsResult.star50_impact.horizon_days || '?' }} {{ newsResult.star50_impact.horizon_type === 'calendar' ? '自然日' : '交易日' }}累计 · {{ newsResult.star50_impact.index_name || '科创50' }} <code>{{ newsResult.star50_impact.index_code || '' }}</code></div>
             <div v-if="decompOf(newsResult)" class="az-mag-sub">🧩 幅度分解：事件项 α {{ decompOf(newsResult).eventText }} ＋ 市场项 g {{ decompOf(newsResult).marketText }}（{{ decompOf(newsResult).regimeText }}<template v-if="decompOf(newsResult).changeText"> · 近20日 {{ decompOf(newsResult).changeText }}</template>）</div>
+            <div v-if="sampleOf(newsResult)" class="az-mag-sub" :style="sampleOf(newsResult).high ? { color: 'var(--warn)' } : null">🧪 {{ sampleOf(newsResult).head }}：{{ sampleOf(newsResult).samplesText }} → 综合取中位数 {{ sampleOf(newsResult).medianText }}（分歧度 {{ sampleOf(newsResult).spreadText }}<template v-if="sampleOf(newsResult).high"> · 分歧大 → 区间远端放宽</template>）</div>
           </template>
           <div v-else class="az-minor-note">未达重大性门槛 → 只给方向与简析，不做指数幅度预测（小新闻不进复盘台账）</div>
       
@@ -1075,6 +1083,7 @@ export const AnalyzePanel = {
             <span v-if="newsResult.assessment_stats.attempts > 1" style="color:var(--warn)">🔁 重试 {{ newsResult.assessment_stats.attempts - 1 }} 次</span>
             <span v-if="newsResult.assessment_stats.truncated" style="color:var(--danger)">⚠️ 输出被截断(max_tokens)</span>
             <span v-if="newsResult.assessment_stats.input_truncated" style="color:var(--warn)">✂️ 输入超6000字已截断</span>
+            <span v-if="statsSampleOf(newsResult)">🧪 幅度取样：{{ statsSampleOf(newsResult) }}</span>
           </div>
           <div v-if="((newsResult.assessment_stats || {}).validation_warnings || []).length" class="az-warn-box">
             🔍 输出校验警告 ({{ newsResult.assessment_stats.validation_warnings.length }})：

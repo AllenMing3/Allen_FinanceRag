@@ -38,6 +38,121 @@ def _build_repair_hint(warns: list) -> str:
     )
 
 
+def _resample_news_magnitude(llm, *, user_kwargs: dict, data: dict, stats: dict) -> None:
+    """幅度多次独立取样聚合（2026-12）：单次采样不可靠 → 追加 K 次轻量复核，
+    与主样本中位数聚合（抗离群）；主样本非法/缺失时复核样本即 retry 补位。
+
+    Gate：verdict 有方向（bullish/bearish）且 materiality_view.is_material=True。
+    写回：data["star50_impact"]["magnitude_pct"]（聚合值）+ magnitude_sampling meta；
+    stats["magnitude_sampling"] 记子统计（tokens 并入 stats["tokens"]，复核 attempts 不并入
+    stats["attempts"]——前端按 attempts>1 显示"重试 N 次"，不能污染主计数）。
+    任何异常静默兜底，绝不影响主研判结果。
+    """
+    try:
+        from financial_rag.judge.judgment.magnitude import (
+            aggregate_magnitude_samples, normalize_llm_magnitude,
+        )
+        from financial_rag.prompts import MAGNITUDE_RESAMPLE_SYSTEM, MAGNITUDE_RESAMPLE_USER
+        from financial_rag.shared.calibration import (
+            MAGNITUDE_SAMPLE_EXTRA, MAGNITUDE_SAMPLE_MAX_TOKENS,
+            MAGNITUDE_SAMPLE_TEMPERATURE, MAGNITUDE_SAMPLE_TEXT_LIMIT,
+            TERMINAL_DEFAULT_DAYS,
+        )
+        from financial_rag.llm.hook import llm_json
+
+        verdict = str(data.get("verdict") or "")
+        if verdict not in ("bullish", "bearish"):
+            return
+        mv = data.get("materiality_view")
+        if not isinstance(mv, dict) or mv.get("is_material") is not True:
+            return
+
+        impact = data.get("star50_impact") if isinstance(data.get("star50_impact"), dict) else {}
+        raw_main = impact.get("magnitude_pct")
+        main_valid = normalize_llm_magnitude(raw_main, verdict)[0] is not None
+
+        terminal = data.get("fermentation") if isinstance(data.get("fermentation"), dict) else {}
+        try:
+            horizon_days = int(terminal.get("horizon_days") or TERMINAL_DEFAULT_DAYS)
+        except (TypeError, ValueError):
+            horizon_days = TERMINAL_DEFAULT_DAYS
+
+        text = str(user_kwargs.get("text") or "")
+        if len(text) > MAGNITUDE_SAMPLE_TEXT_LIMIT:
+            text = text[:MAGNITUDE_SAMPLE_TEXT_LIMIT] + "\n\n[注：复核仅基于原文前段，尾部未展示]"
+        user_msg = MAGNITUDE_RESAMPLE_USER.format(
+            text=text,
+            news_facts=user_kwargs.get("news_facts") or "（无）",
+            verdict=verdict,
+            grade=data.get("verdict_grade") or "（未给）",
+            event_type=data.get("event_type") or "other",
+            mat_confidence=mv.get("confidence") or "unknown",
+            impact_scope=mv.get("impact_scope") or "unknown",
+            mat_basis=(mv.get("basis") or "").strip() or "（未给）",
+            horizon_days=horizon_days,
+            historical_cases=user_kwargs.get("historical_cases") or "（暂无历史同类样本）",
+            market_context=user_kwargs.get("market_context") or "（两市成交额数据暂缺）",
+        )
+
+        extras, extra_calls, extra_attempts = [], 0, 0
+        extra_tokens = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        for _ in range(MAGNITUDE_SAMPLE_EXTRA):
+            try:
+                out = llm_json(
+                    user_msg, llm=llm, system=MAGNITUDE_RESAMPLE_SYSTEM,
+                    max_tokens=MAGNITUDE_SAMPLE_MAX_TOKENS,
+                    temperature=MAGNITUDE_SAMPLE_TEMPERATURE,
+                    return_meta=True, use_cache=False, max_json_retries=1,
+                )
+                if out is None:
+                    break  # 无可用 LLM：不重试
+                res, m = out
+                extra_calls += 1
+                m = m if isinstance(m, dict) else {}
+                extra_attempts += m.get("attempts", 0) or 0
+                for k in ("input_tokens", "output_tokens", "total_tokens"):
+                    tk = (m.get("usage") or {}).get(k, 0) or 0
+                    extra_tokens[k] += tk
+                    stats["tokens"][k] += tk
+                if isinstance(res, dict) and res.get("magnitude_pct") is not None:
+                    extras.append(res.get("magnitude_pct"))
+            except Exception as e:
+                logger.warning(f"[news_assessment] 幅度复核采样失败（跳过该样本）: {e}")
+
+        agg, ameta = aggregate_magnitude_samples([raw_main] + extras, verdict)
+        if agg is None:
+            source = "none"
+        elif not main_valid:
+            source = "resampled_fill"
+        elif ameta["n"] == 1:
+            source = "main_only"
+        else:
+            source = f"median_of_{ameta['n']}"
+
+        stats["magnitude_sampling"] = {
+            "n": ameta["n"], "samples": ameta["samples"], "spread": ameta["spread"],
+            "high_disagreement": ameta["high_disagreement"], "source": source,
+            "aggregated": agg,
+            "extra_calls": extra_calls, "attempts": extra_attempts,
+            "tokens": extra_tokens, "warnings": ameta["warnings"],
+        }
+        if agg is not None:
+            if not isinstance(data.get("star50_impact"), dict):
+                data["star50_impact"] = {}
+            data["star50_impact"]["magnitude_pct"] = agg
+            data["star50_impact"]["magnitude_sampling"] = {
+                "n": ameta["n"], "samples": ameta["samples"], "spread": ameta["spread"],
+                "high_disagreement": ameta["high_disagreement"], "source": source,
+                "median": agg,
+            }
+        logger.info(
+            f"[news_assessment] 幅度多次取样: n={ameta['n']} source={source} agg={agg} "
+            f"spread={ameta['spread']} high_disagreement={ameta['high_disagreement']} "
+            f"extra_calls={extra_calls}")
+    except Exception as e:
+        logger.warning(f"[news_assessment] 幅度多次取样异常（已跳过，不影响主研判）: {e}")
+
+
 def _run_llm_assessment(
     llm, *, kind: str, user_kwargs: dict, source_text: str,
     system: str, user_template: str, fallback_system: str,
@@ -113,6 +228,8 @@ def _run_llm_assessment(
                 logger.info(f"[{kind}_assessment] JSON 结构化成功: verdict={data.get('verdict')}, "
                             f"tokens={stats['tokens']['total_tokens']}, attempts={stats['attempts']}, "
                             f"finish={meta['finish_reason']}, warns={len(warns)}")
+                if kind == "news":
+                    _resample_news_magnitude(llm, user_kwargs=user_kwargs, data=data, stats=stats)
                 return data["verdict"], data, data.get("confidence", ""), "llm_json", _finish("llm_json")
             # 修复轮返回：可修复项必须减少 且 总警告不增加才采纳
             # （只看总数会漏掉"修好幻觉证据但新增一条别的警告"——打平就等于白跑一轮还留着幻觉证据）
@@ -129,6 +246,8 @@ def _run_llm_assessment(
             logger.info(f"[{kind}_assessment] JSON 结构化成功(修复轮 adopted={stats['repaired']}): "
                         f"verdict={data.get('verdict')}, tokens={stats['tokens']['total_tokens']}, "
                         f"attempts={stats['attempts']}, warns={len(warns)}")
+            if kind == "news":
+                _resample_news_magnitude(llm, user_kwargs=user_kwargs, data=data, stats=stats)
             return data["verdict"], data, data.get("confidence", ""), "llm_json", _finish("llm_json")
         if hard_errors:
             logger.warning(f"[{kind}_assessment] 重试后仍校验失败，降级到 free-text")

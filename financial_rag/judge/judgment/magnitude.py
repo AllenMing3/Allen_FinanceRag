@@ -3,9 +3,12 @@
 硬口径：±MAGNITUDE_CAP 上限、grade 乘数、方向性区间非对称（近端承诺方向、远端随不确定度放宽）。
 终局口径（2026-12）：规则基线是短期量级，终局累计幅度由调用方传 window_factor 放大。
 """
+import statistics
+
 from financial_rag.shared.calibration import (
     DOMESTIC_BULLISH_FACTOR, GRADE_MAG_FACTOR, LOW_CONF_LLM_U, LOW_CONF_RULE_IN_SELF,
-    LOW_TURNOVER_FACTOR, MARKET_TERM_CAP_PCT, MARKET_TERM_COEF, REGION_MAG_FACTOR,
+    LOW_TURNOVER_FACTOR, MAGNITUDE_SAMPLE_DISAGREE_SPREAD, MARKET_TERM_CAP_PCT,
+    MARKET_TERM_COEF, REGION_MAG_FACTOR,
 )
 from financial_rag.judge.judgment.assets import EVENT_TYPES, MAGNITUDE_CAP
 from financial_rag.judge.judgment.rules import transmission_factor
@@ -155,6 +158,41 @@ def normalize_llm_magnitude(raw, verdict: str) -> tuple:
         if lo > hi:
             lo, hi = hi, lo
     return [round(lo, 2), round(hi, 2)], warns
+
+
+def aggregate_magnitude_samples(samples, verdict: str) -> tuple:
+    """多次幅度样本 → 中位数聚合（抗 1 个离群样本，兼作主样本非法时的 retry 补位）。
+
+    每样本先过 normalize_llm_magnitude（非法/越界丢弃，符号按 verdict 归一）；
+    lo/hi 各自取中位数（n=2 时即两端点均值），保序；
+    spread = (max_mid - min_mid) / max(|median_mid|, 0.1)，n<2 → 0.0；
+    spread ≥ MAGNITUDE_SAMPLE_DISAGREE_SPREAD → high_disagreement（融合层抬远端不确定度）。
+
+    Returns: (aggregated_range or None, meta)
+    meta: {n, samples, spread, high_disagreement, warnings}
+    """
+    valid, warns = [], []
+    for raw in samples or []:
+        r, w = normalize_llm_magnitude(raw, verdict)
+        warns.extend(w)
+        if r is not None:
+            valid.append(r)
+    if not valid:
+        return None, {"n": 0, "samples": [], "spread": 0.0,
+                      "high_disagreement": False, "warnings": warns}
+    lo = round(statistics.median(v[0] for v in valid), 2)
+    hi = round(statistics.median(v[1] for v in valid), 2)
+    if lo > hi:
+        lo, hi = hi, lo
+    spread = 0.0
+    if len(valid) >= 2:
+        mids = [_mid(v) for v in valid]
+        spread = round((max(mids) - min(mids)) / max(abs(_mid([lo, hi])), 0.1), 3)
+    return [lo, hi], {
+        "n": len(valid), "samples": valid, "spread": spread,
+        "high_disagreement": spread >= MAGNITUDE_SAMPLE_DISAGREE_SPREAD,
+        "warnings": warns,
+    }
 
 
 def market_term(regime_state) -> dict:

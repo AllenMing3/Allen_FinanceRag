@@ -81,6 +81,29 @@ export function star50Decomposition(imp) {
   };
 }
 
+// ── 幅度多次取样聚合（2026-12）：试三次、取中位数，过程公开 ──
+
+/**
+ * 后端 star50_impact.magnitude_sampling → 展示口径（有效样本 <2 或旧数据无此字段返回 null，不补造）。
+ * 公开各次独立取样区间、中位数综合结果与分歧度。
+ */
+export function star50Sampling(imp) {
+  const s = imp && imp.magnitude_sampling;
+  if (!s || !Array.isArray(s.samples) || s.samples.length < 2) return null;
+  const fmt = (r) => (Array.isArray(r) && r.length === 2 ? `${r[0]}% ~ ${r[1]}%` : '—');
+  const spread = s.spread == null ? NaN : Number(s.spread);
+  const median = Array.isArray(s.median) && s.median.length === 2 ? fmt(s.median) : '—';
+  return {
+    head: s.source === 'resampled_fill'
+      ? `主样本非法，复核补位（${s.samples.length} 个有效样本）`
+      : `${s.samples.length} 次独立取样`,
+    samplesText: s.samples.map(fmt).join(' · '),
+    medianText: median,
+    spreadText: Number.isFinite(spread) ? spread.toFixed(2) : '—',
+    high: !!s.high_disagreement,
+  };
+}
+
 // ── 徽章组件（全局注册，模板里直接用）──
 
 export const VerdictBadge = {

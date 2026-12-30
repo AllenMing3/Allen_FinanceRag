@@ -500,11 +500,11 @@ class TestRankScore:
     def test_full_score_components(self):
         rank, parts, why = self._rank()
         assert parts["relevance"] == 30.0
-        assert parts["impact"] == 24.0
+        assert parts["impact"] == 20.0
         assert parts["recency"] == 15.0
         assert parts["authority"] == 15.0
         assert parts["penalty"] == 0.0
-        assert rank == 84.0
+        assert rank == 80.0
         assert "符合" in why and "official" in why
 
     def test_conf_and_terms_modulate_relevance(self):
@@ -515,15 +515,15 @@ class TestRankScore:
 
     def test_impact_sources_and_hard_category(self):
         _, base, _ = self._rank(strength=3, categories=["芯片"], sources=["量子位"])
-        assert base["impact"] == 18.0  # 6×3，无硬类别无多源
+        assert base["impact"] == 15.0  # 5×3，无硬类别无多源
         _, hard, _ = self._rank(strength=3, categories=["政策"], sources=["量子位"])
-        assert hard["impact"] == 20.0  # +2 硬事件类别
+        assert hard["impact"] == 17.0  # +2 硬事件类别
         _, multi, _ = self._rank(strength=3, categories=["芯片"],
                                 sources=["量子位", "IT之家", "36氪", "财联社", "路透"])
-        assert multi["impact"] == 24.0  # 多源 +6 封顶
+        assert multi["impact"] == 21.0  # 多源 +6 封顶
         _, capped, _ = self._rank(strength=5, categories=["价格"],
                                  sources=["a", "b", "c", "d", "e"])
-        assert capped["impact"] == 30.0  # 封顶 30
+        assert capped["impact"] == 30.0  # 25+6+2=33 → 封顶 30
 
     def test_recency_decay_unverified_and_recycled(self):
         from datetime import datetime, timedelta
@@ -651,7 +651,7 @@ class TestTwoStageFilter:
 
         data = self._run(monkeypatch, fake_llm_json)
         assert calls["filter"] >= 1
-        assert sorted(calls["classify_ids"]) == [0, 1]   # 仅入选 id 进入二阶段
+        assert sorted(set(calls["classify_ids"])) == [0, 1]   # 仅入选 id 进入二阶段（每批 3 次独立采样）
         assert data["ai_size"] == 2                       # 被粗筛剔除的 idx=2（含 AI 词典词）不回落规则兜底
         slots = {s["key"]: s for s in data["slots"]}
         assert slots["dom_bull"]["item"]["title"].startswith("台积电")

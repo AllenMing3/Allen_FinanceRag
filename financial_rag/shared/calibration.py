@@ -91,6 +91,16 @@ LOW_CONF_RULE_IN_SELF = 0.7
 SHORT_WINDOW_BASE_DAYS = 7.0
 WINDOW_FACTOR_CAP = 3.0
 TERMINAL_DEFAULT_DAYS = 30
+# ---- LLM 幅度多次取样聚合（2026-12）----
+# 单次采样不可靠 → material+有方向时追加 K 次轻量复核，与主样本中位数聚合（抗 1 个离群样本）；
+# 主样本非法/缺失时复核样本即 retry 补位；高分歧（spread ≥ 阈值）→ 远端不确定度至少抬到
+# DISAGREE_U（与低置信同档：近端 0.65c 不动，方向承诺不变）。经验初值、待校准。
+MAGNITUDE_SAMPLE_EXTRA = 2
+MAGNITUDE_SAMPLE_TEMPERATURE = 0.5
+MAGNITUDE_SAMPLE_MAX_TOKENS = 300
+MAGNITUDE_SAMPLE_TEXT_LIMIT = 2000
+MAGNITUDE_SAMPLE_DISAGREE_SPREAD = 0.6
+MAGNITUDE_SAMPLE_DISAGREE_U = 0.6
 
 # ---- 幅度可归因分解：α（事件贡献）+ g（市场状态）----
 # 2026-12 用户拍板：幅度从单一标量结果改为可归因的两项加法分解（不再往乘积里塞 y）：
