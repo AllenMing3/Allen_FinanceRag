@@ -20,7 +20,7 @@ FinRAG 是面向中国 AI / 科技板块的金融研判工作台，围绕一条�
 - **主预测**：到终局结算窗截止日的**累计方向 + 累计幅度区间**；裁决与统计只在终局日做。
 - **终局结算窗** `fermentation`：固定 30 自然日（缺失补默认 30）。
 - **过程观察窗** `verification`：trading 3–10 交易日，只看即时定价，**不计对错、不做幅度对照**。
-- **幅度**：经验基线 × 强度 × 影响面传导 × grade 乘数 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`；经验设定、非实测，明示在 `magnitude_basis`。
+- **幅度**：经验基线 × 强度 × 影响面传导 × grade 乘数 × 窗口系数 `min(3.0, sqrt(终局自然日 / 7))`；经验设定、非实测，明示在 `magnitude_basis`。LLM 幅度区间多次取样（2026-12）：主样本 + `MAGNITUDE_SAMPLE_EXTRA=2` 次轻量复核（temperature 0.5），`aggregate_magnitude_samples` 中位数聚合（主样本非法时复核样本作 retry 补位）；高分歧（`spread ≥ 0.6`）→ 远端不确定度上调至 `MAGNITUDE_SAMPLE_DISAGREE_U=0.6`（近端不动）；取样明细落 `star50_impact.magnitude_sampling` 与 `assessment_stats.magnitude_sampling`。
 - **可归因分解**：事件项 α（上面融合结果）+ 市场项 g（`clip(0.3 × 近20交易日涨跌%, ±4%)`，缺省 / 行情不足为 0，加法非乘法），落 `star50_impact.decomposition` 与 `judgment_trace.magnitude`。
 - **信号折扣**（`news_meta`）：旧闻重炒 ×0.6、传闻 ×0.5、匿名信源 ×0.6、对冲式投放 mild ×0.85 / strong ×0.6（下底 0.3），只作用于事件项 α 与置信度，不翻转方向；同事件旧闻重炒沿用最早起窗日。
 - **地域 / 量能因子**：内地新闻整体折价（`domestic 0.8`，利好再 ×0.65）、国际 1.1；长期低量环境（近 5 交易日两市成交额均额较此前 20 日基线低于 −10%）×0.85，并在操作节奏卡 / 结论卡 / prompt 背景给出「交易价值偏低，持仓保持谨慎」警示（mock / 缺席不触发）；均为经验初值、待分桶校准。
@@ -157,7 +157,7 @@ analysis_router.api_analyze_news
    - `verdict.find_similar_verdicts` + `verdict.base_rate` → 同类历史佐证与基率（按口径分列渲染）；
    - `verdict.find_active_related` → 在途前情全量注入，不预筛。
 4. **市场环境**：`market.market_environment`（regime 分档 + turnover 两市成交额 + index_volume 自身量能 + volume_price 量价定性 + external 关联市场 + kline K 线结构：ATR(14) / MA20 偏离 / 20 日区间位置）→ `_build_market_context`。只有 `user_feed` 真实数据才渲染数字，mock 标「不可用」；自身量能缺失成交量时诚实缺席。量价定性 = 近 5 日均量 vs 前 20 日均量方向 × 同窗涨跌 9 象限，不改 regime，仅作背景。研判末尾用 `judgment.build_position_plan` 生成单点建议仓位（见 §1.1）随结果返回 `position_plan`。
-5. **LLM 结构化研判**：`_llm_news_assessment`（JSON 主路径 + 修复一轮 + free-text 降级）；无 LLM → `_heuristic_assessment`。
+5. **LLM 结构化研判**：`_llm_news_assessment`（JSON 主路径 + 修复一轮 + free-text 降级）；无 LLM → `_heuristic_assessment`。重大且有方向的研判追加 `MAGNITUDE_SAMPLE_EXTRA=2` 次轻量复核采样（`_resample_news_magnitude` → `aggregate_magnitude_samples`），幅度区间中位数聚合写回（见 §1.1）。
 6. **语义融合**：`judgment.synthesize`（默认 `llm_primary`）：
    - 重大性只认 `materiality_view`（`is_material` / `confidence` → 强度分 / `impact_scope` → 传导系数 / `basis` / `key_terms` / `key_numbers`）；无有效视图 → 诚实降级 `llm_missing_view` 判非重大、不给幅度；
    - KB 佐证 20%（零命中弃权）+（规则质量 50% + LLM 置信 50%）80% → 置信度标签；
@@ -175,7 +175,7 @@ analysis_router.api_analyze_news
 |------|------|
 | `verdict` / `verdict_grade` | 方向（bullish / bearish / neutral）与强度（major / moderate / minor） |
 | `materiality_view` | LLM 独立重大性语义视图：`is_material` / `confidence` / `impact_scope` / `basis` / `key_terms` / `key_numbers` |
-| `star50_impact` | `magnitude_pct`（总幅度 α+g）/ `decomposition`（event_pct / market_pct / total_pct）/ `basis` / `transmission` / `horizon_days` / `horizon_type` |
+| `star50_impact` | `magnitude_pct`（总幅度 α+g）/ `decomposition`（event_pct / market_pct / total_pct）/ `basis` / `transmission` / `horizon_days` / `horizon_type` / `magnitude_sampling`（多次取样：n / samples / spread / high_disagreement） |
 | `verification` / `fermentation` | 过程观察窗 / 终局结算窗（horizon_days / horizon_type / criteria / source） |
 | `next_node` | `dimension` / `in_days` / `horizon_type` / `event` / `criteria` / `basis` / `evidence`，或 `null` |
 | `key_signals` / `impact` / `risks` / `watch_next` | 关键信号 / 四维影响（industry / company / tech / market）/ 风险 / 观察点 |
@@ -188,9 +188,9 @@ analysis_router.api_analyze_news
 
 - **数据源**：主池并发抓取新浪 7×24 / 金十 / 财联社电报 / 华尔街见闻 / 新浪滚动 / 东财搜索 / AI 垂媒 RSS（`rss_fetcher`）；补充为 LLM 联网搜索（模型不支持联网时自动跳过），只收 `time_verified=True` 的当天稿，主池为空才整体回退。过滤黑名单站点、UGC / 自媒体 / 聚合域名与聚合页标题，同链 / 同题去重；缓存 10 分钟，`?refresh=1` 强制重抓。
 - **筛选**：当天优先（不足回退近 24 小时并标注 `window`）；先过滤市场表现类新闻（盘面播报 / 指数与个股涨跌 / 资金流向等无产业增量，含产业事件词则保留）；同事件按标题 bigram 聚类，同一事件最多占 1 槽。
-- **分类**：候选聚类交 LLM 语义判断方向 / 地域 / 情绪强度 / 置信度 / 关键要素 / `event` 事件归并名；规则词典（`shared/lexicon.py`）只做 LLM 缺失 / 失败兜底。候选 >40 条时先粗筛再完整分类（粗筛失败保留整批，宁多勿漏）；跨境事件按更直接受影响一方归地域。占槽项与灰区项均带 12 类内容标签 `categories`。
+- **分类**：候选聚类交 LLM 语义判断方向 / 地域 / 情绪强度 / 置信度 / 关键要素 / `event` 事件归并名；细分类每批独立采样 3 次（temperature 0.5）后逐字段投票聚合——多数票（is_ai / region / sentiment / confidence / recycled / event）、strength 中位数、terms / categories 频次并集，平票取保守侧（sentiment 平票归 neutral 进灰区）；单次失败只少一票，全失败回落规则词典（`shared/lexicon.py` 兜底）。候选 >40 条时先粗筛再完整分类（粗筛失败保留整批，宁多勿漏）；跨境事件按更直接受影响一方归地域。占槽项与灰区项均带 12 类内容标签 `categories`；取样一致度透出：item `sampling_votes`（x/y）、`heat_why`「N 次取样 x/y 一致」、响应顶层 `llm_sampling`。
 - **灰区出口**：LLM 判 `neutral` 或 `confidence=low` 的候选不占 4 槽，进响应 `gray` 列表透出供审计；宁空槽不塞假判。
-- **排序分**（写入 `heat`，仅同槽候选排序，不设门槛）：符合度 30 + 影响度 30 + 实时性 15 + 权威度 15 − 二手 / 噪音扣分 10；分项写入 `rank_parts`，可读说明写入 `heat_why`。
+- **排序分**（写入 `heat`，仅同槽候选排序，不设门槛）：符合度 30（30 × 置信权重，terms 数与核心类别加成）+ 影响度 30（`5×strength ≤25` + 多源共现 ≤6 + 硬类别 +2，封顶 30）+ 实时性 15（`15×exp(−age_h/12)`；`time_verified=False` 取 `min(7.5, decay)`，只封顶不抬底）+ 权威度 15 − 二手 / 噪音扣分 10；分项写入 `rank_parts`，可读说明写入 `heat_why`。
 - **诚实缺席**：某槽无达标样本返回 `item=None` + `reason`，不硬凑；界面提示先打开原文、补全全文再分析。
 - **边界样本集**：`financial_rag/eval/golden/hot_news_boundary.json` + `eval/hot_news_eval.py` 离线对照评分（过滤层 + 分类字段 + 灰区判定），测试锁定。
 
@@ -267,8 +267,8 @@ analysis_router.api_analyze_news
 ### 4.7 前端展示约束
 
 - 时间线（`graph.js`）：点位取自 `GET /api/market/index`（feed → mock 兜底，显式标 source）；无锚点不画目标带；建档后无行情画「行情待登记」区，不补造点位；不画当日涨跌幅；里程碑旗标带同口径历史区间命中率；可导出 / 复制 SVG；已废弃条目不入图；v3 自动成链按链展示（目标带按链头自身锚点与窗口绘制，不跨事件合成）。
-- 复盘（`verdict.js`）：卡片展示四维影响 / 关键信号（旧条目不补造）、手段构成、事件关系（仅文字说明）；按链分组展示（链头 / 链尾闭环日 / 成员数，链组到期未裁整组浮顶）；黑天鹅 / 熔断作废徽标与人工标记；二者不进待裁决计数与自动裁断、仅「全部」筛选可见。
-- 深度分析（`analyze.js` + `az_trend.js`）：结论卡 → 看板（走势主图 + 事件次序 / 持仓位置推荐 / 同类事件胜率）→ 吸顶阅读条 → 四段手风琴 → 技术明细。走势主图取 `GET /api/market/index?days=140`（近 120 交易日 + 未来窗，叠加预判区间带 / 目标位 / 需观察节点 / 过程观察窗 / 闭环节点，图注显式标 mock），底部成交量副图 + 量比线；结论卡附两市成交额 / 科创50 量能 / 量价定性 chip（仅真实 feed），长期低量时额外给「交易价值偏低，持仓保持谨慎」警示条；持仓位置推荐直接消费后端返回的 `position_plan`（新条目不再前端镜像计算，旧结果无该字段时回退旧公式）。
+- 复盘（`verdict.js`）：卡片展示四维影响 / 关键信号（旧条目不补造）、手段构成、事件关系（仅文字说明）、幅度多次取样明细（③ 技术明细：三次各自区间 → 综合中位数 + 分歧度，高分歧警示）；按链分组展示（链头 / 链尾闭环日 / 成员数，链组到期未裁整组浮顶）；黑天鹅 / 熔断作废徽标与人工标记；二者不进待裁决计数与自动裁断、仅「全部」筛选可见。
+- 深度分析（`analyze.js` + `az_trend.js`）：结论卡 → 看板（走势主图 + 事件次序 / 持仓位置推荐 / 同类事件胜率）→ 吸顶阅读条 → 四段手风琴 → 技术明细。走势主图取 `GET /api/market/index?days=140`（近 120 交易日 + 未来窗，叠加预判区间带 / 目标位 / 需观察节点 / 过程观察窗 / 闭环节点，图注显式标 mock），底部成交量副图 + 量比线；结论卡附两市成交额 / 科创50 量能 / 量价定性 chip（仅真实 feed），长期低量时额外给「交易价值偏低，持仓保持谨慎」警示条；持仓位置推荐直接消费后端返回的 `position_plan`（新条目不再前端镜像计算，旧结果无该字段时回退旧公式）。结论卡与技术明细展示幅度多次取样（各自区间 → 中位数、分歧度，高分歧警示）；热门卡片底部展示取样一致度（x/y）。
 
 ## 5. API 一览（22 个端点）
 
@@ -356,14 +356,14 @@ LLM 依赖经 `llm/hook.py` 全局单点绑定：`create_financial_registry()` �
 
 - **assets.py**：硬口径常量与规则资产——`MATERIALITY_THRESHOLD=40`（仅 `rule_only`）、`MAGNITUDE_CAP=20.0`、`W_KB=0.2 / W_SELF=0.8 / W_RULE_IN_SELF=0.5`、12 类事件白名单（`llm_primary` 不参与）、指数幅度经验基线区间、`load_star50()`（只做指数元信息与词典注入）。
 - **rules.py**（`rule_only` 离线降级）：`classify_event` / `score_materiality`（板块级事件裸命中即过；其他需量化或行业级措辞；澄清 / 否认 / 传闻 −25；盘面行情句不计硬分，按三级分级参考）/ `transmission_factor`（1.0 / 0.8 / 0.6 / 0.5）/ `score_kb_support` / `score_rule_quality` / `llm_confidence_score` / `detect_contradiction` / `confidence_label`。
-- **magnitude.py**：`rule_magnitude`（方向性区间非对称；grade 乘数 major 2.0 / moderate 1.0 / minor 0.55；`window_factor`）、`kb_magnitude`（零命中不校准）、`normalize_llm_magnitude`（非法 / 越界丢弃）、`market_term`（市场项 g）等。
+- **magnitude.py**：`rule_magnitude`（方向性区间非对称；grade 乘数 major 2.0 / moderate 1.0 / minor 0.55；`window_factor`）、`kb_magnitude`（零命中不校准）、`normalize_llm_magnitude`（非法 / 越界丢弃）、`aggregate_magnitude_samples`（多次取样中位数聚合 + spread / high_disagreement meta）、`market_term`（市场项 g）等。
 - **synthesize.py**：融合总装。重大性策略：`llm_primary` 只认 `materiality_view`，无视图诚实降级 `llm_missing_view`；`rule_only` 仅无 LLM 离线降级。终局锚定：`window_factor = min(3.0, sqrt(终局自然日 / 7))`；`star50_impact.horizon_*` 取自终局窗；`trace.magnitude` 记 `window_factor` / `terminal_days` / `grade_factor`。
 - **action.py**：`build_action_plan`——关注窗口 / 兑现条件 / 离场条件三段式操作节奏参考（纯规则、不含价位、不编造日期）；未达门槛或方向中性返回 `None`。
 - **position.py**：`build_position_plan`——建议仓位单点定标（ATR 止损 + 风险预算 + 量能 / K 线修正，见 §1.1）；前端与结算对账统一消费该结果，旧条目由 `verdict_tools._position_pct` / `TRADE_STOP_PCT` 回退兜底。
 
 ### 7.2 `judge/analysis*` 与 `evidence/`
 
-- `analysis.py` 编排入口与门面；`assessment.py` 为 LLM 评判引擎（JSON 主路径 + 修复一轮 + free-text 降级）；`assessment_fallback.py` 提供降级解析器、规则兜底与 prompt 截断（`_PROMPT_TEXT_LIMIT` 单一截断真相源）。
+- `analysis.py` 编排入口与门面；`assessment.py` 为 LLM 评判引擎（JSON 主路径 + 修复一轮 + free-text 降级 + `_resample_news_magnitude` 幅度复核采样）；`assessment_fallback.py` 提供降级解析器、规则兜底与 prompt 截断（`_PROMPT_TEXT_LIMIT` 单一截断真相源）。
 - `analysis_contract.py`：输出契约软校验（verification / fermentation / next_node / star50_impact / probabilities / verdict_grade）。
 - `evidence/analysis_context.py`：prompt 上下文构造 + `build_full_analysis_text`（API Guard 与 ScaffoldAgent 共用的唯一文本真相源）。
 - `evidence/persistence.py`：KB / 元数据 / 学习记录 / 台账原子写与目录派生。
