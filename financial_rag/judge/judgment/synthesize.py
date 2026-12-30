@@ -533,6 +533,8 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     degraded = l_range is None
     self_range = _blend(r_range, l_range, w_rule_self) if l_range else r_range
     fused = _blend(k_range, self_range, w_kb)
+    # 缩放链逐步快照（单一真相源）：沙盘/报告直接消费，不再另写一份缩放复算
+    scale_chain = [{"key": "fused", "factor": None, "range": list(fused)}]
     # 地域因子（2026-12）：乘在融合后区间上，规则侧与 LLM 侧统一缩放；
     # 国内 0.8（新闻滞后已消耗 + 媒体放大，12-23 加码）/ 国际 1.1 / 未标注 1.0；
     # 国内利好再降级 0.65（历史回放实证 + 宣传侧放大）
@@ -541,6 +543,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
     fused = [max(-MAGNITUDE_CAP, min(MAGNITUDE_CAP, v)) for v in fused]
     if fused[0] > fused[1]:
         fused = [fused[1], fused[0]]
+    scale_chain.append({"key": "region", "factor": rf, "range": list(fused)})
     # 长期低量环境折扣（2026-12-23 用户拍板）：乘在地域因子之后、信号折扣之前——只打事件项 α，
     # 利好利空对称下调；市场 beta 不因低量缩放；缺席/数据不足/mock → 1.0 旧行为不变
     tf = turnover_factor(market_turnover)
@@ -548,12 +551,14 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         fused = [round(v * tf, 2) for v in fused]
         if fused[0] > fused[1]:
             fused = [fused[1], fused[0]]
+    scale_chain.append({"key": "turnover", "factor": tf, "range": list(fused)})
     # 信号折扣（2026-12）：乘在地域因子之后、市场项 g 之前——只打事件项 α，
     # 市场 beta 不因消息陈旧而缩放；旧闻重炒 0.6 / 传闻 0.5 / 匿名信源 0.6，乘积下限 0.3
     if sig_factor != 1.0:
         fused = [round(v * sig_factor, 2) for v in fused]
         if fused[0] > fused[1]:
             fused = [fused[1], fused[0]]
+    scale_chain.append({"key": "signals", "factor": sig_factor, "range": list(fused)})
 
     # 幅度可归因分解（2026-12）：事件项 α（上面融合结果）+ 市场项 g（建档时行情档位），
     # 加法而非乘法：不同来源各占一项，残差可观测、系数可被台账分桶校准；
@@ -698,6 +703,7 @@ def synthesize(text: str, structured: dict, assessment: str, confidence: str, *,
         "skipped": False, "rule_range": r_range, "kb_range": k_range,
         "llm_range": l_range, "self_range": self_range, "fused_range": fused,
         "alpha_range": alpha_range,
+        "scale_chain": scale_chain,
         "market_term": g_applied,
         "market_term_raw": g,
         "market_term_capped": g_capped,
