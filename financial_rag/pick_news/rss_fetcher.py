@@ -100,12 +100,12 @@ def fetch_ths_news(max_news: int = 30) -> List[Dict]:
 
 # ===================== 新浪财经直连 API =====================
 
-def fetch_sina_finance(max_news: int = 30) -> List[Dict]:
+def fetch_sina_finance(max_news: int = 30, page: int = 1) -> List[Dict]:
     """
     新浪财经滚动新闻 API — 国内财经新闻
 
     API: https://feed.mix.sina.com.cn/api/roll/get
-    频道: pageid=153 (财经), lid=2516 (全部)
+    频道: pageid=153 (财经), lid=2516 (全部)；page 从 1 起往旧翻
     """
     if not HAS_HTTPX:
         logger.warning("请安装 httpx: pip install httpx")
@@ -118,7 +118,7 @@ def fetch_sina_finance(max_news: int = 30) -> List[Dict]:
             "lid": "2516",
             "k": "",
             "num": max_news,
-            "page": 1,
+            "page": int(page),
         }
 
         resp = httpx.get(url, params=params, headers=_HEADERS, timeout=_TIMEOUT)
@@ -165,10 +165,10 @@ def fetch_sina_finance(max_news: int = 30) -> List[Dict]:
 
 # ===================== 新浪财经 7×24 直播快讯直连 API =====================
 
-def fetch_sina_zhibo(max_news: int = 80) -> List[Dict]:
+def fetch_sina_zhibo(max_news: int = 80, page: int = 1) -> List[Dict]:
     """新浪财经 7×24 直播快讯 — 实时财经电报（政策 / 公司公告 / 行业快讯，时间到秒）
 
-    API: https://zhibo.sina.com.cn/api/zhibo/feed?zhibo_id=152
+    API: https://zhibo.sina.com.cn/api/zhibo/feed?zhibo_id=152；page 从 1 起往旧翻（page_size 最大 100）
     """
     if not HAS_HTTPX:
         logger.warning("请安装 httpx: pip install httpx")
@@ -177,7 +177,7 @@ def fetch_sina_zhibo(max_news: int = 80) -> List[Dict]:
     try:
         url = "https://zhibo.sina.com.cn/api/zhibo/feed"
         params = {
-            "page": 1,
+            "page": int(page),
             "page_size": min(100, max_news),
             "zhibo_id": 152,
             "tag_id": 0,

@@ -186,11 +186,11 @@ analysis_router.api_analyze_news
 
 `pick_news/hot_news/`（包：`schema` 单一源 / `collect` / `cluster` / `classify` / `score` / `service`）生成当天「AI / 芯片方向 × 国内 / 国际 × 利好 / 利空」2×2 候选（每槽 1 条）：
 
-- **数据源**：主池并发抓取新浪 7×24 / 金十 / 财联社电报 / 华尔街见闻 / 新浪滚动 / 东财搜索 / AI 垂媒 RSS（`rss_fetcher`）；补充为 LLM 联网搜索（模型不支持联网时自动跳过），只收 `time_verified=True` 的当天稿，主池为空才整体回退。过滤黑名单站点、UGC / 自媒体 / 聚合域名与聚合页标题，同链 / 同题去重；缓存 10 分钟，`?refresh=1` 强制重抓。
+- **数据源**：主池并发抓取新浪 7×24 / 金十 / 财联社电报 / 华尔街见闻 / 新浪滚动 / 东财搜索 / AI 垂媒 RSS（`rss_fetcher`）；其中新浪 7×24 与新浪滚动波次并发翻页到今日 0 点（覆盖凌晨 / 上午 / 中午稿），建池时按 3 小时时段配额（全天 8 桶；单源单桶 ≤8 条时间均匀抽样，桶内多源轮转取 ≤36，总量 ≤288 条），防晚间高密度快讯挤掉白天稿；补充为 LLM 联网搜索（模型不支持联网时自动跳过），只收 `time_verified=True` 的当天稿，主池为空才整体回退。过滤黑名单站点、UGC / 自媒体 / 聚合域名与聚合页标题，同链 / 同题去重；缓存 10 分钟，`?refresh=1` 强制重抓。
 - **筛选**：当天优先（不足回退近 24 小时并标注 `window`）；盘面表现类（盘面播报 / 指数与个股涨跌 / 资金流向等无产业增量）由 LLM 分类 schema 字段 `is_market_action` 硬过滤（语义全交 LLM，无正则层）；同事件按标题 bigram 聚类，同一事件最多占 1 槽。
 - **分类**：候选聚类交 LLM 语义判断 AI 方向 / 盘面表现 / 方向 / 地域 / 情绪强度 / 置信度 / 关键要素 / `event` 事件归并名（字段表与枚举是 `hot_news/schema.py` 单一源，prompt 契约测试对照锁定）；细分类每批独立采样 3 次（temperature 0.5）后逐字段投票聚合——多数票（is_ai / is_market_action / region / sentiment / confidence / recycled / event）、strength 中位数、terms / categories 频次并集，平票取保守侧（sentiment 平票归 neutral 进灰区）；单次失败只少一票，全失败该批无分类结果（候选不占槽，不提供规则词典降级）。候选 >40 条时先粗筛再完整分类（粗筛失败保留整批，宁多勿漏）；跨境事件按更直接受影响一方归地域。占槽项与灰区项均带 12 类内容标签 `categories`；取样一致度透出：item `sampling_votes`（x/y）、`heat_why`「N 次取样 x/y 一致」、响应顶层 `llm_sampling`。
 - **灰区出口**：LLM 判 `neutral` 或 `confidence=low` 的候选不占 4 槽，进响应 `gray` 列表透出供审计；宁空槽不塞假判。
-- **排序分**（写入 `heat`，仅同槽候选排序，不设门槛）：符合度 30（30 × 置信权重，terms 数与核心类别加成）+ 影响度 30（`5×strength ≤25` + 多源共现 ≤6 + 硬类别 +2，封顶 30）+ 实时性 15（`15×exp(−age_h/12)`；`time_verified=False` 取 `min(7.5, decay)`，只封顶不抬底）+ 权威度 15 − 二手 / 噪音扣分 10；分项写入 `rank_parts`，可读说明写入 `heat_why`。
+- **排序分**（写入 `heat`，仅同槽候选排序，不设门槛）：符合度 30（30 × 置信权重，terms 数与核心类别加成）+ 影响度 30（`5×strength ≤25` + 多源共现 ≤6 + 硬类别 +2，封顶 30）+ 实时性 15（当天稿平权满分 15、`time_verified=False` 封顶 7.5；非当天旧闻按 `15×exp(−age_h/12)` 衰减，未验证再取 `min(7.5, decay)`；旧闻重炒 ×0.6）+ 权威度 15 − 二手 / 噪音扣分 10；分项写入 `rank_parts`，可读说明写入 `heat_why`。
 - **诚实缺席**：某槽无达标样本返回 `item=None` + `reason`，不硬凑；无 LLM 或分类全失败同样诚实空槽（`classifier="none"`，不提供规则降级）；界面提示先打开原文、补全全文再分析。
 - **边界样本集**：`financial_rag/eval/golden/hot_news_boundary.json` + `eval/hot_news_eval.py` 离线对照评分（LLM 分类字段 + 灰区判定），测试锁定。
 

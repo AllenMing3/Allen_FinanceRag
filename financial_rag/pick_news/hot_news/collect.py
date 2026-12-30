@@ -1,6 +1,6 @@
 """热门四条采集：直连快讯主池 + LLM 联网搜索补充 + mock 池。
 
-- 主池（collect_live）：新浪 7x24 / 金十 / 财联社 / 华尔街见闻 / 新浪财经滚动 / 东方财富搜索时间序 / AI 垂媒 RSS；
+- 主池（collect_live）：新浪 7x24 / 新浪财经滚动（两者波次并发分页翻到今日 0 点，保证上午/中午/凌晨覆盖）/ 金十 / 财联社 / 华尔街见闻 / 东财搜索时间序 / AI 垂媒 RSS；
 - 补充（collect_web，可选能力）：模型客户端提供 web_search 时生效（DeepSeek 无此能力直接返回 []），
   4 条 site: 限定权威财经站 query → 黑名单 / UGC / 聚合页 / 首页 / 畸形链接 / 重复链接过滤 → 抓原文页 meta；
 - collect_all(llm)：两路并发采集合并（总等待上限 _COLLECT_TOTAL_TIMEOUT 秒），mock 模式走 mock 池。
@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from typing import Dict, List, Tuple
@@ -28,8 +29,12 @@ _WEB_SEARCH_MAX_ITEMS = 16  # 联网搜索候选上限（够覆盖 4 槽 + 灰�
 _WEB_SEARCH_TOTAL_TIMEOUT = 10.0  # 4 条 query 并发搜索总等待上限（秒）
 _PAGE_FETCH_TIMEOUT = 4.0         # 单原文页 meta 抓取超时（秒），失败不影响候选
 _WEB_PAGE_MAX_WORKERS = 8
-_LIVE_TOTAL_TIMEOUT = 8.0         # 主池多源并发采样总等待上限（秒）
-_COLLECT_TOTAL_TIMEOUT = 12.0     # 混合采集（主池 + 联网补充）总等待上限（秒）
+_LIVE_TOTAL_TIMEOUT = 10.0        # 主池多源并发采样总等待上限（秒；含新浪两源全天翻页实测 ~4s）
+_COLLECT_TOTAL_TIMEOUT = 14.0      # 混合采集（主池 + 联网补充）总等待上限（秒）
+_PAGE_WAVE = 6                     # 单源每波并发翻页数
+_PAGE_BUDGET = 8.0                 # 单源翻页总预算（秒），用尽保留已取页
+_SINA_ZHIBO_PAGE_MAX = 30          # 新浪 7x24 翻页上限（100 条/页，覆盖今日全天约 20 页 + 余量）
+_SINA_FINANCE_PAGE_MAX = 15        # 新浪财经滚动翻页上限（50 条/页）
 _WEB_SEARCH_QUERIES = (
     "{date} site:cls.cn 芯片 半导体 算力 订单 政策",
     "{date} site:wallstreetcn.com 芯片 半导体 AI 算力",
@@ -247,9 +252,60 @@ def collect_web(llm) -> List[Dict]:
     return out
 
 
+def _oldest_time(items: List[Dict]):
+    """一批条目里最早的发布时间（无合法时间为 None）"""
+    dts = [dt for dt in (parse_time(x.get("publish_time")) for x in items) if dt is not None]
+    return min(dts) if dts else None
+
+
+def _fetch_today_pages(fetch_page, max_pages: int, cutoff: datetime,
+                       wave: int = _PAGE_WAVE, budget: float = _PAGE_BUDGET) -> List[Dict]:
+    """波次并发翻页（最新页→旧页）翻到跨过今日 0 点（cutoff）为止，返回各页合并条目。
+
+    fetch_page(page) -> 该页条目（按时间倒序）。停止条件：本波全空 / 本波任一非空页最旧时间 < cutoff /
+    达到 max_pages / 总预算 budget 用尽（保留已取页不清空，清空只在第一波就没拿到任何页）。
+    cutoff 之前的条目原样返回，由上层时间过滤丢弃。
+    """
+    deadline = time.monotonic() + budget
+    out: List[Dict] = []
+    page = 1
+    ex = ThreadPoolExecutor(max_workers=wave)
+    try:
+        while page <= max_pages:
+            batch = list(range(page, min(page + wave, max_pages + 1)))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning(f"[hot-news] 翻页预算 {budget:.0f}s 用尽（已取到第 {page - 1} 页）")
+                break
+            fut_map = {ex.submit(fetch_page, p): p for p in batch}
+            done, not_done = wait(list(fut_map), timeout=remaining)
+            got: Dict[int, List[Dict]] = {}
+            for fut in done:
+                p = fut_map[fut]
+                try:
+                    got[p] = fut.result() or []
+                except Exception as e:
+                    logger.warning(f"[hot-news] 翻页第 {p} 页失败: {e}")
+            for p in sorted(got):
+                out.extend(got[p])
+            if not_done:
+                logger.warning(f"[hot-news] 翻页预算 {budget:.0f}s 用尽（第 {batch[0]}~ 页未完成丢弃）")
+                break
+            page = batch[-1] + 1
+            if not any(got.values()):
+                break  # 本波全空：数据源到底
+            oldest = _oldest_time([x for p in sorted(got) for x in got[p]])
+            if oldest is not None and oldest < cutoff:
+                break  # 本波已跨过今日 0 点
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    return out
+
+
 def collect_live() -> List[Dict]:
     """直连快讯主池并发采集：权威快讯（新浪7x24 / 金十 / 财联社 / 华尔街见闻）+ AI 垂媒 RSS + 东财时间序
 
+    新浪 7x24 与新浪财经滚动波次并发翻页到今日 0 点（补全上午/中午/凌晨稿）；
     总等待上限 _LIVE_TOTAL_TIMEOUT 秒：慢源超时丢弃，不再被单个 TLS 卡死源拖到 10s+；
     未完成线程交给 executor 自行结束（shutdown(wait=False)），不阻塞请求。
     """
@@ -263,9 +319,12 @@ def collect_live() -> List[Dict]:
         fetch_sina_finance,
         fetch_sina_zhibo,
     )
+    cutoff = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     tasks = [(name, (lambda n=name, u=url: fetch_ai_feed(n, u, 30))) for name, url in AI_FEEDS]
-    tasks.append(("新浪7x24", lambda: fetch_sina_zhibo(80)))
-    tasks.append(("新浪财经", lambda: fetch_sina_finance(50)))
+    tasks.append(("新浪7x24", lambda: _fetch_today_pages(
+        lambda p: fetch_sina_zhibo(100, page=p), _SINA_ZHIBO_PAGE_MAX, cutoff)))
+    tasks.append(("新浪财经", lambda: _fetch_today_pages(
+        lambda p: fetch_sina_finance(50, page=p), _SINA_FINANCE_PAGE_MAX, cutoff)))
     tasks.append(("金十数据", lambda: fetch_jin10_flash(30)))
     for name, sid in NEWSNOW_SOURCES:
         tasks.append((name, (lambda n=name, s=sid: fetch_newsnow(n, s, 30))))

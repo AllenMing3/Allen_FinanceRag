@@ -472,6 +472,130 @@ class TestAuthoritativeFeeds:
         assert out[1]["title"].startswith("罗博特科")
 
 
+class TestTodayPaging:
+    """快讯翻页：波次并发翻到今日 0 点停；全空 / 上限 / 预算用尽安全停。"""
+
+    def test_fetch_today_pages_stops_after_crossing_midnight(self):
+        from datetime import datetime
+        cutoff = datetime(2026, 12, 30, 0, 0)
+        pages = {
+            1: [{"publish_time": "2026-12-30 11:50:00"}, {"publish_time": "2026-12-30 11:00:00"}],
+            2: [{"publish_time": "2026-12-30 09:50:00"}, {"publish_time": "2026-12-30 09:00:00"}],
+            3: [{"publish_time": "2026-12-30 01:50:00"}, {"publish_time": "2026-12-30 00:30:00"}],
+            4: [{"publish_time": "2026-12-30 00:10:00"}, {"publish_time": "2026-12-29 23:50:00"}],
+            5: [{"publish_time": "2026-12-29 22:00:00"}],
+        }
+        called = []
+
+        def fetch_page(p):
+            called.append(p)
+            return pages.get(p, [])
+
+        out = collect._fetch_today_pages(fetch_page, max_pages=20, cutoff=cutoff, wave=2, budget=5.0)
+        assert len(out) == 8  # page 1-4；跨过 0 点那一波取完即停（page 5 不翻）
+        assert max(called) == 4
+
+    def test_fetch_today_pages_stops_on_empty_wave(self):
+        from datetime import datetime
+        cutoff = datetime(2026, 12, 30, 0, 0)
+        pages = {1: [{"publish_time": "2026-12-30 11:50:00"}]}
+        out = collect._fetch_today_pages(lambda p: pages.get(p, []), max_pages=20,
+                                         cutoff=cutoff, wave=1, budget=5.0)
+        assert len(out) == 1
+
+    def test_fetch_today_pages_respects_max_pages(self):
+        from datetime import datetime
+        cutoff = datetime(2026, 12, 30, 0, 0)
+        called = []
+
+        def fetch_page(p):
+            called.append(p)
+            return [{"publish_time": "2026-12-30 12:00:00"}]
+
+        out = collect._fetch_today_pages(fetch_page, max_pages=3, cutoff=cutoff, wave=6, budget=5.0)
+        assert len(out) == 3
+        assert max(called) == 3
+
+    def test_sina_fetchers_accept_page(self, monkeypatch):
+        from financial_rag.pick_news import rss_fetcher
+
+        class _RollResp:
+            status_code = 200
+
+            def json(self):
+                return {"result": {"data": []}}
+
+        captured = {}
+
+        def fake_get(url, **kwargs):
+            captured[url] = kwargs.get("params")
+            return _RollResp()
+
+        monkeypatch.setattr(rss_fetcher.httpx, "get", fake_get)
+        assert rss_fetcher.fetch_sina_finance(30, page=3) == []
+        assert next(v for k, v in captured.items() if "feed.mix.sina" in k)["page"] == 3
+
+        class _ZhiboResp:
+            status_code = 200
+
+            def json(self):
+                return {"result": {"data": {"feed": {"list": []}}}}
+
+        captured2 = {}
+
+        def fake_zget(url, **kwargs):
+            captured2[url] = kwargs.get("params")
+            return _ZhiboResp()
+
+        monkeypatch.setattr(rss_fetcher.httpx, "get", fake_zget)
+        assert rss_fetcher.fetch_sina_zhibo(100, page=7) == []
+        p2 = next(v for k, v in captured2.items() if "zhibo.sina" in k)
+        assert p2["page"] == 7 and p2["page_size"] == 100
+
+
+class TestHourQuota:
+    """时段配额：3h 一桶，单源单桶 ≤8 均匀抽样、多源轮转 ≤36，晚间高密度稿不能淹没上午/凌晨。"""
+
+    def _item(self, hh, mm, src, i):
+        return {"title": f"标题{src}{hh}:{mm}-{i}", "source": src,
+                "publish_time": f"2026-12-30 {hh:02d}:{mm:02d}:00",
+                "url": f"https://x.example.com/{src}/{hh}/{i}"}
+
+    def test_even_sample_covers_span(self):
+        s = service._even_sample(list(range(20)), 8)
+        assert len(s) == 8 and s[0] == 0 and s[-1] == 19 and len(set(s)) == 8
+
+    def test_morning_not_flooded_by_evening_burst(self):
+        from datetime import datetime
+        rows = []
+        for i in range(200):  # 晚间桶：新浪 200 条（模拟 7x24 夜间高密度）
+            rows.append(self._item(21 + (i % 3), i % 60, "新浪财经", i))
+        for j, src in enumerate(["财联社", "华尔街见闻", "金十数据"]):
+            for i in range(5):
+                rows.append(self._item(21, 10 + i, src, i))
+        for i in range(6):   # 上午桶：只有 6 条
+            rows.append(self._item(9, 10 * i, "新浪财经", i))
+        raw_count, pool, window = service._build_pool(rows, datetime(2026, 12, 30, 22, 30))
+        assert window.startswith("今日")
+        assert raw_count == len(rows)
+        assert len([x for x in pool if x["_dt"].hour < 12]) == 6   # 上午稿全保留
+        assert len([x for x in pool if x["source"] == "新浪财经" and x["_dt"].hour >= 21]) == 8
+        assert len([x for x in pool if x["_dt"].hour >= 21]) <= 36
+
+    def test_bucket_total_cap_round_robin(self):
+        from datetime import datetime
+        rows = []
+        for src in [f"源{i}" for i in range(6)]:
+            for i in range(10):
+                rows.append(self._item(14, i, src, i))
+        raw_count, pool, window = service._build_pool(rows, datetime(2026, 12, 30, 15, 0))
+        assert raw_count == 60 and len(pool) == 36
+        by_src = {}
+        for x in pool:
+            by_src[x["source"]] = by_src.get(x["source"], 0) + 1
+        assert len(by_src) == 6 and set(by_src.values()) == {6}  # 多源轮转公平
+
+
 class TestRankScore:
     """五因子综合排序分：符合度/影响度/实时性/权威度/二手扣分（权重取 schema.py）。
 
@@ -515,13 +639,15 @@ class TestRankScore:
                                  sources=["a", "b", "c", "d", "e"])
         assert capped["impact"] == 30.0  # 25+6+2=33 → 封顶 30
 
-    def test_recency_decay_unverified_and_recycled(self):
+    def test_recency_same_day_flat_and_old_decay(self):
         from datetime import datetime, timedelta
         now = datetime(2026, 12, 24, 12, 0)
-        _, p12, _ = self._rank(latest=now - timedelta(hours=12), now=now)
-        assert p12["recency"] == round(15.0 * math.exp(-1.0), 1)
+        _, p_morning, _ = self._rank(latest=now - timedelta(hours=11), now=now)  # 当天 01:00 稿
+        assert p_morning["recency"] == 15.0  # 今日内平权：凌晨/上午稿与刚发布同分
+        _, p_yest, _ = self._rank(latest=now - timedelta(hours=24), now=now)
+        assert p_yest["recency"] == round(15.0 * math.exp(-2.0), 1)  # 昨天稿按 12h 半衰衰减
         _, p48, _ = self._rank(latest=now - timedelta(hours=48), now=now)
-        assert p48["recency"] < p12["recency"]
+        assert p48["recency"] < p_yest["recency"]
         _, p_unv, _ = self._rank(latest=now, now=now, time_verified=False)
         assert p_unv["recency"] == 7.5  # 时间不可信固定半档，不按 now 满分
         _, p_rec, _ = self._rank(recycled=True)

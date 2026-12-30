@@ -44,8 +44,8 @@ _CONTENT_TYPE_DEFAULT = "primary"
 _RECYCLED_FACTOR = 0.6
 _CORE_CATEGORIES = {"芯片", "算力", "模型", "算法", "政策", "价格", "产能", "营收", "融资"}
 _HARD_CATEGORIES = {"政策", "价格", "产能", "营收", "融资"}
-_RECENCY_TAU_H = 12.0
-_UNVERIFIED_RECENCY = 7.5
+_RECENCY_TAU_H = 12.0               # 非当天旧闻时效衰减半衰（当天稿在 score.py 平权满分）
+_UNVERIFIED_RECENCY = 7.5           # 时间未验证封顶半档
 
 # 公开给 score.py 的权重名（避免跨模块访问下划线常量）
 CONF_WEIGHT = _CONF_WEIGHT

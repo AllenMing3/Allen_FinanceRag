@@ -1,4 +1,4 @@
-"""热门四条门面服务：缓存 → 采集 → 建池（时间/窗口）→ 聚类 → LLM 分类 → 打分分桶 → 选槽 → 响应组装。
+"""热门四条门面服务：缓存 → 采集 → 建池（时间/窗口/时段配额）→ 聚类 → LLM 分类 → 打分分桶 → 选槽 → 响应组装。
 
 语义判断全部来自 LLM 分类 schema（schema.py 的字段/枚举/权重）；无 LLM 或候选无分类结果时
 诚实空槽（不占槽、不提供规则词典降级）。结构性确定性过滤（URL/UGC/时间/去重/聚类/事件归并）
@@ -28,10 +28,56 @@ _SLOT_META = [
     ("intl_bear", "international", "bearish", "国际 · 利空"),
 ]
 _NO_LLM_REASON = "未配置 LLM，热门四条只做 LLM 语义分类（不提供规则降级）；配置 LLM 后可点按钮重抓"
+_QUOTA_BUCKET_H = 3      # 时段桶宽：3 小时一桶（全天 8 桶）
+_QUOTA_PER_SOURCE = 8    # 单源单桶上限（桶内按时间均匀抽样）
+_QUOTA_PER_BUCKET = 36   # 单桶总上限（多源轮转取，保证源公平）
+
+
+def _even_sample(items: List[Dict], k: int) -> List[Dict]:
+    """保持原顺序等距抽 k 条（覆盖该桶首尾时段）。"""
+    n = len(items)
+    if n <= k:
+        return list(items)
+    if k <= 1:
+        return [items[n // 2]]
+    step = (n - 1) / (k - 1)
+    return [items[int(round(i * step))] for i in range(k)]
+
+
+def _apply_hour_quota(items: List[Dict]) -> List[Dict]:
+    """时段配额：按 (日期, 3 小时) 分桶，桶内单源 ≤8（时间均匀抽样）+ 多源轮转取 ≤36。
+
+    防晚间高密度快讯（新浪 7x24 动辄小时级上百条）把上午 / 中午 / 凌晨稿挤出候选池，
+    同时把进 LLM 的候选总量压在 ~288 条以内（8 桶 × 36）。
+    """
+    buckets: Dict[Tuple, Dict[str, List[Dict]]] = {}
+    for it in items:
+        dt = it["_dt"]
+        key = (dt.date(), dt.hour // _QUOTA_BUCKET_H)
+        src = str(it.get("source") or "").strip() or "未知"
+        buckets.setdefault(key, {}).setdefault(src, []).append(it)
+    out: List[Dict] = []
+    for key in sorted(buckets):
+        queues = {
+            src: list(_even_sample(sorted(lst, key=lambda x: x["_dt"]), _QUOTA_PER_SOURCE))
+            for src, lst in buckets[key].items()
+        }
+        picked: List[Dict] = []
+        while len(picked) < _QUOTA_PER_BUCKET and any(queues.values()):
+            for src in sorted(queues):
+                if len(picked) >= _QUOTA_PER_BUCKET:
+                    break
+                if queues[src]:
+                    picked.append(queues[src].pop(0))
+        out.extend(picked)
+    # 只筛选不重排：保持输入顺序（主池在前、联网补充在后），下游聚类代表条不受源名排序影响
+    pos = {id(it): i for i, it in enumerate(items)}
+    out.sort(key=lambda x: pos[id(x)])
+    return out
 
 
 def _build_pool(raw: List[Dict], now: datetime) -> Tuple[int, List[Dict], str]:
-    """时间解析 + UGC 结构性过滤 → (raw_count, pool, window)。"""
+    """时间解析 + UGC 结构性过滤 → 窗口选择 → 时段配额 → (raw_count, pool, window)。"""
     today = now.date()
     parsed: List[Dict] = []
     for it in raw:
@@ -42,9 +88,9 @@ def _build_pool(raw: List[Dict], now: datetime) -> Tuple[int, List[Dict], str]:
         parsed.append({**it, "_dt": dt})
     today_items = [x for x in parsed if x["_dt"].date() == today]
     if len(today_items) >= 12:
-        return len(parsed), today_items, f"今日 {today.strftime('%m-%d')}"
+        return len(parsed), _apply_hour_quota(today_items), f"今日 {today.strftime('%m-%d')}"
     cut = now - timedelta(hours=24)
-    return len(parsed), [x for x in parsed if x["_dt"] >= cut], "近 24 小时"
+    return len(parsed), _apply_hour_quota([x for x in parsed if x["_dt"] >= cut]), "近 24 小时"
 
 
 def _score_candidates(clusters: List[Dict], outcome, now: datetime):
@@ -224,7 +270,7 @@ def fetch_hot_quad(refresh: bool = False, llm=None) -> Dict:
     if source == "mock":
         logger.info(f"[hot-news] mock 模式返回：{sum(1 for s in slots if s['item'])}/4 槽有候选")
     else:
-        logger.info(f"[hot-news] 原始 {raw_count} 条 → 聚类 {len(clusters)} 事件 → "
+        logger.info(f"[hot-news] 原始 {raw_count} 条 → 时段配额后 {len(pool)} 条 → 聚类 {len(clusters)} 事件 → "
                     f"LLM 判盘面表现 {market_action_llm} 条 → AI/芯片 {ai_events} 条 → "
                     f"{data['scored_size']} 条带方向 · 灰区 {len(gray)} 条 → "
                     f"{sum(1 for s in slots if s['item'])}/4 槽命中"
